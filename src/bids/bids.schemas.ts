@@ -204,7 +204,9 @@ export const ListBidsQuerySchema = z.object({
   company: z.string().trim().max(200).optional().describe(
     'The whole company name, matched as the same employer: case, punctuation, a leading "The" and ' +
       'a trailing legal form ("Inc", "LLC", …) are ignored. What the application form asks ' +
-      'after reading a posting: has anyone in scope already applied here?',
+      'after reading a posting: has anyone in scope already applied here? It asks with ' +
+      '`recruiter=false`, because only direct employers\' jobs hold their company name: a recruiter ' +
+      'job is never refused for its company (see `POST /api/bids`).',
   ),
   jobUrl: z.string().trim().max(2000).optional().describe(
     'The same posting by link: case, a #fragment, utm_* parameters and a trailing slash are ignored. ' +

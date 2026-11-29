@@ -627,10 +627,15 @@ async function resolveProfileFiling(
  * Two rules, checked in this order so the more specific one is reported:
  *
  * 1. **The same posting** — the same job link, ignoring a #fragment, utm_*
- *    parameters, a trailing slash and case (`jobUrlKey`).
+ *    parameters, a trailing slash and case (`jobUrlKey`). For every job.
  * 2. **The same employer** — any application at the same company, however its
  *    name was written ("Acme" = "Acme, Inc."; `companyKey`). Expired and
  *    Other applications do not count: that company is open to apply to again.
+ *    Nor do recruiter jobs (the job check's `viaRecruiter`): a recruiter /
+ *    staffing agency puts its own name in the Company field for every client
+ *    it hires for, so the name is not one employer. A recruiter job is never
+ *    refused for its company, and an earlier one does not block a direct
+ *    employer's job under the same name.
  *
  * Per filing scope: the application Profile when there is one, otherwise the
  * owner's legacy rows. Two candidates may apply to the same company; one
@@ -646,8 +651,13 @@ const COMPANY_OPEN_STATUSES: ReadonlySet<string> = new Set(['EXPIRED', 'OTHER'])
 async function assertNotDuplicate(
   tx: PrismaTypes.TransactionClient,
   scope: BidScope,
-  /** `company` undefined skips the employer rule (an edit that kept the company). */
-  candidate: { company?: string; jobUrl?: string | null },
+  /**
+   * `company` undefined skips the employer rule (an edit that kept the
+   * company), and so does `viaRecruiter`: a recruiter job does not hold its
+   * company name. `viaRecruiter` is the job check of the application being
+   * saved, as it will be stored.
+   */
+  candidate: { company?: string; jobUrl?: string | null; viaRecruiter: boolean },
   excludeId?: string,
 ): Promise<void> {
   const scopeWhere = bidScopeWhere(scope);
@@ -655,7 +665,7 @@ async function assertNotDuplicate(
 
   const rows = await tx.bid.findMany({
     where: { AND: [scopeWhere, ...(excludeId ? [{ id: { not: excludeId } }] : [])] },
-    select: { id: true, company: true, role: true, status: true, bidDate: true, jobUrl: true },
+    select: { id: true, company: true, role: true, status: true, bidDate: true, jobUrl: true, viaRecruiter: true },
     orderBy: { bidDate: 'desc' },
   });
   const describe = (row: (typeof rows)[number]) => ({
@@ -679,13 +689,15 @@ async function assertNotDuplicate(
     }
   }
 
-  if (candidate.company === undefined) return;
+  if (candidate.company === undefined || candidate.viaRecruiter) return;
   const key = companyKey(candidate.company);
   // An Expired or Other application does not hold the employer: it closed
   // without an application of the candidate's own, so another role there is
-  // fair game. The same posting is still refused by the link rule above.
+  // fair game. A recruiter job does not either: the name is the agency's, and
+  // the employer behind it changes from job to job. The same posting is still
+  // refused by the link rule above.
   const sameCompany = rows.filter(
-    (row) => !COMPANY_OPEN_STATUSES.has(row.status) && companyKey(row.company) === key,
+    (row) => !row.viaRecruiter && !COMPANY_OPEN_STATUSES.has(row.status) && companyKey(row.company) === key,
   );
   if (sameCompany.length) {
     const first = sameCompany[0]!;
@@ -710,7 +722,11 @@ export async function createBid(actor: Actor, input: CreateBidInput): Promise<Bi
   );
 
   const row = await prisma.$transaction(async (tx) => {
-    await assertNotDuplicate(tx, { userId, profileId }, input);
+    await assertNotDuplicate(
+      tx,
+      { userId, profileId },
+      { company: input.company, jobUrl: input.jobUrl, viaRecruiter: check.viaRecruiter },
+    );
     const number = await nextBidNumber(tx, { userId, profileId });
     return tx.bid.create({
     data: {
@@ -766,6 +782,26 @@ export async function updateBid(
     ? dedupeByStage(input.interviews)
     : current.interviews ?? [];
 
+  // The job check again when what it reads changed (or it never ran). Worked
+  // out before the duplicate check, which needs to know whether the job will
+  // still be a recruiter's once saved.
+  const checkInputs = ['jobUrl', 'company', 'jobDescription', 'notes', 'jobCheckOverride'] as const;
+  const override =
+    'jobCheckOverride' in input ? parseOverride(input.jobCheckOverride) : existing.jobCheckOverride;
+  const check =
+    checkInputs.some((key) => key in input) || existing.jobCheck === null
+      ? jobCheckColumns(
+          {
+            jobUrl: 'jobUrl' in input ? (input.jobUrl ?? null) : existing.jobUrl,
+            company: input.company ?? existing.company,
+            jobDescription: 'jobDescription' in input ? (input.jobDescription ?? null) : existing.jobDescription,
+            notes: 'notes' in input ? (input.notes ?? null) : existing.notes,
+          },
+          override,
+          existing,
+        )
+      : null;
+  const nextViaRecruiter = check ? check.viaRecruiter : existing.viaRecruiter;
 
   const row = await prisma.$transaction(async (tx) => {
     // Renaming the company or changing the link must not turn this into a
@@ -775,13 +811,19 @@ export async function updateBid(
     const companyChanged = companyKey(nextCompany) !== companyKey(existing.company);
     const jobUrlChanged =
       jobUrlKey(nextJobUrl ?? '') !== jobUrlKey(existing.jobUrl ?? '') && !!nextJobUrl;
-    if (companyChanged || jobUrlChanged) {
+    // The employer rule is for direct employers' jobs only: one whose company
+    // changed, or one that stops being a recruiter's (marked "Direct employer"
+    // by hand, say), whose company counts from now on even though it is the
+    // same name. A recruiter job is never refused for its company.
+    const companyRule = !nextViaRecruiter && (companyChanged || existing.viaRecruiter);
+    if (companyRule || jobUrlChanged) {
       await assertNotDuplicate(
         tx,
         { userId: existing.userId, profileId: existing.profileId },
         {
-          company: companyChanged ? nextCompany : undefined,
+          company: companyRule ? nextCompany : undefined,
           jobUrl: jobUrlChanged ? nextJobUrl : null,
+          viaRecruiter: nextViaRecruiter,
         },
         bidId,
       );
@@ -810,21 +852,7 @@ export async function updateBid(
     const data = toScalarData(input);
     if (input.status !== undefined) data.appliedAt = appliedAtFor(nextStatus, existing.appliedAt);
 
-    // The job check again when what it reads changed (or it never ran).
-    const checkInputs = ['jobUrl', 'company', 'jobDescription', 'notes', 'jobCheckOverride'] as const;
-    if (checkInputs.some((key) => key in input) || existing.jobCheck === null) {
-      const override =
-        'jobCheckOverride' in input ? parseOverride(input.jobCheckOverride) : existing.jobCheckOverride;
-      const check = jobCheckColumns(
-        {
-          jobUrl: 'jobUrl' in input ? (input.jobUrl ?? null) : existing.jobUrl,
-          company: input.company ?? existing.company,
-          jobDescription: 'jobDescription' in input ? (input.jobDescription ?? null) : existing.jobDescription,
-          notes: 'notes' in input ? (input.notes ?? null) : existing.notes,
-        },
-        override,
-        existing,
-      );
+    if (check) {
       data.applyPlatform = check.applyPlatform;
       data.viaRecruiter = check.viaRecruiter;
       data.jobCheck = check.jobCheck as unknown as PrismaTypes.InputJsonValue;

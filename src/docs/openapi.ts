@@ -608,7 +608,10 @@ export const openApiDocument = {
           { name: 'company', in: 'query', schema: { type: 'string' },
             description: 'The whole company name, matched as the same employer (case, punctuation, a ' +
               'leading "The" and a trailing legal form ignored). The application form asks this after ' +
-              'reading a posting, to warn that a profile in scope already applied there.' },
+              'reading a posting, to warn that a profile in scope already applied there. It asks with ' +
+              '`recruiter=false`: only direct employers\' jobs hold their company name, so a recruiter ' +
+              'job is never refused for its company (see `POST /api/bids`), and the form does not ask ' +
+              'when the job check says Recruiter.' },
           { name: 'jobUrl', in: 'query', schema: { type: 'string' },
             description: 'The same posting by link (case, #fragment, utm_* parameters and a trailing slash ' +
               'ignored). The scraper extension asks this before saving, so a posting already filed is skipped.' },
@@ -649,9 +652,32 @@ export const openApiDocument = {
       post: {
         tags: ['Bids'],
         summary: 'Create a bid',
+        description: [
+          'Refused with 409 `DUPLICATE_APPLICATION` when the profile already has this application.',
+          '`error.data.reason` says which rule matched, and `error.data.matches` names the applications',
+          'already there:',
+          '',
+          '- `job-url`: the same posting, by link (case, a #fragment, utm_* parameters and a trailing',
+          '  slash ignored). For every job.',
+          '- `company`: another application at the same employer, however its name is written',
+          '  ("Acme" = "Acme, Inc."). Expired and Other applications do not count. Nor do recruiter',
+          '  jobs (`jobCheck.viaRecruiter`, by the rules or set by hand in `jobCheckOverride`): a',
+          '  recruiter / staffing agency puts its own name in the Company field for every client it',
+          '  hires for, so a recruiter job is never refused for its company, and an earlier one does',
+          "  not block a direct employer's job under the same name.",
+          '',
+          'The apply platform plays no part: any number of Greenhouse jobs is fine at different',
+          'companies. Per filing scope (the application Profile), so two candidates may apply to the',
+          'same company.',
+        ].join('\n'),
         requestBody: { required: true, ...json('CreateBid') },
         responses: {
           '201': { description: 'The created bid.', ...json('Bid') },
+          '409': errorResponse(
+            '`DUPLICATE_APPLICATION`: the profile already has this posting (`reason: "job-url"`) or, for a ' +
+              "direct employer's job, an application at this company (`reason: \"company\"`); " +
+              '`error.data.matches` names them. Nothing was stored.',
+          ),
           '422': errorResponse(
             'An interview stage was requested without a matching scheduled interview round.',
           ),
@@ -700,6 +726,13 @@ export const openApiDocument = {
         responses: {
           '200': { description: 'The updated bid.', ...json('Bid') },
           '404': errorResponse('No such bid, or it belongs to another account.'),
+          '409': errorResponse(
+            '`DUPLICATE_APPLICATION`, by the rules of `POST /api/bids`: a new job link the profile already ' +
+              "has, or, for a direct employer's job, a new company it already has a direct employer's job " +
+              'at. A recruiter job that stops being one (marked "Direct employer" with ' +
+              '`jobCheckOverride: { viaRecruiter: false }`, say) is checked the same way, though its name ' +
+              'did not change. Nothing was changed.',
+          ),
           '422': errorResponse(
             'The resulting status is an interview stage with no scheduled round.',
           ),

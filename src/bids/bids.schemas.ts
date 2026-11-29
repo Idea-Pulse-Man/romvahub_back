@@ -4,6 +4,7 @@ import { BID_STATUSES, INTERVIEW_STAGES } from '../domain/types.js';
 import { RESUME_FORMATS, ResumePayloadSchema } from '../resume/resume.schemas.js';
 import { CoverLetterPayloadSchema } from '../cover-letter/cover-letter.schemas.js';
 import { ChatTranscriptSchema } from '../questions/questions.schemas.js';
+import { PLATFORM_KEYS } from '../jobs/job-check.js';
 
 export const dateOnly = z
   .string()
@@ -43,6 +44,17 @@ export const CommitmentDetailsSchema = z.object({
 
 const money = z.number().nonnegative().max(10_000_000);
 
+/**
+ * The job check set by hand on the form: any field given replaces what the
+ * rules said, a field left out follows them. See `src/jobs/job-check.ts`.
+ */
+export const JobCheckOverrideSchema = z.object({
+  platform: z.enum(PLATFORM_KEYS).optional(),
+  viaRecruiter: z.boolean().optional(),
+  recruiterName: z.string().trim().max(200).nullish(),
+  clientName: z.string().trim().max(200).nullish(),
+});
+
 export const CreateBidSchema = z.object({
   company: z.string().trim().min(1, 'Company is required.').max(200),
   role: z.string().trim().min(1, 'Role is required.').max(200),
@@ -81,6 +93,12 @@ export const CreateBidSchema = z.object({
    * never loaded the transcript must not be able to wipe it by saying nothing.
    */
   applicationChat: ChatTranscriptSchema.nullish(),
+  /**
+   * The job check (apply platform, recruiter) as set by hand. `null` hands it
+   * back to the rules; omitting the key leaves it as it was. Not the `jobCheck`
+   * a bid is read with — that is the answer, this is only the hand edit.
+   */
+  jobCheckOverride: JobCheckOverrideSchema.nullish(),
   /**
    * Which account to file this application under.
    *
@@ -224,6 +242,22 @@ export const ListBidsQuerySchema = z.object({
     .transform((value) => value === 'true')
     .optional()
     .describe('Only applications whose Resume check flagged them (`true`): the desktop app Needs remake tab.'),
+  platform: z
+    .string()
+    .trim()
+    .max(1000)
+    .transform((value) => value.split(',').map((key) => key.trim()).filter(Boolean))
+    .pipe(z.array(z.enum([...PLATFORM_KEYS, 'none'])).max(PLATFORM_KEYS.length + 1))
+    .optional()
+    .describe(
+      'Apply platform keys, comma-separated — any of them matches: `greenhouse,lever`. `company` is the ' +
+        "company's own site; `none` is an application with no job link. `GET /api/jobs/platforms` lists the keys.",
+    ),
+  recruiter: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional()
+    .describe('Only jobs posted by a recruiter / staffing agency (`true`), or only direct employers (`false`).'),
   sort: BidSortSchema.optional().describe(
     'Ordering. `bidDate` (the default) is newest first; `updatedAt` is the Pipeline board\'s, so a ' +
       'card just moved sits at the top of its column; `number` is the Applications table\'s: the ' +
@@ -249,6 +283,12 @@ export const BidsVersionQuerySchema = z.object({
   profileId: z.uuid().optional(),
 });
 export type BidsVersionQuery = z.infer<typeof BidsVersionQuerySchema>;
+
+/** `GET /api/bids/platforms`: the same Profile scope as the list. */
+export const BidPlatformsQuerySchema = z.object({
+  profileId: z.uuid().optional(),
+});
+export type BidPlatformsQuery = z.infer<typeof BidPlatformsQuerySchema>;
 
 export const PipelineQuerySchema = z.object({
   pageSize: pageSize

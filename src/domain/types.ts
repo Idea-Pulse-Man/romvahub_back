@@ -251,9 +251,29 @@ export interface Bid {
   appliedAt?: string;
   /** When its Resume was first stored; absent while it has none. */
   resumeMadeAt?: string;
+  /** The job check: apply platform and recruiter. Absent until the application is checked. */
+  jobCheck?: BidJobCheck;
   candidate?: BidCandidate;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * The job check of one application (`src/jobs/job-check.ts`): where it is
+ * applied (`platform`) and whether a recruiter / staffing agency posted it.
+ */
+export interface BidJobCheck {
+  /** Absent when the application has no job link. */
+  platform?: { key: string; label: string; kind: 'ats' | 'board' | 'agency' | 'company' };
+  viaRecruiter: boolean;
+  /** The agency, when `viaRecruiter`. */
+  recruiterName?: string;
+  /** The employer the agency hires for, when the posting names it. */
+  clientName?: string;
+  /** Why it counts as a recruiter's job. Empty for a direct employer. */
+  reasons: string[];
+  /** The parts set by hand on the form, which the rules leave alone. */
+  edited?: ('platform' | 'recruiter')[];
 }
 
 /**

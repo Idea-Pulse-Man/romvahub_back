@@ -26,6 +26,7 @@
     "resumes:to-json": "tsx scripts/resumes-to-json.ts",
     "resumes:check": "tsx scripts/resumes-check.ts",
     "resumes:fix-bold": "tsx scripts/resumes-fix-bold.ts",
+    "bids:job-check": "tsx scripts/job-check.ts",
     "backup:changes": "tsx scripts/backup-changes.ts",
     "backup:restore": "tsx scripts/restore-backup.ts"
   },

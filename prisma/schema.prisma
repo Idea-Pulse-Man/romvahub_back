@@ -401,6 +401,27 @@ model Bid {
   /// Cleared when the Resume is deleted, so a remake counts on the day it is made.
   resumeMadeAt DateTime?
 
+  /**
+   * The job check (`src/jobs/job-check.ts`), made when the application is
+   * added or its link, company, description or notes change. Two columns of
+   * their own so the Applications table can filter by them:
+   *
+   *  - `applyPlatform`: where the application is sent — a platform key
+   *    ("greenhouse", "linkedin", "jobdiva", "company" for the company's own
+   *    site…). Null when there is no job link, or before the first check.
+   *  - `viaRecruiter`: posted by a recruiter / staffing agency for a client.
+   *
+   * `jobCheck` holds the rest: `{ v, recruiterName?, clientName?, reasons,
+   * edited? }` — `v` the rules version, so new rules check again (null = never
+   * checked). `jobCheckOverride` is what was set by hand (`{ platform?,
+   * viaRecruiter?, recruiterName?, clientName? }`), kept so a later check
+   * does not undo it.
+   */
+  applyPlatform    String?
+  viaRecruiter     Boolean @default(false)
+  jobCheck         Json?
+  jobCheckOverride Json?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -418,6 +439,7 @@ model Bid {
   @@index([profileId, status])
   @@index([profileId, bidDate])
   @@index([status, postedAt])
+  @@index([profileId, applyPlatform])
   @@index([resumeTextHash])
   @@unique([profileId, number])
   /// The automatic Resume maker's hold on this application, while a worker makes it.

@@ -37,6 +37,8 @@ import { HAS_RESUME, NO_RESUME } from '../resume/store/resume-store.js';
 import { dropCopiesQuietly, dropKept } from '../resume/store/folder.js';
 import { filesFollowStatus } from '../resume/store/file-rules.js';
 import { bidScopeWhere, lockBidScope, nextBidNumber, type BidScope } from './bid-number.js';
+import { jobCheckColumns } from './job-check-backfill.js';
+import { parseOverride, platformByKey, type PlatformKind } from '../jobs/job-check.js';
 import { ChatTranscriptSchema, type ChatMessage } from '../questions/questions.schemas.js';
 import * as profilesService from '../admin/profiles.service.js';
 import {
@@ -294,6 +296,18 @@ async function listWhere(actor: Actor, query: ListBidsQuery): Promise<PrismaType
   if (query.needsRemake === true) clauses.push({ resumeCheckStatus: 'flagged' });
   else if (query.needsRemake === false) clauses.push({ NOT: [{ resumeCheckStatus: 'flagged' }] });
 
+  // The job check: where it is applied, and whether a recruiter posted it.
+  if (query.platform?.length) {
+    const keys = query.platform.filter((key) => key !== 'none');
+    clauses.push({
+      OR: [
+        ...(keys.length ? [{ applyPlatform: { in: keys } }] : []),
+        ...(query.platform.includes('none') ? [{ applyPlatform: null }] : []),
+      ],
+    });
+  }
+  if (query.recruiter !== undefined) clauses.push({ viaRecruiter: query.recruiter });
+
   // The same employer however it was written — "Acme", "ACME, Inc.", "The Acme
   // Company" — but the whole name rather than a substring: "Meta" must not
   // report an application at Metabase as a duplicate. See `companyKey`.
@@ -394,6 +408,40 @@ export async function bidsVersion(actor: Actor, query: { profileId?: string }): 
     _max: { updatedAt: true },
   });
   return `${result._count._all}:${result._max.updatedAt?.getTime() ?? 0}`;
+}
+
+export interface PlatformCount {
+  /** A platform key, or `none` for applications with no job link. */
+  key: string;
+  label: string;
+  kind: PlatformKind | 'none';
+  count: number;
+}
+
+/**
+ * How many applications in scope go through each apply platform, most first,
+ * and how many were posted by a recruiter: the Applications table's Platform
+ * and "Posted by" filters, which list only what is there.
+ */
+export async function platformCounts(
+  actor: Actor,
+  query: { profileId?: string },
+): Promise<{ total: number; recruiter: number; platforms: PlatformCount[] }> {
+  const where = await listWhere(actor, { profileId: query.profileId });
+  const [groups, recruiter, total] = await Promise.all([
+    prisma.bid.groupBy({ by: ['applyPlatform'], where, _count: { _all: true } }),
+    prisma.bid.count({ where: { AND: [where, { viaRecruiter: true }] } }),
+    prisma.bid.count({ where }),
+  ]);
+  const platforms = groups
+    .map((group): PlatformCount => {
+      const platform = platformByKey(group.applyPlatform);
+      return platform
+        ? { ...platform, count: group._count._all }
+        : { key: 'none', label: 'No job link', kind: 'none', count: group._count._all };
+    })
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  return { total, recruiter, platforms };
 }
 
 /** The whole list. What the Dashboard, the Calendar and the Commitments page read. */
@@ -654,6 +702,13 @@ export async function createBid(actor: Actor, input: CreateBidInput): Promise<Bi
 
   const { userId, profileId } = await resolveProfileFiling(actor, input.profileId, input.userId);
 
+  // The job check: apply platform and recruiter, from what the posting says.
+  const override = parseOverride(input.jobCheckOverride);
+  const check = jobCheckColumns(
+    { jobUrl: input.jobUrl, company: input.company, jobDescription: input.jobDescription, notes: input.notes },
+    override,
+  );
+
   const row = await prisma.$transaction(async (tx) => {
     await assertNotDuplicate(tx, { userId, profileId }, input);
     const number = await nextBidNumber(tx, { userId, profileId });
@@ -682,6 +737,10 @@ export async function createBid(actor: Actor, input: CreateBidInput): Promise<Bi
       applicationChat: input.applicationChat?.length
         ? input.applicationChat
         : PrismaTypes.DbNull,
+      applyPlatform: check.applyPlatform,
+      viaRecruiter: check.viaRecruiter,
+      jobCheck: check.jobCheck as unknown as PrismaTypes.InputJsonValue,
+      jobCheckOverride: override ? (override as PrismaTypes.InputJsonValue) : PrismaTypes.DbNull,
       interviews: { create: toInterviewCreateData(interviews) },
       ...(input.commitmentDetails
         ? { commitment: { create: toCommitmentData(input.commitmentDetails) } }
@@ -750,6 +809,29 @@ export async function updateBid(
 
     const data = toScalarData(input);
     if (input.status !== undefined) data.appliedAt = appliedAtFor(nextStatus, existing.appliedAt);
+
+    // The job check again when what it reads changed (or it never ran).
+    const checkInputs = ['jobUrl', 'company', 'jobDescription', 'notes', 'jobCheckOverride'] as const;
+    if (checkInputs.some((key) => key in input) || existing.jobCheck === null) {
+      const override =
+        'jobCheckOverride' in input ? parseOverride(input.jobCheckOverride) : existing.jobCheckOverride;
+      const check = jobCheckColumns(
+        {
+          jobUrl: 'jobUrl' in input ? (input.jobUrl ?? null) : existing.jobUrl,
+          company: input.company ?? existing.company,
+          jobDescription: 'jobDescription' in input ? (input.jobDescription ?? null) : existing.jobDescription,
+          notes: 'notes' in input ? (input.notes ?? null) : existing.notes,
+        },
+        override,
+        existing,
+      );
+      data.applyPlatform = check.applyPlatform;
+      data.viaRecruiter = check.viaRecruiter;
+      data.jobCheck = check.jobCheck as unknown as PrismaTypes.InputJsonValue;
+      if ('jobCheckOverride' in input) {
+        data.jobCheckOverride = override ? (override as PrismaTypes.InputJsonValue) : PrismaTypes.DbNull;
+      }
+    }
     if ('resumeDocument' in input) {
       // A Resume stored now counts today unless one was already there; taking
       // the document away clears it unless synced files are still the Resume.

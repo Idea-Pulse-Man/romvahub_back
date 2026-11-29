@@ -674,6 +674,7 @@ model Profile {
   applyDefaults         ProfileApplyDefaults?
   applyDefaultsVersions ProfileApplyDefaultsVersion[]
   savedAnswers          ProfileSavedAnswer[]
+  learnedFields         ProfileLearnedField[]
 
   /// The Profile's Outlook, when connected (Edit Profile → Email).
   mailAccount MailAccount?
@@ -809,6 +810,41 @@ model ProfileSavedAnswer {
 
   @@unique([profileId, questionKey])
   @@map("profile_saved_answers")
+}
+
+/// A question auto apply met on a job site's form while "Study" was on for
+/// that site (betaR): one row per site and question (worded alike), with the
+/// latest wording, its choices and the answer betaR gave. A possible Q&A for
+/// the site's default form: used to fill only once someone adds it to the Q&A.
+model ProfileLearnedField {
+  id          String   @id @default(uuid()) @db.Uuid
+  profileId   String   @db.Uuid
+  profile     Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  /// The job site (betaR's id: "workday", "greenhouse"… "other").
+  site        String
+  question    String
+  /// The question in lower case without punctuation: one row per question and site.
+  questionKey String
+  /// The form's kind of box: "text", "long text", "dropdown", "radio group", "yes/no buttons"…
+  element     String   @default("")
+  /// The choices the form offered (empty for a text box).
+  options     String[] @default([])
+  required    Boolean  @default(false)
+  /// What betaR put in last time (a string or a list of choices); null when it was left empty.
+  lastAnswer  Json?
+  /// Where that answer came from: "Q&A", "ChatGPT", "saved answer", "left empty"…
+  lastSource  String   @default("")
+  /// The last application it was met on ("Acme — Backend Engineer").
+  lastJob     String   @default("")
+  seenCount   Int      @default(1)
+  /// Hidden from the list (not a question worth an answer).
+  dismissed   Boolean  @default(false)
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+
+  @@unique([profileId, site, questionKey])
+  @@index([profileId, site])
+  @@map("profile_learned_fields")
 }
 
 /// Grants a User account access to an application Profile.

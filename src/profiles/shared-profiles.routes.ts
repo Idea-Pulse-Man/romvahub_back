@@ -20,12 +20,20 @@ import { currentActor } from '../auth/actor.js';
 import * as promptsService from './profile-prompts.service.js';
 import * as avoidService from './profile-avoid.service.js';
 import * as defaultsService from './apply-defaults.service.js';
+import * as learnedService from './learned-fields.service.js';
 import {
   JobSitePasswordSchema,
+  LearnedBatchSchema,
+  LearnedParamsSchema,
+  LearnedPatchSchema,
+  LearnedQuerySchema,
   SaveApplyDefaultsSchema,
   SavedAnswerParamsSchema,
   SavedAnswerSchema,
   VersionParamsSchema,
+  type LearnedBatchInput,
+  type LearnedParams,
+  type LearnedQuery,
   type SaveApplyDefaultsInput,
   type SavedAnswerInput,
   type SavedAnswerParams,
@@ -202,6 +210,48 @@ sharedProfilesRouter.delete(
   async (req, res) => {
     const { valid } = req as ValidatedRequest<unknown, SavedAnswerParams>;
     await defaultsService.deleteSavedAnswer(currentActor(req), valid.params.id, valid.params.savedId);
+    res.status(204).end();
+  },
+);
+
+/**
+ * Study: the questions auto apply met on each job site's forms while Study was on for it
+ * (betaR sends each page's), listed as possible Q&A for the site. See learned-fields.service.ts.
+ */
+sharedProfilesRouter.get(
+  '/:id/apply-defaults/learned',
+  validate({ params: ProfileIdParamsSchema, query: LearnedQuerySchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<unknown, ProfileIdParams, LearnedQuery>;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await learnedService.listLearned(currentActor(req), valid.params.id, valid.query.site));
+  },
+);
+
+sharedProfilesRouter.post(
+  '/:id/apply-defaults/learned',
+  validate({ params: ProfileIdParamsSchema, body: LearnedBatchSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<LearnedBatchInput, ProfileIdParams>;
+    res.json(await learnedService.addLearned(currentActor(req), valid.params.id, valid.body));
+  },
+);
+
+sharedProfilesRouter.patch(
+  '/:id/apply-defaults/learned/:learnedId',
+  validate({ params: LearnedParamsSchema, body: LearnedPatchSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<{ dismissed: boolean }, LearnedParams>;
+    res.json(await learnedService.setDismissed(currentActor(req), valid.params.id, valid.params.learnedId, valid.body.dismissed));
+  },
+);
+
+sharedProfilesRouter.delete(
+  '/:id/apply-defaults/learned/:learnedId',
+  validate({ params: LearnedParamsSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<unknown, LearnedParams>;
+    await learnedService.deleteLearned(currentActor(req), valid.params.id, valid.params.learnedId);
     res.status(204).end();
   },
 );

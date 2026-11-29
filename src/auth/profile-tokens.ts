@@ -109,6 +109,11 @@ const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'PUT', path: new RegExp(`^/api/profiles/${UUID}$`, 'i') },
   { method: 'GET', path: new RegExp(`^/api/profiles/${UUID}/(prompts|avoid|template)$`, 'i') },
   { method: 'PUT', path: new RegExp(`^/api/profiles/${UUID}/(prompts|avoid)$`, 'i') },
+  // betaR's Defaults page: the shared answer defaults, their History, saved answers, the job-site password.
+  { method: 'GET', path: new RegExp(`^/api/profiles/${UUID}/(apply-defaults|apply-defaults/history|job-site-password)$`, 'i') },
+  { method: 'PUT', path: new RegExp(`^/api/profiles/${UUID}/(apply-defaults|job-site-password)$`, 'i') },
+  { method: 'POST', path: new RegExp(`^/api/profiles/${UUID}/apply-defaults/saved$`, 'i') },
+  { method: 'DELETE', path: new RegExp(`^/api/profiles/${UUID}/apply-defaults/saved/${UUID}$`, 'i') },
   // The Resume agent (and the desktop app's Resume Maker): the make queue.
   { method: 'POST', path: /^\/api\/auto-make\/(claim|heartbeat|release-held)$/ },
   { method: 'POST', path: new RegExp(`^/api/auto-make/jobs/${UUID}/(check-resume|resume|cover-letter|release|request)$`, 'i') },

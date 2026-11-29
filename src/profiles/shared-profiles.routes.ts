@@ -19,6 +19,18 @@ import { z } from 'zod';
 import { currentActor } from '../auth/actor.js';
 import * as promptsService from './profile-prompts.service.js';
 import * as avoidService from './profile-avoid.service.js';
+import * as defaultsService from './apply-defaults.service.js';
+import {
+  JobSitePasswordSchema,
+  SaveApplyDefaultsSchema,
+  SavedAnswerParamsSchema,
+  SavedAnswerSchema,
+  VersionParamsSchema,
+  type SaveApplyDefaultsInput,
+  type SavedAnswerInput,
+  type SavedAnswerParams,
+  type VersionParams,
+} from './apply-defaults.schemas.js';
 import multer from 'multer';
 import { BadRequestError } from '../http/errors.js';
 import { contentDisposition } from '../http/content-disposition.js';
@@ -141,6 +153,73 @@ sharedProfilesRouter.get('/:id/template', validate({ params: ProfileIdParamsSche
   res.setHeader('Content-Disposition', contentDisposition('attachment', name));
   res.send(bytes);
 });
+
+/**
+ * Shared answer defaults for application forms (betaR's Defaults page): the
+ * versioned document, its History, saved answers and the job-site password.
+ * Same access as the prompts. See `apply-defaults.service.ts`.
+ */
+sharedProfilesRouter.get('/:id/apply-defaults', validate({ params: ProfileIdParamsSchema }), async (req, res) => {
+  const { id } = (req as ValidatedRequest<unknown, ProfileIdParams>).valid.params;
+  res.json(await defaultsService.getApplyDefaults(currentActor(req), id));
+});
+
+sharedProfilesRouter.put(
+  '/:id/apply-defaults',
+  validate({ params: ProfileIdParamsSchema, body: SaveApplyDefaultsSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<SaveApplyDefaultsInput, ProfileIdParams>;
+    res.json(await defaultsService.saveApplyDefaults(currentActor(req), valid.params.id, valid.body));
+  },
+);
+
+sharedProfilesRouter.get('/:id/apply-defaults/history', validate({ params: ProfileIdParamsSchema }), async (req, res) => {
+  const { id } = (req as ValidatedRequest<unknown, ProfileIdParams>).valid.params;
+  res.json(await defaultsService.listHistory(currentActor(req), id));
+});
+
+sharedProfilesRouter.post(
+  '/:id/apply-defaults/restore/:version',
+  validate({ params: VersionParamsSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<unknown, VersionParams>;
+    res.json(await defaultsService.restoreVersion(currentActor(req), valid.params.id, valid.params.version));
+  },
+);
+
+sharedProfilesRouter.post(
+  '/:id/apply-defaults/saved',
+  validate({ params: ProfileIdParamsSchema, body: SavedAnswerSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<SavedAnswerInput, ProfileIdParams>;
+    res.json(await defaultsService.addSavedAnswer(currentActor(req), valid.params.id, valid.body));
+  },
+);
+
+sharedProfilesRouter.delete(
+  '/:id/apply-defaults/saved/:savedId',
+  validate({ params: SavedAnswerParamsSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<unknown, SavedAnswerParams>;
+    await defaultsService.deleteSavedAnswer(currentActor(req), valid.params.id, valid.params.savedId);
+    res.status(204).end();
+  },
+);
+
+sharedProfilesRouter.get('/:id/job-site-password', validate({ params: ProfileIdParamsSchema }), async (req, res) => {
+  const { id } = (req as ValidatedRequest<unknown, ProfileIdParams>).valid.params;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await defaultsService.getJobSitePassword(currentActor(req), id));
+});
+
+sharedProfilesRouter.put(
+  '/:id/job-site-password',
+  validate({ params: ProfileIdParamsSchema, body: JobSitePasswordSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<{ password: string }, ProfileIdParams>;
+    res.json(await defaultsService.setJobSitePassword(currentActor(req), valid.params.id, valid.body.password));
+  },
+);
 
 sharedProfilesRouter.get(
   '/:id',

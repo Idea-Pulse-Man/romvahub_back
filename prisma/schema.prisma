@@ -669,7 +669,74 @@ model Profile {
   tokens         ProfileToken[]
   bids           Bid[]
 
+  applyDefaults         ProfileApplyDefaults?
+  applyDefaultsVersions ProfileApplyDefaultsVersion[]
+  savedAnswers          ProfileSavedAnswer[]
+
   @@map("profiles")
+}
+
+/// A Profile's shared answer defaults for application forms (betaR's Defaults
+/// page): one JSON document per Profile, versioned, that every betaR on the
+/// Profile loads. A save names the version it started from; a save made on an
+/// older version is refused (409) with the newer one, so nobody's answer is
+/// overwritten unseen. See `profiles/apply-defaults.service.ts`.
+model ProfileApplyDefaults {
+  profileId String   @id @db.Uuid
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  /// The document (schema 1): personal overrides, allSites answers, qa, sites.
+  /// `{}` while only the job-site password has been set (version 0).
+  data      Json     @default("{}")
+  /// 0 until the first save; +1 on every save.
+  version   Int      @default(0)
+  savedAt   DateTime @default(now())
+  /// Who saved the current version, as shown ("maria · chrome · 0fde9aef").
+  savedBy   String   @default("")
+  /// The password for job-site accounts (Workday, iCIMS…), encrypted
+  /// (`crypto/secret-box.ts`); null when not set. Never in `data`.
+  jobSitePassword String?
+
+  @@map("profile_apply_defaults")
+}
+
+/// Every saved version of a Profile's answer defaults: the History list, and
+/// what an admin restores.
+model ProfileApplyDefaultsVersion {
+  id        String   @id @default(uuid()) @db.Uuid
+  profileId String   @db.Uuid
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  version   Int
+  data      Json
+  savedAt   DateTime @default(now())
+  savedBy   String   @default("")
+  /// What changed, in words ("Workday: How Did You Hear About Us? → Indeed").
+  summary   String   @default("")
+
+  @@unique([profileId, version])
+  @@map("profile_apply_defaults_versions")
+}
+
+/// A question someone answered on an application form and saved for the
+/// Profile (the Autofill window's "Save to profile"): the same question is
+/// filled at once next time, on every computer with the Profile. Apart from
+/// the defaults document, so adding one never clashes with someone's save.
+model ProfileSavedAnswer {
+  id        String   @id @default(uuid()) @db.Uuid
+  profileId String   @db.Uuid
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  question  String
+  /// The question in lower case without punctuation: one answer per question.
+  questionKey String
+  /// A string, or a list of choices.
+  answer    Json
+  /// The job site it was answered on ("greenhouse"), "" when not known.
+  site      String   @default("")
+  savedBy   String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([profileId, questionKey])
+  @@map("profile_saved_answers")
 }
 
 /// Grants a User account access to an application Profile.

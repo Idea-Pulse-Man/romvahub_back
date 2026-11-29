@@ -433,6 +433,8 @@ model Bid {
   /// The Resume files (PDF, Word) synced up from the folder the desktop Resume
   /// Builder wrote them into. See `BidResumeFile`.
   resumeFiles BidResumeFile[]
+  /// Emails about this application that the mail reader acted on (`src/mail`).
+  mailMessages MailMessage[]
 
   @@index([userId, status])
   @@index([userId, bidDate])
@@ -673,7 +675,77 @@ model Profile {
   applyDefaultsVersions ProfileApplyDefaultsVersion[]
   savedAnswers          ProfileSavedAnswer[]
 
+  /// The Profile's Outlook, when connected (Edit Profile → Email).
+  mailAccount MailAccount?
+
   @@map("profiles")
+}
+
+/// One Profile's connected Outlook mailbox (Microsoft Graph). The server reads
+/// it every couple of minutes (`src/mail`): emailed codes for betaR, and
+/// replies to applications — a next step moves the application to Screening
+/// (Round 1) and the email to the "Ongoing" folder; a rejection moves the
+/// application to Failed and the email to the "Failed" folder.
+model MailAccount {
+  id          String  @id @default(uuid()) @db.Uuid
+  profileId   String  @unique @db.Uuid
+  profile     Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  provider    String  @default("outlook")
+  /// The mailbox's address, as Microsoft reports it.
+  address     String
+  displayName String  @default("")
+  /// Microsoft's refresh token, encrypted (`crypto/secret-box.ts`).
+  refreshToken  String
+  connectedById String?  @db.Uuid
+  connectedAt   DateTime @default(now())
+  /// Mail received before this has been read. Null: never read (the first read looks back 7 days).
+  syncedUntil DateTime?
+  lastSyncAt  DateTime?
+  /// The last read's problem in words; null when it went fine.
+  lastError   String?
+  /// False once Microsoft refuses the sign-in: it needs Connect again.
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  messages MailMessage[]
+
+  @@map("mail_accounts")
+}
+
+/// One email the server read and what it did about it. Only the facts are kept
+/// (sender, subject, what it was), not the email's text.
+model MailMessage {
+  id          String      @id @default(uuid()) @db.Uuid
+  accountId   String      @db.Uuid
+  account     MailAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Graph's immutable message id.
+  messageId   String
+  receivedAt  DateTime
+  fromAddress String      @default("")
+  fromName    String      @default("")
+  subject     String      @default("")
+  /// code | next_step | rejection | received | other
+  kind        String
+  /// How it was decided, in words ("rules: …", "AI: …").
+  reason      String      @default("")
+  /// An emailed code or verification link, for betaR. Cleared after a day.
+  code        String?
+  link        String?
+  /// When betaR took the code.
+  usedAt      DateTime?
+  bidId       String?     @db.Uuid
+  bid         Bid?        @relation(fields: [bidId], references: [id], onDelete: SetNull)
+  statusFrom  BidStatus?
+  statusTo    BidStatus?
+  /// The Outlook folder it was moved to ("Failed", "Ongoing"); null when left where it was.
+  movedTo     String?
+  createdAt   DateTime    @default(now())
+
+  @@unique([accountId, messageId])
+  @@index([accountId, receivedAt(sort: Desc)])
+  @@index([accountId, kind, receivedAt(sort: Desc)])
+  @@map("mail_messages")
 }
 
 /// A Profile's shared answer defaults for application forms (betaR's Defaults
@@ -895,6 +967,12 @@ model ServerSettings {
   /// RESUME_FOLDER environment variable, else `files` next to the backend
   /// folder (C:\romva\files on the VPS).
   resumeFolder String?
+
+  /// Outlook mail: the Microsoft app registration (Edit Profile → Email). Null:
+  /// MICROSOFT_CLIENT_ID / MICROSOFT_CLIENT_SECRET from the environment. The
+  /// secret is encrypted (`crypto/secret-box.ts`).
+  microsoftClientId     String?
+  microsoftClientSecret String?
 
   updatedAt DateTime @updatedAt
 

@@ -132,6 +132,21 @@ const EnvSchema = z
      *   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
      */
     CONFIG_ENCRYPTION_KEY: z.string().optional(),
+
+    /**
+     * Outlook mail (`src/mail`): the Microsoft app registration the Profiles'
+     * mailboxes are connected through. An admin can also save these on the
+     * website (Edit Profile → Email), which wins over the environment.
+     * `MICROSOFT_REDIRECT_URI` must be one of the app's redirect URIs, exactly.
+     */
+    MICROSOFT_CLIENT_ID: z.string().optional(),
+    MICROSOFT_CLIENT_SECRET: z.string().optional(),
+    MICROSOFT_REDIRECT_URI: z.string().default('https://romva.space/api/mail/outlook/callback'),
+    /** Read the connected mailboxes every couple of minutes. Off in tests and in the desktop app's local server. */
+    MAIL_SYNC: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
   })
   .superRefine((value, ctx) => {
     if (value.JWT_ACCESS_SECRET === value.JWT_REFRESH_SECRET) {

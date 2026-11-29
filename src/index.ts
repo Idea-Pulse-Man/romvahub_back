@@ -6,6 +6,7 @@ import { startAutoMakeWatcher } from './local/auto-make-watcher.js';
 import { startDraftExpiry } from './bids/draft-expiry.js';
 import { startResumeFolderCleanup } from './resume/store/cleanup.js';
 import { startJobCheckBackfill } from './bids/job-check-backfill.js';
+import { startMailSync } from './mail/mail-sync.js';
 
 const app = createApp();
 
@@ -23,6 +24,8 @@ const server = app.listen(env.PORT, () => {
   startResumeFolderCleanup();
   // Once: the job check (apply platform, recruiter) for applications not yet checked.
   startJobCheckBackfill();
+  // Every couple of minutes: the Profiles' Outlook (codes for betaR, replies to applications).
+  startMailSync();
 });
 
 /**

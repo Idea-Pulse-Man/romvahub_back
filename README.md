@@ -1461,6 +1461,41 @@ This is encryption at rest against a leaked dump or a careless backup. It is not
 from someone who already has the application's environment; a deployment that needs that wants
 a KMS.
 
+
+### 6.11 Outlook mail
+
+Each Profile can connect its Outlook (Edit Profile → Email). The server then reads that mailbox
+through Microsoft Graph every 2 minutes (`src/mail`; off with `MAIL_SYNC=false`, in tests and in
+the desktop app's local server):
+
+| Email | Application | Email moved to |
+| --- | --- | --- |
+| Next step: an invitation, a request for availability, a scheduling or assessment link | Draft / Applied / Expired / Other → **Screening (Round 1)**, and a bell notification to its people | **Ongoing** |
+| Rejection: "move forward with other candidates", "position has been filled"… | Any open status → **Failed** | **Failed** |
+| An emailed code or verification link | — (kept for betaR for a day) | left |
+| "We received your application" and everything else | — | left |
+
+Sorting is rules first (`classify.ts`); an email about hiring that no rule places goes to the AI
+when an AI key is set, else it is left alone. The application is found among the Profile's own,
+by the company in the sender, the subject or the body (`match.ts`). The folders are found by
+name (any case, top level or under the Inbox) and made when missing. Only an email's facts are
+stored (sender, subject, what it was, what was done), never its text.
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET`/`PUT` | `/api/mail/settings` | The Microsoft app (admin): Client ID and secret, saved encrypted; else `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` |
+| `GET` | `/api/mail/profiles/:profileId` | The connected mailbox and the last 50 emails acted on |
+| `POST` | `/api/mail/profiles/:profileId/connect` | `{ url }`: Microsoft's sign-in |
+| `GET` | `/api/mail/outlook/callback` | Microsoft's redirect back (signed `state`, no session needed) |
+| `POST` | `/api/mail/profiles/:profileId/check` | Read it now |
+| `DELETE` | `/api/mail/profiles/:profileId` | Disconnect |
+| `GET` | `/api/mail/code?since=&wait=` | betaR (Profile token): the newest emailed code or link after `since`, handed out once; waits up to `wait` seconds, reading the mailbox every 5 |
+
+The app registration (Microsoft Entra → App registrations): supported account types "Accounts in
+any organizational directory and personal Microsoft accounts"; platform Web with the redirect URI
+`MICROSOFT_REDIRECT_URI` (default `https://romva.space/api/mail/outlook/callback`); delegated
+Graph permissions `User.Read`, `Mail.ReadWrite`, `offline_access`; and a client secret.
+
 ## 7. Security notes
 
 - **Ownership on every query.** No handler trusts an id from the client; `userId` is part of

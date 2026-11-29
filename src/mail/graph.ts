@@ -1,0 +1,193 @@
+/**
+ * Outlook through Microsoft Graph: the sign-in (OAuth 2.0 authorization code,
+ * as a web app with a client secret), reading new mail, and moving an email
+ * into a folder. Plain `fetch`, no SDK: four endpoints are all this needs.
+ *
+ * Works for personal Microsoft accounts (outlook.com, hotmail.com, live.com)
+ * and work or school accounts alike, through the `common` authority — the app
+ * registration must allow both ("Accounts in any organizational directory and
+ * personal Microsoft accounts").
+ *
+ * Message ids are asked for as immutable ids, so an email keeps its id when it
+ * is moved to "Failed" or "Ongoing".
+ */
+import { BadGatewayError } from '../http/errors.js';
+
+const AUTHORITY = 'https://login.microsoftonline.com/common/oauth2/v2.0';
+const GRAPH = 'https://graph.microsoft.com/v1.0';
+
+/** Read and move mail; `offline_access` is what gives a refresh token. */
+export const MAIL_SCOPES = 'offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite';
+
+export interface MicrosoftApp {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+}
+
+export interface Tokens {
+  accessToken: string;
+  /** Microsoft may hand out a new refresh token with each use; keep the newest. */
+  refreshToken?: string;
+  expiresAt: number;
+}
+
+/** The refresh token no longer works (revoked, expired, password changed): sign in again. */
+export class SignInExpiredError extends Error {}
+
+export function authorizeUrl(app: MicrosoftApp, state: string, loginHint?: string): string {
+  const url = new URL(`${AUTHORITY}/authorize`);
+  url.searchParams.set('client_id', app.clientId);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('redirect_uri', app.redirectUri);
+  url.searchParams.set('response_mode', 'query');
+  url.searchParams.set('scope', MAIL_SCOPES);
+  url.searchParams.set('state', state);
+  // Always the account picker: the person connecting is often signed in to their own Microsoft account.
+  url.searchParams.set('prompt', 'select_account');
+  if (loginHint) url.searchParams.set('login_hint', loginHint);
+  return url.toString();
+}
+
+async function tokenRequest(app: MicrosoftApp, fields: Record<string, string>): Promise<Tokens> {
+  const response = await fetch(`${AUTHORITY}/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: app.clientId,
+      client_secret: app.clientSecret,
+      scope: MAIL_SCOPES,
+      ...fields,
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    const code = String(json.error ?? response.status);
+    const description = String(json.error_description ?? '').split(/\r?\n/)[0] ?? '';
+    if (code === 'invalid_grant' || code === 'interaction_required') {
+      throw new SignInExpiredError(description || code);
+    }
+    throw new BadGatewayError(`Microsoft sign-in failed: ${code}${description ? ` (${description.slice(0, 200)})` : ''}`);
+  }
+  return {
+    accessToken: String(json.access_token),
+    ...(json.refresh_token ? { refreshToken: String(json.refresh_token) } : {}),
+    expiresAt: Date.now() + Math.max(60, Number(json.expires_in ?? 3600) - 120) * 1000,
+  };
+}
+
+export function tokensFromCode(app: MicrosoftApp, code: string): Promise<Tokens> {
+  return tokenRequest(app, { grant_type: 'authorization_code', code, redirect_uri: app.redirectUri });
+}
+
+export function tokensFromRefresh(app: MicrosoftApp, refreshToken: string): Promise<Tokens> {
+  return tokenRequest(app, { grant_type: 'refresh_token', refresh_token: refreshToken });
+}
+
+async function graph<T>(accessToken: string, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const response = await fetch(path.startsWith('https://') ? path : `${GRAPH}${path}`, {
+    method: init.method ?? 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Prefer: 'IdType="ImmutableId", outlook.body-content-type="text"',
+      ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (response.status === 401) throw new SignInExpiredError('Microsoft refused the access token.');
+  const json = (await response.json().catch(() => ({}))) as T & { error?: { code?: string; message?: string } };
+  if (!response.ok) {
+    throw new BadGatewayError(
+      `Outlook answered ${response.status}: ${json.error?.code ?? ''} ${json.error?.message ?? ''}`.trim().slice(0, 300),
+    );
+  }
+  return json;
+}
+
+export interface Me {
+  address: string;
+  displayName: string;
+}
+
+export async function me(accessToken: string): Promise<Me> {
+  const row = await graph<{ mail?: string | null; userPrincipalName?: string; displayName?: string }>(
+    accessToken,
+    '/me?$select=mail,userPrincipalName,displayName',
+  );
+  return { address: row.mail || row.userPrincipalName || '', displayName: row.displayName ?? '' };
+}
+
+export interface GraphMessage {
+  id: string;
+  subject: string;
+  fromName: string;
+  fromAddress: string;
+  receivedAt: Date;
+  body: string;
+}
+
+interface RawMessage {
+  id: string;
+  subject?: string | null;
+  receivedDateTime: string;
+  from?: { emailAddress?: { name?: string; address?: string } } | null;
+  body?: { content?: string } | null;
+  bodyPreview?: string;
+}
+
+/** Emails received at or after `since` in a well-known folder ("inbox", "junkemail"), oldest first. */
+export async function messagesSince(accessToken: string, folder: string, since: Date, maxPages = 5): Promise<GraphMessage[]> {
+  const params = new URLSearchParams({
+    $filter: `receivedDateTime ge ${since.toISOString()}`,
+    $orderby: 'receivedDateTime asc',
+    $top: '50',
+    $select: 'id,subject,receivedDateTime,from,body,bodyPreview',
+  });
+  let next: string | undefined = `/me/mailFolders/${folder}/messages?${params}`;
+  const out: GraphMessage[] = [];
+  for (let page = 0; next && page < maxPages; page += 1) {
+    const json: { value?: RawMessage[]; '@odata.nextLink'?: string } = await graph(accessToken, next);
+    for (const row of json.value ?? []) {
+      out.push({
+        id: row.id,
+        subject: row.subject ?? '',
+        fromName: row.from?.emailAddress?.name ?? '',
+        fromAddress: (row.from?.emailAddress?.address ?? '').toLowerCase(),
+        receivedAt: new Date(row.receivedDateTime),
+        body: row.body?.content ?? row.bodyPreview ?? '',
+      });
+    }
+    next = json['@odata.nextLink'];
+  }
+  return out;
+}
+
+interface Folder {
+  id: string;
+  displayName: string;
+}
+
+/**
+ * The id of the folder with this name (any case), looked for at the top level
+ * and under the Inbox — where people usually make one — and made at the top
+ * level when there is none.
+ */
+export async function folderId(accessToken: string, name: string): Promise<string> {
+  const wanted = name.trim().toLowerCase();
+  for (const path of ['/me/mailFolders?$top=200&$select=id,displayName', '/me/mailFolders/inbox/childFolders?$top=200&$select=id,displayName']) {
+    const json = await graph<{ value?: Folder[] }>(accessToken, path);
+    const found = json.value?.find((folder) => folder.displayName.trim().toLowerCase() === wanted);
+    if (found) return found.id;
+  }
+  const made = await graph<Folder>(accessToken, '/me/mailFolders', { method: 'POST', body: { displayName: name } });
+  return made.id;
+}
+
+export async function moveMessage(accessToken: string, messageId: string, destinationId: string): Promise<void> {
+  await graph(accessToken, `/me/messages/${encodeURIComponent(messageId)}/move`, {
+    method: 'POST',
+    body: { destinationId },
+  });
+}

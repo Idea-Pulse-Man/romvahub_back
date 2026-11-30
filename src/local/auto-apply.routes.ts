@@ -194,6 +194,10 @@ autoApplyRouter.get('/apply/:bidId', validate({ params: BidParamsSchema }), asyn
       country: profile.country,
       currentCompany: current.company,
       currentTitle: current.title,
+      // The Profile's own current job (the top of its work history), whatever this job's Resume lists
+      // first: betaR types it for "Current company" (the user, 2026-11-30: always the real one, Airbnb).
+      profileCompany: profile.workExperience?.[0]?.company?.trim() || '',
+      profileTitle: profile.workExperience?.[0]?.title?.trim() || '',
       authorizedCountries: profile.authorizedCountries,
       openToRelocation: profile.openToRelocation,
       noticePeriod: profile.noticePeriod,

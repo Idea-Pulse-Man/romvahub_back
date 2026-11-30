@@ -577,6 +577,23 @@ describe('list filters', () => {
     expect(none.body).toEqual([]);
   });
 
+  it("answers the form's question with direct employers' jobs only, given recruiter=false", async () => {
+    const user = await createUser();
+    // Insight Global is a known staffing firm: the rules call its jobs a recruiter's.
+    const agencyJob = await createBid(user, { company: 'Insight Global', role: 'Java Developer' });
+    const ownJob = await createBid(user, {
+      company: 'Insight Global, Inc.',
+      role: 'Account Manager',
+      jobCheckOverride: { viaRecruiter: false },
+    });
+
+    const all = await user.agent.get('/api/bids?company=Insight%20Global').expect(200);
+    expect(all.body.map((bid: { id: string }) => bid.id).sort()).toEqual([agencyJob.id, ownJob.id].sort());
+
+    const direct = await user.agent.get('/api/bids?company=Insight%20Global&recruiter=false').expect(200);
+    expect(direct.body.map((bid: { id: string }) => bid.id)).toEqual([ownJob.id]);
+  });
+
   it('matches one employer however its name was written', async () => {
     // One profile cannot hold two applications at one employer, so the
     // spellings are spread over two candidates and an admin looks at both.
@@ -704,6 +721,128 @@ describe('list filters', () => {
         [1, 2, 3].map(() => user.agent.post('/api/bids').send(bidPayload({ company: 'Initech' }))),
       );
       expect(results.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+    });
+
+    /**
+     * A recruiter / staffing agency puts its own name in the Company field for
+     * every client it hires for, so a recruiter job does not hold its company
+     * name. The job link still counts for every job, and the platform never
+     * does. Insight Global is on the job check's list of staffing firms, so
+     * the rules call its jobs a recruiter's without being told.
+     */
+    describe('recruiter jobs', () => {
+      const AGENCY = 'Insight Global';
+      const agencyJob = (n: number) => `https://jobs.insightglobal.com/jobs/find_a_job/${n}`;
+
+      it('refuses the same employer on another platform', async () => {
+        const user = await createUser();
+        await createBid(user, { company: 'Acme', jobUrl: 'https://job-boards.greenhouse.io/acme/jobs/1' });
+
+        const onLinkedIn = await user.agent
+          .post('/api/bids')
+          .send(bidPayload({ company: 'Acme', role: 'Designer', jobUrl: 'https://www.linkedin.com/jobs/view/2' }))
+          .expect(409);
+        expect(onLinkedIn.body.error.data.reason).toBe('company');
+      });
+
+      it('takes any number of jobs on one platform at different companies', async () => {
+        const user = await createUser();
+        await createBid(user, { company: 'Acme', jobUrl: 'https://job-boards.greenhouse.io/acme/jobs/1' });
+        await createBid(user, { company: 'Stripe', jobUrl: 'https://job-boards.greenhouse.io/stripe/jobs/2' });
+      });
+
+      it('takes a second job from the same agency, for another client', async () => {
+        const user = await createUser();
+        const clientA = await createBid(user, {
+          company: AGENCY,
+          role: 'Java Developer',
+          jobUrl: agencyJob(1),
+          jobDescription: 'Our client, a Fortune 500 bank, is hiring a Java developer.',
+        });
+        expect(clientA.jobCheck?.viaRecruiter).toBe(true);
+
+        const clientB = await createBid(user, {
+          company: AGENCY,
+          role: 'Data Engineer',
+          jobUrl: agencyJob(2),
+          jobDescription: 'Our client, a hospital network, is hiring a data engineer.',
+        });
+        expect(clientB.jobCheck?.viaRecruiter).toBe(true);
+      });
+
+      it('still refuses the same agency posting twice', async () => {
+        const user = await createUser();
+        const original = await createBid(user, { company: AGENCY, jobUrl: agencyJob(1) });
+
+        const again = await user.agent
+          .post('/api/bids')
+          .send(bidPayload({ company: AGENCY, role: 'Designer', jobUrl: `${agencyJob(1)}/?utm_source=jobright` }))
+          .expect(409);
+        expect(again.body.error.data.reason).toBe('job-url');
+        expect(again.body.error.data.matches.map((m: { id: string }) => m.id)).toEqual([original.id]);
+      });
+
+      it("takes the agency's own job (a direct employer) after its recruiter jobs, but only one", async () => {
+        const user = await createUser();
+        await createBid(user, { company: AGENCY, role: 'Java Developer' });
+
+        // Insight Global hiring for itself, marked "Direct employer" by hand.
+        const own = await createBid(user, {
+          company: `${AGENCY}, Inc.`,
+          role: 'Account Manager',
+          jobCheckOverride: { viaRecruiter: false },
+        });
+        expect(own.jobCheck?.viaRecruiter).toBe(false);
+
+        // That one holds the name: a second direct job there is refused…
+        const secondOwn = await user.agent
+          .post('/api/bids')
+          .send(bidPayload({ company: AGENCY, role: 'Office Manager', jobCheckOverride: { viaRecruiter: false } }))
+          .expect(409);
+        expect(secondOwn.body.error.data.reason).toBe('company');
+        expect(secondOwn.body.error.data.matches.map((m: { id: string }) => m.id)).toEqual([own.id]);
+
+        // …and another recruiter job from the agency is not.
+        await createBid(user, { company: AGENCY, role: 'QA Engineer' });
+      });
+
+      it('lets "Recruiter" set by hand lift the rule, and "Direct employer" bring it back', async () => {
+        const user = await createUser();
+        await createBid(user, { company: 'Acme', role: 'Engineer' });
+
+        // A job under Acme's name that an agency posted, marked so by hand.
+        const viaAgency = await createBid(user, {
+          company: 'Acme',
+          role: 'Designer',
+          jobCheckOverride: { viaRecruiter: true },
+        });
+        expect(viaAgency.jobCheck?.viaRecruiter).toBe(true);
+
+        // Edits that keep it a recruiter job are not asked about the company.
+        await user.agent.patch(`/api/bids/${viaAgency.id}`).send({ notes: 'called back' }).expect(200);
+
+        // Marked "Direct employer", it would be a second application at Acme.
+        const direct = await user.agent
+          .patch(`/api/bids/${viaAgency.id}`)
+          .send({ jobCheckOverride: { viaRecruiter: false } })
+          .expect(409);
+        expect(direct.body.error.data.reason).toBe('company');
+        const unchanged = await user.agent.get(`/api/bids/${viaAgency.id}`).expect(200);
+        expect(unchanged.body.jobCheck.viaRecruiter).toBe(true);
+      });
+
+      it('lets a recruiter job become a direct employer job when the company is free', async () => {
+        const user = await createUser();
+        await createBid(user, { company: AGENCY, role: 'Java Developer' });
+        const second = await createBid(user, { company: AGENCY, role: 'Data Engineer' });
+
+        // The other job with the name is a recruiter's, so it does not count.
+        const marked = await user.agent
+          .patch(`/api/bids/${second.id}`)
+          .send({ jobCheckOverride: { viaRecruiter: false } })
+          .expect(200);
+        expect(marked.body.jobCheck.viaRecruiter).toBe(false);
+      });
     });
   });
 

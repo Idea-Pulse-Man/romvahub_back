@@ -26,6 +26,7 @@ import {
   ListBidsQuerySchema,
   PipelineQuerySchema,
   BidsVersionQuerySchema,
+  BidPlatformsQuerySchema,
   ProofCheckSchema,
   UpdateBidSchema,
   type BidIdParams,
@@ -36,6 +37,7 @@ import {
   type ListBidsQuery,
   type PipelineQuery,
   type BidsVersionQuery,
+  type BidPlatformsQuery,
   type ProofCheckInput,
   type UpdateBidInput,
 } from './bids.schemas.js';
@@ -81,6 +83,12 @@ bidsRouter.get('/version', validate({ query: BidsVersionQuerySchema }), async (r
   const query = (req as ValidatedRequest<unknown, unknown, BidsVersionQuery>).valid.query;
   res.setHeader('Cache-Control', 'no-store');
   res.json({ version: await bidsService.bidsVersion(currentActor(req), query) });
+});
+
+/** See `platformCounts`: the Applications table's Platform and "Posted by" filters. */
+bidsRouter.get('/platforms', validate({ query: BidPlatformsQuerySchema }), async (req, res) => {
+  const query = (req as ValidatedRequest<unknown, unknown, BidPlatformsQuery>).valid.query;
+  res.json(await bidsService.platformCounts(currentActor(req), query));
 });
 
 bidsRouter.post('/', validate({ body: CreateBidSchema }), async (req, res) => {

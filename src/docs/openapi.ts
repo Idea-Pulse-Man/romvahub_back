@@ -16,7 +16,7 @@ import {
   ListBidsQuerySchema,
 } from '../bids/bids.schemas.js';
 import { DashboardQuerySchema } from '../dashboard/dashboard.schemas.js';
-import { ParseJobSchema } from '../jobs/jobs.schemas.js';
+import { CheckJobSchema, ParseJobSchema } from '../jobs/jobs.schemas.js';
 import { ChatSchema, ChatTranscriptSchema } from '../questions/questions.schemas.js';
 import {
   GenerateResumeSchema,
@@ -56,6 +56,23 @@ const ResumeFileInfoSchema = z.object({
   size: z.number().int(),
   sha256: z.string(),
   updatedAt: z.string(),
+});
+
+const PlatformSchema = z.object({
+  key: z.string().describe('`greenhouse`, `linkedin`, `jobdiva`… — `company` is the company\'s own site.'),
+  label: z.string(),
+  kind: z
+    .enum(['ats', 'board', 'agency', 'company'])
+    .describe('Applicant tracking system, job board, a recruiting agency\'s own system, or the company site.'),
+});
+
+const JobCheckSchema = z.object({
+  platform: PlatformSchema.optional().describe('Absent when there is no job link.'),
+  viaRecruiter: z.boolean(),
+  recruiterName: z.string().optional().describe('The agency, when `viaRecruiter`.'),
+  clientName: z.string().optional().describe('The employer the agency hires for, when the posting names it.'),
+  reasons: z.array(z.string()).describe('Why it counts as a recruiter\'s job. Empty for a direct employer.'),
+  edited: z.array(z.enum(['platform', 'recruiter'])).optional().describe('Parts set by hand on the form.'),
 });
 
 const BidResponseSchema = z.object({
@@ -106,6 +123,11 @@ const BidResponseSchema = z.object({
         'transcript is at GET /api/bids/{id}/chat.',
     ),
   location: z.string(),
+  jobCheck: JobCheckSchema.optional().describe(
+    'The job check: where the application is sent (`platform`) and whether a recruiter / staffing ' +
+      'agency posted it. Absent until the application is checked (on save, or in the background ' +
+      'for applications added before the check existed).',
+  ),
   jobDescription: z.string().optional(),
   postedAt: z.iso.datetime().optional(),
   rateType: RateTypeSchema.optional(),
@@ -391,6 +413,9 @@ const components = {
   AvailableModels: toSchema(AvailableModelsSchema),
   ParseJobRequest: toSchema(ParseJobSchema, 'input'),
   ParsedJob: toSchema(ParsedJobSchema),
+  CheckJobRequest: toSchema(CheckJobSchema, 'input'),
+  JobCheck: toSchema(JobCheckSchema),
+  Platform: toSchema(PlatformSchema),
   AdminUser: toSchema(AdminUserSchema),
   AdminUserDetail: toSchema(AdminUserDetailSchema),
   LoginHistoryEntry: toSchema(LoginHistoryEntrySchema),
@@ -583,12 +608,20 @@ export const openApiDocument = {
           { name: 'company', in: 'query', schema: { type: 'string' },
             description: 'The whole company name, matched as the same employer (case, punctuation, a ' +
               'leading "The" and a trailing legal form ignored). The application form asks this after ' +
-              'reading a posting, to warn that a profile in scope already applied there.' },
+              'reading a posting, to warn that a profile in scope already applied there. It asks with ' +
+              '`recruiter=false`: only direct employers\' jobs hold their company name, so a recruiter ' +
+              'job is never refused for its company (see `POST /api/bids`), and the form does not ask ' +
+              'when the job check says Recruiter.' },
           { name: 'jobUrl', in: 'query', schema: { type: 'string' },
             description: 'The same posting by link (case, #fragment, utm_* parameters and a trailing slash ' +
               'ignored). The scraper extension asks this before saving, so a posting already filed is skipped.' },
           { name: 'status', in: 'query', schema: { type: 'string', enum: [...BID_STATUSES] },
             description: 'Exact status match.' },
+          { name: 'platform', in: 'query', schema: { type: 'string' },
+            description: 'Apply platform keys, comma-separated (`greenhouse,lever`); `company` is the company\'s ' +
+              'own site, `none` an application with no job link. `GET /api/jobs/platforms` lists the keys.' },
+          { name: 'recruiter', in: 'query', schema: { type: 'string', enum: ['true', 'false'] },
+            description: 'Only jobs posted by a recruiter / staffing agency (`true`), or only direct employers (`false`).' },
           { name: 'from', in: 'query', schema: { type: 'string' },
             description: 'Earliest bidDate, inclusive (YYYY-MM-DD).' },
           { name: 'to', in: 'query', schema: { type: 'string' },
@@ -619,9 +652,32 @@ export const openApiDocument = {
       post: {
         tags: ['Bids'],
         summary: 'Create a bid',
+        description: [
+          'Refused with 409 `DUPLICATE_APPLICATION` when the profile already has this application.',
+          '`error.data.reason` says which rule matched, and `error.data.matches` names the applications',
+          'already there:',
+          '',
+          '- `job-url`: the same posting, by link (case, a #fragment, utm_* parameters and a trailing',
+          '  slash ignored). For every job.',
+          '- `company`: another application at the same employer, however its name is written',
+          '  ("Acme" = "Acme, Inc."). Expired and Other applications do not count. Nor do recruiter',
+          '  jobs (`jobCheck.viaRecruiter`, by the rules or set by hand in `jobCheckOverride`): a',
+          '  recruiter / staffing agency puts its own name in the Company field for every client it',
+          '  hires for, so a recruiter job is never refused for its company, and an earlier one does',
+          "  not block a direct employer's job under the same name.",
+          '',
+          'The apply platform plays no part: any number of Greenhouse jobs is fine at different',
+          'companies. Per filing scope (the application Profile), so two candidates may apply to the',
+          'same company.',
+        ].join('\n'),
         requestBody: { required: true, ...json('CreateBid') },
         responses: {
           '201': { description: 'The created bid.', ...json('Bid') },
+          '409': errorResponse(
+            '`DUPLICATE_APPLICATION`: the profile already has this posting (`reason: "job-url"`) or, for a ' +
+              "direct employer's job, an application at this company (`reason: \"company\"`); " +
+              '`error.data.matches` names them. Nothing was stored.',
+          ),
           '422': errorResponse(
             'An interview stage was requested without a matching scheduled interview round.',
           ),
@@ -670,6 +726,13 @@ export const openApiDocument = {
         responses: {
           '200': { description: 'The updated bid.', ...json('Bid') },
           '404': errorResponse('No such bid, or it belongs to another account.'),
+          '409': errorResponse(
+            '`DUPLICATE_APPLICATION`, by the rules of `POST /api/bids`: a new job link the profile already ' +
+              "has, or, for a direct employer's job, a new company it already has a direct employer's job " +
+              'at. A recruiter job that stops being one (marked "Direct employer" with ' +
+              '`jobCheckOverride: { viaRecruiter: false }`, say) is checked the same way, though its name ' +
+              'did not change. Nothing was changed.',
+          ),
           '422': errorResponse(
             'The resulting status is an interview stage with no scheduled round.',
           ),
@@ -758,6 +821,59 @@ export const openApiDocument = {
             'The site could not be reached, timed out, or refused the request, and the reader ' +
               'service could not read it either.',
           ),
+          ...COMMON_ERRORS,
+        },
+      },
+    },
+
+    '/api/jobs/check': {
+      post: {
+        tags: ['Jobs'],
+        summary: 'The job check of a posting: apply platform and recruiter',
+        description: [
+          'Where an application would be sent — an applicant tracking system (Greenhouse, Lever,',
+          'Workday…), a job board (LinkedIn, Indeed…), a recruiting agency\'s own system (JobDiva,',
+          'Bullhorn…) or the company\'s own site — read from the job link, and whether a recruiter /',
+          'staffing agency posted the job, read from the company name, the platform and the',
+          'description. Rules, not AI; nothing is fetched or stored. A saved application carries',
+          'the same answer as `jobCheck`.',
+        ].join('\n'),
+        requestBody: { required: true, ...json('CheckJobRequest') },
+        responses: {
+          '200': { description: 'The check.', ...json('JobCheck') },
+          ...COMMON_ERRORS,
+        },
+      },
+    },
+
+    '/api/jobs/platforms': {
+      get: {
+        tags: ['Jobs'],
+        summary: 'Every apply platform the job check can name',
+        responses: {
+          '200': {
+            description: 'In picker order.',
+            content: { 'application/json': { schema: { type: 'array', items: ref('Platform') } } },
+          },
+          ...AUTH_ERRORS,
+        },
+      },
+    },
+
+    '/api/bids/platforms': {
+      get: {
+        tags: ['Bids'],
+        summary: 'Applications in scope by apply platform, and how many a recruiter posted',
+        parameters: [
+          { name: 'profileId', in: 'query', schema: { type: 'string', format: 'uuid' },
+            description: 'Admin only: one application Profile.' },
+        ],
+        responses: {
+          '200': {
+            description:
+              '`{ total, recruiter, platforms: [{ key, label, kind, count }] }`, most used first. ' +
+              '`key: "none"` counts the applications with no job link.',
+          },
           ...COMMON_ERRORS,
         },
       },

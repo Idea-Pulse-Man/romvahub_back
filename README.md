@@ -485,12 +485,21 @@ and uploads it straight after the save. The API itself does not refuse a bid wit
 `POST /api/data/import` restores bids from a backup that carries no files, so a bid with no
 `proofUrl` has to remain representable, and its absence is what an admin looks for.
 
-**Already applied here?** `GET /api/bids?company=Google` is the application form's duplicate
-check. After a posting is read from its URL, the form asks for every application in scope at
-the parsed company — the caller's own for a plain account, every profile's for an admin — and
-shows them in a modal before anyone applies to the same company twice for the same profile.
-`company` matches the whole name, case-insensitively: `search` already does substrings, and a
-substring would report an application at Metabase as one at Meta.
+**Already applied here?** `GET /api/bids?company=Google&recruiter=false` is the application
+form's duplicate check. After a posting is read from its URL, the form asks for every direct
+employer's application in scope at the parsed company — the caller's own for a plain account,
+every profile's for an admin — and shows them in a modal before anyone applies to the same
+company twice for the same profile. `company` matches the whole name, case-insensitively:
+`search` already does substrings, and a substring would report an application at Metabase as
+one at Meta.
+
+Recruiter jobs (the job check's `viaRecruiter`) are left out of the company rule on both sides.
+A recruiter / staffing agency puts its own name in the Company field for every client it hires
+for, so after one Insight Global job every other one would look like a duplicate. The server
+never refuses a recruiter job for its company, only for its link, and an earlier recruiter job
+does not block a direct employer's job under the same name; the form skips its question when
+the job check says Recruiter. A job marked "Direct employer" by hand is checked again then,
+though its name did not change.
 
 On `PATCH`, supplying `interviews` replaces the whole set; `commitmentDetails: null` clears the
 commitment while omitting the key leaves it untouched. `applicationChat` follows the same
@@ -1451,6 +1460,41 @@ the key again. Set `CONFIG_ENCRYPTION_KEY` explicitly to decouple the two.
 This is encryption at rest against a leaked dump or a careless backup. It is not protection
 from someone who already has the application's environment; a deployment that needs that wants
 a KMS.
+
+
+### 6.11 Outlook mail
+
+Each Profile can connect its Outlook (Edit Profile → Email). The server then reads that mailbox
+through Microsoft Graph every 2 minutes (`src/mail`; off with `MAIL_SYNC=false`, in tests and in
+the desktop app's local server):
+
+| Email | Application | Email moved to |
+| --- | --- | --- |
+| Next step: an invitation, a request for availability, a scheduling or assessment link | Draft / Applied / Expired / Other → **Screening (Round 1)**, and a bell notification to its people | **Ongoing** |
+| Rejection: "move forward with other candidates", "position has been filled"… | Any open status → **Failed** | **Failed** |
+| An emailed code or verification link | — (kept for betaR for a day) | left |
+| "We received your application" and everything else | — | left |
+
+Sorting is rules first (`classify.ts`); an email about hiring that no rule places goes to the AI
+when an AI key is set, else it is left alone. The application is found among the Profile's own,
+by the company in the sender, the subject or the body (`match.ts`). The folders are found by
+name (any case, top level or under the Inbox) and made when missing. Only an email's facts are
+stored (sender, subject, what it was, what was done), never its text.
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET`/`PUT` | `/api/mail/settings` | The Microsoft app (admin): Client ID and secret, saved encrypted; else `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` |
+| `GET` | `/api/mail/profiles/:profileId` | The connected mailbox and the last 50 emails acted on |
+| `POST` | `/api/mail/profiles/:profileId/connect` | `{ url }`: Microsoft's sign-in |
+| `GET` | `/api/mail/outlook/callback` | Microsoft's redirect back (signed `state`, no session needed) |
+| `POST` | `/api/mail/profiles/:profileId/check` | Read it now |
+| `DELETE` | `/api/mail/profiles/:profileId` | Disconnect |
+| `GET` | `/api/mail/code?since=&wait=` | betaR (Profile token): the newest emailed code or link after `since`, handed out once; waits up to `wait` seconds, reading the mailbox every 5 |
+
+The app registration (Microsoft Entra → App registrations): supported account types "Accounts in
+any organizational directory and personal Microsoft accounts"; platform Web with the redirect URI
+`MICROSOFT_REDIRECT_URI` (default `https://romva.space/api/mail/outlook/callback`); delegated
+Graph permissions `User.Read`, `Mail.ReadWrite`, `offline_access`; and a client secret.
 
 ## 7. Security notes
 

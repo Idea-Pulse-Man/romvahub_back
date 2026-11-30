@@ -401,6 +401,27 @@ model Bid {
   /// Cleared when the Resume is deleted, so a remake counts on the day it is made.
   resumeMadeAt DateTime?
 
+  /**
+   * The job check (`src/jobs/job-check.ts`), made when the application is
+   * added or its link, company, description or notes change. Two columns of
+   * their own so the Applications table can filter by them:
+   *
+   *  - `applyPlatform`: where the application is sent — a platform key
+   *    ("greenhouse", "linkedin", "jobdiva", "company" for the company's own
+   *    site…). Null when there is no job link, or before the first check.
+   *  - `viaRecruiter`: posted by a recruiter / staffing agency for a client.
+   *
+   * `jobCheck` holds the rest: `{ v, recruiterName?, clientName?, reasons,
+   * edited? }` — `v` the rules version, so new rules check again (null = never
+   * checked). `jobCheckOverride` is what was set by hand (`{ platform?,
+   * viaRecruiter?, recruiterName?, clientName? }`), kept so a later check
+   * does not undo it.
+   */
+  applyPlatform    String?
+  viaRecruiter     Boolean @default(false)
+  jobCheck         Json?
+  jobCheckOverride Json?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -412,12 +433,15 @@ model Bid {
   /// The Resume files (PDF, Word) synced up from the folder the desktop Resume
   /// Builder wrote them into. See `BidResumeFile`.
   resumeFiles BidResumeFile[]
+  /// Emails about this application that the mail reader acted on (`src/mail`).
+  mailMessages MailMessage[]
 
   @@index([userId, status])
   @@index([userId, bidDate])
   @@index([profileId, status])
   @@index([profileId, bidDate])
   @@index([status, postedAt])
+  @@index([profileId, applyPlatform])
   @@index([resumeTextHash])
   @@unique([profileId, number])
   /// The automatic Resume maker's hold on this application, while a worker makes it.
@@ -647,7 +671,180 @@ model Profile {
   tokens         ProfileToken[]
   bids           Bid[]
 
+  applyDefaults         ProfileApplyDefaults?
+  applyDefaultsVersions ProfileApplyDefaultsVersion[]
+  savedAnswers          ProfileSavedAnswer[]
+  learnedFields         ProfileLearnedField[]
+
+  /// The Profile's Outlook, when connected (Edit Profile → Email).
+  mailAccount MailAccount?
+
   @@map("profiles")
+}
+
+/// One Profile's connected Outlook mailbox (Microsoft Graph). The server reads
+/// it every couple of minutes (`src/mail`): emailed codes for betaR, and
+/// replies to applications — a next step moves the application to Screening
+/// (Round 1) and the email to the "Ongoing" folder; a rejection moves the
+/// application to Failed and the email to the "Failed" folder.
+model MailAccount {
+  id          String  @id @default(uuid()) @db.Uuid
+  profileId   String  @unique @db.Uuid
+  profile     Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  provider    String  @default("outlook")
+  /// The mailbox's address, as Microsoft reports it.
+  address     String
+  displayName String  @default("")
+  /// Microsoft's refresh token, encrypted (`crypto/secret-box.ts`).
+  refreshToken  String
+  connectedById String?  @db.Uuid
+  connectedAt   DateTime @default(now())
+  /// Mail received before this has been read. Null: never read (the first read looks back 7 days).
+  syncedUntil DateTime?
+  lastSyncAt  DateTime?
+  /// The last read's problem in words; null when it went fine.
+  lastError   String?
+  /// False once Microsoft refuses the sign-in: it needs Connect again.
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  messages MailMessage[]
+
+  @@map("mail_accounts")
+}
+
+/// One email the server read and what it did about it. Only the facts are kept
+/// (sender, subject, what it was), not the email's text.
+model MailMessage {
+  id          String      @id @default(uuid()) @db.Uuid
+  accountId   String      @db.Uuid
+  account     MailAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Graph's immutable message id.
+  messageId   String
+  receivedAt  DateTime
+  fromAddress String      @default("")
+  fromName    String      @default("")
+  subject     String      @default("")
+  /// code | next_step | rejection | received | other
+  kind        String
+  /// How it was decided, in words ("rules: …", "AI: …").
+  reason      String      @default("")
+  /// An emailed code or verification link, for betaR. Cleared after a day.
+  code        String?
+  link        String?
+  /// When betaR took the code.
+  usedAt      DateTime?
+  bidId       String?     @db.Uuid
+  bid         Bid?        @relation(fields: [bidId], references: [id], onDelete: SetNull)
+  statusFrom  BidStatus?
+  statusTo    BidStatus?
+  /// The Outlook folder it was moved to ("Failed", "Ongoing"); null when left where it was.
+  movedTo     String?
+  createdAt   DateTime    @default(now())
+
+  @@unique([accountId, messageId])
+  @@index([accountId, receivedAt(sort: Desc)])
+  @@index([accountId, kind, receivedAt(sort: Desc)])
+  @@map("mail_messages")
+}
+
+/// A Profile's shared answer defaults for application forms (betaR's Defaults
+/// page): one JSON document per Profile, versioned, that every betaR on the
+/// Profile loads. A save names the version it started from; a save made on an
+/// older version is refused (409) with the newer one, so nobody's answer is
+/// overwritten unseen. See `profiles/apply-defaults.service.ts`.
+model ProfileApplyDefaults {
+  profileId String   @id @db.Uuid
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  /// The document (schema 1): personal overrides, allSites answers, qa, sites.
+  /// `{}` while only the job-site password has been set (version 0).
+  data      Json     @default("{}")
+  /// 0 until the first save; +1 on every save.
+  version   Int      @default(0)
+  savedAt   DateTime @default(now())
+  /// Who saved the current version, as shown ("maria · chrome · 0fde9aef").
+  savedBy   String   @default("")
+  /// The password for job-site accounts (Workday, iCIMS…), encrypted
+  /// (`crypto/secret-box.ts`); null when not set. Never in `data`.
+  jobSitePassword String?
+
+  @@map("profile_apply_defaults")
+}
+
+/// Every saved version of a Profile's answer defaults: the History list, and
+/// what an admin restores.
+model ProfileApplyDefaultsVersion {
+  id        String   @id @default(uuid()) @db.Uuid
+  profileId String   @db.Uuid
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  version   Int
+  data      Json
+  savedAt   DateTime @default(now())
+  savedBy   String   @default("")
+  /// What changed, in words ("Workday: How Did You Hear About Us? → Indeed").
+  summary   String   @default("")
+
+  @@unique([profileId, version])
+  @@map("profile_apply_defaults_versions")
+}
+
+/// A question someone answered on an application form and saved for the
+/// Profile (the Autofill window's "Save to profile"): the same question is
+/// filled at once next time, on every computer with the Profile. Apart from
+/// the defaults document, so adding one never clashes with someone's save.
+model ProfileSavedAnswer {
+  id        String   @id @default(uuid()) @db.Uuid
+  profileId String   @db.Uuid
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  question  String
+  /// The question in lower case without punctuation: one answer per question.
+  questionKey String
+  /// A string, or a list of choices.
+  answer    Json
+  /// The job site it was answered on ("greenhouse"), "" when not known.
+  site      String   @default("")
+  savedBy   String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([profileId, questionKey])
+  @@map("profile_saved_answers")
+}
+
+/// A question auto apply met on a job site's form while "Study" was on for
+/// that site (betaR): one row per site and question (worded alike), with the
+/// latest wording, its choices and the answer betaR gave. A possible Q&A for
+/// the site's default form: used to fill only once someone adds it to the Q&A.
+model ProfileLearnedField {
+  id          String   @id @default(uuid()) @db.Uuid
+  profileId   String   @db.Uuid
+  profile     Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  /// The job site (betaR's id: "workday", "greenhouse"… "other").
+  site        String
+  question    String
+  /// The question in lower case without punctuation: one row per question and site.
+  questionKey String
+  /// The form's kind of box: "text", "long text", "dropdown", "radio group", "yes/no buttons"…
+  element     String   @default("")
+  /// The choices the form offered (empty for a text box).
+  options     String[] @default([])
+  required    Boolean  @default(false)
+  /// What betaR put in last time (a string or a list of choices); null when it was left empty.
+  lastAnswer  Json?
+  /// Where that answer came from: "Q&A", "ChatGPT", "saved answer", "left empty"…
+  lastSource  String   @default("")
+  /// The last application it was met on ("Acme — Backend Engineer").
+  lastJob     String   @default("")
+  seenCount   Int      @default(1)
+  /// Hidden from the list (not a question worth an answer).
+  dismissed   Boolean  @default(false)
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+
+  @@unique([profileId, site, questionKey])
+  @@index([profileId, site])
+  @@map("profile_learned_fields")
 }
 
 /// Grants a User account access to an application Profile.
@@ -806,6 +1003,12 @@ model ServerSettings {
   /// RESUME_FOLDER environment variable, else `files` next to the backend
   /// folder (C:\romva\files on the VPS).
   resumeFolder String?
+
+  /// Outlook mail: the Microsoft app registration (Edit Profile → Email). Null:
+  /// MICROSOFT_CLIENT_ID / MICROSOFT_CLIENT_SECRET from the environment. The
+  /// secret is encrypted (`crypto/secret-box.ts`).
+  microsoftClientId     String?
+  microsoftClientSecret String?
 
   updatedAt DateTime @updatedAt
 

@@ -37,6 +37,9 @@ const ChoicesSchema = z.object({
   models: z.record(z.string(), Settings).optional(),
   // The Start window's lines: Step 1's (two steps), the Resume's and the cover letter's own settings for their AI.
   parts: z.object({ draft: Settings.optional(), resume: Settings.optional(), letter: Settings.optional() }).optional(),
+  // The Applications page's platform filter when Start was clicked: only those apply platforms
+  // (keys, `none` = no job link) are made, in this run. Empty or left out: every platform.
+  platforms: z.array(z.string().trim().min(1).max(40)).max(80).optional(),
 });
 
 const ComputerSchema = z.object({
@@ -151,9 +154,16 @@ export async function savedMethod(worker: string): Promise<'one' | 'two' | ''> {
 export async function computerFor(worker: string): Promise<(ComputerChoice & { running: boolean }) | null> {
   const row = await prisma.makerComputer.findUnique({
     where: { worker },
-    select: { running: true, profileId: true, order: true, startFrom: true },
+    select: { running: true, profileId: true, order: true, startFrom: true, choices: true },
   });
   if (!row) return null;
   await prisma.makerComputer.update({ where: { worker }, data: { seenAt: new Date() } }).catch(() => undefined);
-  return { running: row.running, profileId: row.profileId, down: row.order === 'down', startFrom: row.startFrom };
+  const platforms = (row.choices as { platforms?: unknown } | null)?.platforms;
+  return {
+    running: row.running,
+    profileId: row.profileId,
+    down: row.order === 'down',
+    startFrom: row.startFrom,
+    platforms: Array.isArray(platforms) ? platforms.filter((key): key is string => typeof key === 'string') : [],
+  };
 }

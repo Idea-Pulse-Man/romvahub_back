@@ -51,10 +51,21 @@ type AllQuery = z.infer<typeof AllQuerySchema>;
 type BidParams = z.infer<typeof BidParamsSchema>;
 
 /** A link worth typing into a form: not empty, and not just a site's front page ("https://www.linkedin.com/"). */
-function realLink(url: string | null | undefined): string {
+/** Sites whose bare address ("https://github.com") is a placeholder, not someone's page. */
+const PROFILE_SITES = /(^|\.)(linkedin\.com|github\.com|gitlab\.com|x\.com|twitter\.com|facebook\.com|instagram\.com|behance\.net|dribbble\.com|medium\.com|example\.(com|org|net))$/i;
+
+/**
+ * A link worth putting in a form: "jane.dev" or "https://jane.dev" (a portfolio's own domain) is kept,
+ * a bare "https://linkedin.com/" placeholder is not.
+ */
+export function realLink(url: string | null | undefined): string {
+  const raw = String(url ?? '').trim();
+  if (!raw) return '';
   try {
-    const parsed = new URL(String(url ?? '').trim());
-    return parsed.pathname.replace(/\/+$/, '') ? parsed.toString() : '';
+    const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
+    if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname.includes('.')) return '';
+    if (!parsed.pathname.replace(/\/+$/, '') && PROFILE_SITES.test(parsed.hostname)) return '';
+    return parsed.toString();
   } catch {
     return '';
   }

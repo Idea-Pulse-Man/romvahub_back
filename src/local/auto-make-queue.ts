@@ -53,6 +53,19 @@ export interface ComputerChoice {
   profileId: string | null;
   down: boolean;
   startFrom: number | null;
+  /** Apply platform keys (`none`: no job link) from the Applications filter at Start; empty: all. */
+  platforms?: string[];
+}
+
+/** Only the applications sent through one of these apply platforms (the Applications page's Platform filter). */
+function platformScope(platforms: string[]): PrismaTypes.BidWhereInput {
+  const keys = platforms.filter((key) => key !== 'none');
+  return {
+    OR: [
+      ...(keys.length ? [{ applyPlatform: { in: keys } }] : []),
+      ...(platforms.includes('none') ? [{ applyPlatform: null }] : []),
+    ],
+  };
 }
 
 async function currentOrder(): Promise<ClaimOrder> {
@@ -170,9 +183,12 @@ export async function claimNext(
   if (!requestedOnly && computer) {
     // Its own order: from its start No. up (or down); past the end, on with whatever is left.
     const order: ClaimOrder = { down: computer.down, from: null, startFrom: computer.startFrom };
-    let next = await waiting(scope, 5, kind, { order });
+    // Started with platforms picked in the Applications filter: down the list, only those
+    // (what someone clicked Make on is made whatever its platform).
+    const listScope = computer.platforms?.length ? { AND: [scope, platformScope(computer.platforms)] } : scope;
+    let next = await waiting(listScope, 5, kind, { order });
     if (next.length === 0 && computer.startFrom != null) {
-      next = await waiting(scope, 5, kind, { order: { down: computer.down, from: null } });
+      next = await waiting(listScope, 5, kind, { order: { down: computer.down, from: null } });
     }
     candidates.push(...next);
   } else if (!requestedOnly) {

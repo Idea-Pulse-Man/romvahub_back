@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
+import { purgeExpired } from '../src/upwork/upwork.service.js';
 import { agent, createAdmin, createUser, request, type TestUser } from './helpers.js';
 
 /** Signs the account in again, so its session carries the access it has now. */
@@ -155,15 +156,56 @@ describe('Upwork jobs', () => {
     expect(search.body.total).toBe(2);
   });
 
-  it('deletes for good', async () => {
+  it('moves deleted jobs to the Trash, puts them back, and deletes them for good', async () => {
     const bidder = await upworkUser();
     const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('3'), job('4'), job('5')] }).expect(200);
     const [x, y, z] = saved.body.jobs.map((j: { id: string }) => j.id);
 
     await bidder.agent.delete(`/api/upwork/jobs/${x}`).expect(204);
     const bulk = await bidder.agent.post('/api/upwork/jobs/delete').send({ ids: [y, z] }).expect(200);
-    expect(bulk.body.deleted).toBe(2);
-    expect(await prisma.upworkJob.count({ where: { userId: bidder.id } })).toBe(0);
+    expect(bulk.body).toEqual({ trashed: 2, trashDays: 5 });
+
+    const list = await bidder.agent.get('/api/upwork/jobs').expect(200);
+    expect(list.body).toMatchObject({ total: 0, trashCount: 3 });
+    const trash = await bidder.agent.get('/api/upwork/jobs?trash=true').expect(200);
+    expect(trash.body.total).toBe(3);
+    const item = trash.body.items[0];
+    expect(Date.parse(item.purgeAt) - Date.parse(item.deletedAt)).toBe(5 * 86_400_000);
+    const dash = await bidder.agent.get('/api/upwork/dashboard?tz=UTC').expect(200);
+    expect(dash.body.totals.all).toBe(0);
+    // Still skipped by the extension while in the Trash.
+    const ids = await bidder.agent.get('/api/upwork/jobs/ids').expect(200);
+    expect(ids.body.ids).toHaveLength(3);
+
+    // A watched page leaves a trashed job in the Trash; saving it by hand brings it back.
+    await bidder.agent.post('/api/upwork/jobs').send({ jobs: [{ ...job('3'), source: 'watch' }] }).expect(200);
+    expect((await bidder.agent.get('/api/upwork/jobs').expect(200)).body.total).toBe(0);
+    const manual = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [{ ...job('3'), source: 'page' }] }).expect(200);
+    expect(manual.body.restored).toBe(1);
+
+    const back = await bidder.agent.post('/api/upwork/jobs/restore').send({ ids: [y] }).expect(200);
+    expect(back.body.restored).toBe(1);
+    expect((await bidder.agent.get('/api/upwork/jobs').expect(200)).body.total).toBe(2);
+
+    // Delete for good works only from the Trash.
+    const notInTrash = await bidder.agent.post('/api/upwork/jobs/purge').send({ ids: [y] }).expect(200);
+    expect(notInTrash.body.deleted).toBe(0);
+    const purged = await bidder.agent.post('/api/upwork/jobs/purge').send({ ids: [z] }).expect(200);
+    expect(purged.body.deleted).toBe(1);
+    expect(await prisma.upworkJob.count({ where: { id: z } })).toBe(0);
+  });
+
+  it('removes jobs from the Trash for good after 5 days', async () => {
+    const bidder = await upworkUser();
+    const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('21'), job('22')] }).expect(200);
+    const [old, recent] = saved.body.jobs.map((j: { id: string }) => j.id);
+    const now = Date.now();
+    await prisma.upworkJob.update({ where: { id: old }, data: { deletedAt: new Date(now - 5 * 86_400_000 - 60_000) } });
+    await prisma.upworkJob.update({ where: { id: recent }, data: { deletedAt: new Date(now - 4 * 86_400_000) } });
+
+    expect(await purgeExpired(new Date(now))).toBe(1);
+    expect(await prisma.upworkJob.count({ where: { id: old } })).toBe(0);
+    expect(await prisma.upworkJob.count({ where: { id: recent } })).toBe(1);
   });
 
   it('counts the dashboard', async () => {

@@ -158,7 +158,8 @@ model User {
 
 /// One Upwork job, as one Upwork user scraped it (the betaU extension). Each
 /// user has their own copy: they see only theirs, the Upwork Admin sees all.
-/// A delete removes the row for good — nothing is archived.
+/// A delete moves it to the Trash (`deletedAt`); 5 days later the row is
+/// removed for good (`upwork/trash.ts`) — nothing is archived.
 model UpworkJob {
   id       String @id @default(uuid()) @db.Uuid
   userId   String @db.Uuid
@@ -202,6 +203,8 @@ model UpworkJob {
   notes  String?
   /// `page` (Save on a job page) or `watch` (a watched search or feed page).
   source String?
+  /// In the Trash since then (null: not deleted). Removed for good 5 days later.
+  deletedAt DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -209,6 +212,7 @@ model UpworkJob {
   @@unique([userId, upworkId])
   @@index([userId, createdAt(sort: Desc)])
   @@index([createdAt])
+  @@index([deletedAt])
   @@map("upwork_jobs")
 }
 

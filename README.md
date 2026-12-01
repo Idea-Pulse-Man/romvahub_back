@@ -1573,18 +1573,21 @@ keyed by Upwork's `~01…` id. A user sees only theirs; the Upwork Admin sees ev
 
 | Method | Path | |
 |---|---|---|
-| `POST` | `/api/upwork/jobs` | `{ jobs: [...] }`, 1–50. Each is added, or updated when the user has it. Status and notes are kept |
-| `GET` | `/api/upwork/jobs` | `q`, `status`, `payType`, `verified`, `from`, `to`, `tz`, `userId` (admin), `sort`, `page`, `pageSize` |
-| `GET` | `/api/upwork/jobs/ids` | The Upwork ids this user has, so the extension skips them |
-| `GET` / `PATCH` | `/api/upwork/jobs/:id` | One job in full / `{ status?, notes? }` |
-| `DELETE` | `/api/upwork/jobs/:id` | Deletes it for good |
-| `POST` | `/api/upwork/jobs/delete` | `{ ids }`, deletes several for good |
-| `GET` | `/api/upwork/dashboard` | `days`, `tz`, `userId` (admin): totals, per day, pay, clients, skills, statuses, per user (admin) |
+| `POST` | `/api/upwork/jobs` | `{ jobs: [...] }`, 1–50. Each is added, or updated when the user has it. Status and notes are kept. A job in the Trash comes back out only when saved by hand (`source: "page"`) |
+| `GET` | `/api/upwork/jobs` | `q`, `status`, `payType`, `verified`, `from`, `to`, `tz`, `userId` (admin), `trash=true` (the Trash), `sort`, `page`, `pageSize`. Also answers `trashCount` and `trashDays` |
+| `GET` | `/api/upwork/jobs/ids` | The Upwork ids this user has (the Trash too), so the extension skips them |
+| `GET` / `PATCH` | `/api/upwork/jobs/:id` | One job in full (with `deletedAt`, `purgeAt` when in the Trash) / `{ status?, notes? }` |
+| `DELETE` | `/api/upwork/jobs/:id` | Moves it to the Trash |
+| `POST` | `/api/upwork/jobs/delete` | `{ ids }`, moves several to the Trash |
+| `POST` | `/api/upwork/jobs/restore` | `{ ids }`, puts them back from the Trash |
+| `POST` | `/api/upwork/jobs/purge` | `{ ids }`, deletes jobs in the Trash for good, now |
+| `GET` | `/api/upwork/dashboard` | `days`, `tz`, `userId` (admin): totals, per day, pay, clients, skills, statuses, per user (admin). The Trash does not count |
 | `GET` | `/api/upwork/users` | Upwork Admin: the users to filter by |
 
-A delete keeps nothing (no archive). Postgres reuses the room at once. Storage → **Compact
-Upwork jobs** (`POST /api/admin/storage/upwork/compact`, `VACUUM FULL`) gives it back to the
-database.
+**The Trash.** A delete sets `deletedAt`. Every hour `src/upwork/trash.ts` removes the jobs
+that have been in the Trash for 5 days (`TRASH_DAYS`) for good. Nothing is archived. Postgres
+reuses the room at once. Storage → **Compact Upwork jobs** (`POST
+/api/admin/storage/upwork/compact`, `VACUUM FULL`) gives it back to the database.
 
 **Weekly backup.** The Sunday full copy and the nightly change files leave out the
 `upwork_jobs` rows unless Storage → **Weekly backup** → **Upwork jobs** is on (`PUT

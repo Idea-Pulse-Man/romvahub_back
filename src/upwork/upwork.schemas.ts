@@ -76,6 +76,8 @@ export const ListUpworkJobsQuerySchema = z.object({
   verified: z.enum(['true', 'false']).optional(),
   /** Upwork Admin: one user's jobs. */
   userId: z.uuid().optional(),
+  /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
+  trash: z.enum(['true', 'false']).optional(),
   sort: z.enum(['newest', 'oldest', 'posted', 'budget', 'spent']).default('newest'),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),

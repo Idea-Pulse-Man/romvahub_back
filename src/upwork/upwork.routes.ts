@@ -21,12 +21,14 @@ import * as upwork from './upwork.service.js';
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
  *
  *   POST   /jobs           { jobs: [...] } from the betaU extension: added, or updated when the user has it
- *   GET    /jobs           the list (own jobs; the Upwork Admin: everyone's, or `userId`)
- *   GET    /jobs/ids       the Upwork ids this user already has (the extension skips them)
+ *   GET    /jobs           the list (own jobs; the Upwork Admin: everyone's, or `userId`); `trash=true`: the Trash
+ *   GET    /jobs/ids       the Upwork ids this user already has, the Trash too (the extension skips them)
  *   GET    /jobs/:id       one job, in full
  *   PATCH  /jobs/:id       { status?, notes? }
- *   DELETE /jobs/:id       deletes it for good
- *   POST   /jobs/delete    { ids } deletes several for good
+ *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
+ *   POST   /jobs/delete    { ids } moves several to the Trash
+ *   POST   /jobs/restore   { ids } puts them back from the Trash
+ *   POST   /jobs/purge     { ids } deletes jobs in the Trash for good, now
  *   GET    /dashboard      the Upwork Dashboard's numbers
  *   GET    /users          (Upwork Admin) the users to filter by
  */
@@ -59,7 +61,17 @@ upworkRouter.get('/jobs/ids', async (req, res) => {
 
 upworkRouter.post('/jobs/delete', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
   const { ids } = (req as ValidatedRequest<DeleteUpworkJobsInput>).valid.body;
-  res.json(await upwork.deleteJobs(actor(req), ids));
+  res.json(await upwork.trashJobs(actor(req), ids));
+});
+
+upworkRouter.post('/jobs/restore', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
+  const { ids } = (req as ValidatedRequest<DeleteUpworkJobsInput>).valid.body;
+  res.json(await upwork.restoreJobs(actor(req), ids));
+});
+
+upworkRouter.post('/jobs/purge', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
+  const { ids } = (req as ValidatedRequest<DeleteUpworkJobsInput>).valid.body;
+  res.json(await upwork.purgeJobs(actor(req), ids));
 });
 
 upworkRouter.get('/jobs/:id', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
@@ -78,8 +90,8 @@ upworkRouter.patch(
 
 upworkRouter.delete('/jobs/:id', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
   const { id } = (req as ValidatedRequest<unknown, { id: string }>).valid.params;
-  const { deleted } = await upwork.deleteJobs(actor(req), [id]);
-  if (deleted === 0) throw new NotFoundError('No such Upwork job.');
+  const { trashed } = await upwork.trashJobs(actor(req), [id]);
+  if (trashed === 0) throw new NotFoundError('No such Upwork job (or it is already in the Trash).');
   res.status(204).end();
 });
 

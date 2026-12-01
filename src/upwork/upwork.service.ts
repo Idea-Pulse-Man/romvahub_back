@@ -3,8 +3,10 @@
  *
  * - An Upwork User sees, changes and deletes only the jobs they scraped.
  * - The Upwork Admin (and the Super Admin) sees every user's, and may pick one.
- * - A delete removes the row for good: nothing is archived or kept, and
- *   Postgres reuses the space (Storage → "Compact Upwork jobs" gives it back).
+ * - A delete moves the job to the Trash (`deletedAt`). From there it can be
+ *   put back, or deleted for good at once; otherwise `trash.ts` removes it for
+ *   good TRASH_DAYS later. Nothing is archived, and Postgres reuses the space
+ *   (Storage → "Compact Upwork jobs" gives it back).
  */
 import { Prisma } from '../generated/prisma/client.js';
 import { NotFoundError } from '../http/errors.js';
@@ -24,6 +26,10 @@ export interface UpworkActor {
 }
 
 const isAdmin = (actor: UpworkActor) => actor.upwork === 'admin';
+
+/** Days a deleted job stays in the Trash before it is removed for good. */
+export const TRASH_DAYS = 5;
+const TRASH_MS = TRASH_DAYS * 86_400_000;
 
 /** Whose jobs a request reads: the user's own, or (admin) everyone's or one user's. */
 function scopeUserId(actor: UpworkActor, requested?: string): string | null {
@@ -121,6 +127,9 @@ function toJob(row: JobRow, { full }: { full: boolean }) {
     status: row.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
     notes: row.notes,
     source: row.source,
+    /** In the Trash since (null: not deleted), and when it is removed for good. */
+    deletedAt: row.deletedAt?.toISOString() ?? null,
+    purgeAt: row.deletedAt ? new Date(row.deletedAt.getTime() + TRASH_MS).toISOString() : null,
     scrapedBy: { id: row.user.id, email: row.user.email, name: name || row.user.email },
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -167,20 +176,35 @@ function scraped(job: UpworkJobInput) {
 
 // ------------------------------------------------------------------ jobs
 
-/** The extension's batch: each job is added for this user, or updated when they already have it. */
+/**
+ * The extension's batch: each job is added for this user, or updated when they
+ * already have it. A job in the Trash comes back out only when it is saved by
+ * hand (`source: 'page'`); a watched page leaves it in the Trash.
+ */
 export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput) {
   let created = 0;
   let updated = 0;
-  const saved: Array<{ id: string; upworkId: string; created: boolean }> = [];
+  let restored = 0;
+  const saved: Array<{ id: string; upworkId: string; created: boolean; trashed?: boolean }> = [];
   for (const job of input.jobs) {
     const existing = await prisma.upworkJob.findUnique({
       where: { userId_upworkId: { userId: actor.id, upworkId: job.upworkId } },
-      select: { id: true },
+      select: { id: true, deletedAt: true },
     });
     if (existing) {
-      await prisma.upworkJob.update({ where: { id: existing.id }, data: scraped(job) });
+      const restore = Boolean(existing.deletedAt) && job.source === 'page';
+      await prisma.upworkJob.update({
+        where: { id: existing.id },
+        data: { ...scraped(job), ...(restore ? { deletedAt: null } : {}) },
+      });
       updated += 1;
-      saved.push({ id: existing.id, upworkId: job.upworkId, created: false });
+      if (restore) restored += 1;
+      saved.push({
+        id: existing.id,
+        upworkId: job.upworkId,
+        created: false,
+        ...(existing.deletedAt && !restore ? { trashed: true } : {}),
+      });
     } else {
       const row = await prisma.upworkJob.create({
         data: { userId: actor.id, upworkId: job.upworkId, source: job.source ?? null, ...scraped(job) },
@@ -190,13 +214,15 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput) {
       saved.push({ id: row.id, upworkId: job.upworkId, created: true });
     }
   }
-  return { created, updated, jobs: saved };
+  return { created, updated, restored, jobs: saved };
 }
 
 export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
   const userId = scopeUserId(actor, query.userId);
+  const trash = query.trash === 'true';
   const where: Prisma.UpworkJobWhereInput = {
     ...(userId ? { userId } : {}),
+    deletedAt: trash ? { not: null } : null,
     ...(query.status ? { status: query.status.toUpperCase() as 'NEW' } : {}),
     ...(query.payType ? { payType: query.payType } : {}),
     ...(query.verified ? { clientPaymentVerified: query.verified === 'true' } : {}),
@@ -225,10 +251,13 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
           ? [{ fixedBudget: { sort: 'desc', nulls: 'last' } }, { hourlyMax: { sort: 'desc', nulls: 'last' } }]
           : query.sort === 'spent'
             ? [{ clientSpent: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }]
-            : [{ createdAt: 'desc' }];
+            : trash
+              ? [{ deletedAt: 'desc' }]
+              : [{ createdAt: 'desc' }];
 
-  const [total, rows] = await Promise.all([
+  const [total, trashCount, rows] = await Promise.all([
     prisma.upworkJob.count({ where }),
+    prisma.upworkJob.count({ where: { ...(userId ? { userId } : {}), deletedAt: { not: null } } }),
     prisma.upworkJob.findMany({
       where,
       orderBy,
@@ -237,7 +266,14 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       take: query.pageSize,
     }),
   ]);
-  return { items: rows.map((row) => toJob(row, { full: false })), total, page: query.page, pageSize: query.pageSize };
+  return {
+    items: rows.map((row) => toJob(row, { full: false })),
+    total,
+    trashCount,
+    trashDays: TRASH_DAYS,
+    page: query.page,
+    pageSize: query.pageSize,
+  };
 }
 
 async function findOwned(actor: UpworkActor, id: string) {
@@ -264,15 +300,44 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
   return toJob(row, { full: true });
 }
 
-/** Deletes for good (no archive). A user deletes only their own; ids that are not theirs are skipped. */
-export async function deleteJobs(actor: UpworkActor, ids: string[]) {
-  const { count } = await prisma.upworkJob.deleteMany({
-    where: { id: { in: ids }, ...(isAdmin(actor) ? {} : { userId: actor.id }) },
+const owned = (actor: UpworkActor, ids: string[]): Prisma.UpworkJobWhereInput => ({
+  id: { in: ids },
+  ...(isAdmin(actor) ? {} : { userId: actor.id }),
+});
+
+/** Moves jobs to the Trash. A user moves only their own; ids that are not theirs are skipped. */
+export async function trashJobs(actor: UpworkActor, ids: string[]) {
+  const { count } = await prisma.upworkJob.updateMany({
+    where: { ...owned(actor, ids), deletedAt: null },
+    data: { deletedAt: new Date() },
   });
+  return { trashed: count, trashDays: TRASH_DAYS };
+}
+
+/** Puts jobs back from the Trash. */
+export async function restoreJobs(actor: UpworkActor, ids: string[]) {
+  const { count } = await prisma.upworkJob.updateMany({
+    where: { ...owned(actor, ids), deletedAt: { not: null } },
+    data: { deletedAt: null },
+  });
+  return { restored: count };
+}
+
+/** Deletes jobs in the Trash for good, now (no archive). Jobs not in the Trash are left alone. */
+export async function purgeJobs(actor: UpworkActor, ids: string[]) {
+  const { count } = await prisma.upworkJob.deleteMany({ where: { ...owned(actor, ids), deletedAt: { not: null } } });
   return { deleted: count };
 }
 
-/** The Upwork ids this user already has, so the extension does not open them again. */
+/** Everyone's jobs that have been in the Trash for TRASH_DAYS: removed for good. */
+export async function purgeExpired(now = new Date()) {
+  const { count } = await prisma.upworkJob.deleteMany({
+    where: { deletedAt: { lt: new Date(now.getTime() - TRASH_MS) } },
+  });
+  return count;
+}
+
+/** The Upwork ids this user already has (the Trash too), so the extension does not open them again. */
 export async function ownIds(actor: UpworkActor) {
   const rows = await prisma.upworkJob.findMany({
     where: { userId: actor.id },
@@ -305,7 +370,10 @@ const maybe = (value: unknown) => (value === null || value === undefined ? null 
 export async function dashboard(actor: UpworkActor, query: UpworkDashboardQuery) {
   const userId = scopeUserId(actor, query.userId);
   const tz = query.tz;
-  const scope = userId ? Prisma.sql`"userId" = ${userId}::uuid` : Prisma.sql`TRUE`;
+  // The Trash does not count.
+  const scope = userId
+    ? Prisma.sql`"deletedAt" IS NULL AND "userId" = ${userId}::uuid`
+    : Prisma.sql`"deletedAt" IS NULL`;
   const today = zonedToday(tz);
   const startToday = zonedMidnight(today, tz);
   const start7 = zonedMidnight(zonedToday(tz, -6), tz);
@@ -368,6 +436,7 @@ export async function dashboard(actor: UpworkActor, query: UpworkDashboardQuery)
         count(*) FILTER (WHERE j."createdAt" >= ${start7}) AS last7,
         count(*) FILTER (WHERE j."createdAt" >= ${startToday}) AS today
       FROM upwork_jobs j JOIN users u ON u.id = j."userId" LEFT JOIN profiles p ON p."userId" = u.id
+      WHERE j."deletedAt" IS NULL
       GROUP BY u.id, u.email, p."firstName", p."lastName" ORDER BY count(*) DESC LIMIT 50`;
     perUser = rows.map((row) => ({
       id: row.id,

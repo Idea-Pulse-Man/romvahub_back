@@ -52,10 +52,19 @@ export function atLeast(level: AreaLevel | undefined, needed: AreaLevel): boolea
 
 /**
  * The API paths an account without Remote access may still call: signing in
- * and out, the Upwork area, its own settings (theme) and notifications, and —
+ * and out, the Upwork area, its own settings (theme), notifications and name
+ * and photo (`/api/profile`), and —
  * for an Upwork Admin — the Users page (which checks the area itself).
  */
-const OPEN_WITHOUT_REMOTE = ['/api/auth', '/api/upwork', '/api/settings', '/api/notifications', '/api/admin/users'];
+const OPEN_WITHOUT_REMOTE = [
+  '/api/auth',
+  '/api/upwork',
+  '/api/settings',
+  '/api/notifications',
+  '/api/admin/users',
+  // The account's own name and photo (the account menu), not a Profile's.
+  '/api/profile',
+];
 
 export function openWithoutRemote(path: string): boolean {
   const clean = path.split('?')[0] ?? '';

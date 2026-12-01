@@ -1548,7 +1548,7 @@ One sign-in, two business areas. Each account has a level in each: `none`, `user
 - The Super Admin is `admin` of both.
 
 The user object (`/api/auth/login`, `/me`, `/api/admin/users`) carries `remote` and `upwork`.
-An account with Remote `none` gets 403 from every Remote route: only `/api/auth`, `/api/upwork`,
+An account with Remote `none` gets 403 from every Remote route: only `/api/auth`, `/api/upwork`, `/api/profile`,
 `/api/settings`, `/api/notifications` and `/api/admin/users` are open to it.
 
 **Sign-up.** `POST /api/auth/signup` with `{ name, email, password }` (at most 5 an hour per

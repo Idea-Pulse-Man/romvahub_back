@@ -103,6 +103,7 @@ describe('sign-up and access per area', () => {
     const bidder = await upworkUser();
     await bidder.agent.get('/api/bids').expect(403);
     await bidder.agent.get('/api/profiles').expect(403);
+    await bidder.agent.get('/api/profile').expect(200);
     await bidder.agent.get('/api/upwork/jobs').expect(200);
     await bidder.agent.get('/api/admin/users').expect(403);
   });

@@ -8,8 +8,9 @@ import { answerTask, failTask, heartbeat, nextTask, reportStatus } from './engin
 /**
  * The make engine's links for a computer's browser (the Romva Apply extension):
  *
- *   GET  /api/maker/next?worker=…              { task, notice? } the next task (null: none now;
- *                                              notice: why the engine stopped this computer)
+ *   GET  /api/maker/next?worker=…&busy=…       { task, notice?, parallel } the next task (null: none now;
+ *                                              notice: why the engine stopped this computer;
+ *                                              busy: the tasks it is working on, for several at once)
  *   POST /api/maker/tasks/:id/answer           { worker, answer }
  *   POST /api/maker/tasks/:id/failed           { worker, reason, unavailable }
  *   POST /api/maker/tasks/:id/heartbeat        { worker }  (a long answer: keep the application held)
@@ -31,11 +32,19 @@ const Params = z.object({ id: z.string().uuid() });
  * website — so the database is not asked over and over while nothing happens
  * (Supabase counts every byte sent out).
  */
-makerRouter.get('/next', validate({ query: z.object({ worker: Worker }) }), async (req, res) => {
+// The tasks the browser is working on, comma-separated ("" = none). Left out by older browsers: one task at a time.
+const Busy = z
+  .string()
+  .max(2000)
+  .transform((value) => value.split(',').map((id) => id.trim()).filter((id) => /^[0-9a-f-]{36}$/i.test(id)));
+const NextQuery = z.object({ worker: Worker, busy: Busy.optional() });
+
+makerRouter.get('/next', validate({ query: NextQuery }), async (req, res) => {
   const actor = currentActor(req);
-  const { worker } = (req as ValidatedRequest<unknown, unknown, { worker: string }>).valid.query;
-  // { task, notice? }: notice — why the engine stopped this computer (a Profile without its prompts).
-  res.json(await nextTask(actor, worker));
+  const { worker, busy } = (req as ValidatedRequest<unknown, unknown, z.infer<typeof NextQuery>>).valid.query;
+  // { task, notice?, parallel }: notice — why the engine stopped this computer (a Profile without its prompts);
+  // parallel — how many it may make at once (the Start window's "Resumes at once").
+  res.json(await nextTask(actor, worker, busy));
 });
 
 const AnswerSchema = z.object({ worker: Worker, answer: z.string().min(1).max(500_000) });

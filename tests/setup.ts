@@ -29,6 +29,9 @@ const TABLES = [
   // Deployment-wide rather than user-owned, but a test that saves an API key
   // must not leave it in place for the next one.
   'ai_settings',
+  // Keyed by computer name, not tied to a user: a computer a test started would refuse the next
+  // test's user ("started by someone else").
+  'maker_computers',
 ];
 
 beforeEach(async () => {

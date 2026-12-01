@@ -16,6 +16,7 @@ import {
   type MakeJob,
 } from '../local/make-steps.js';
 import { PromptsMissingError, type MakeMethod } from '../profiles/profile-prompts.service.js';
+import { aiProblem, aiWorks, inBackground, needYouResume, profileOfBid } from '../telegram/alerts.js';
 import { draftMarks, FINISHED_TEXT, INVALID_JSON, JSON_ONLY, jsonIn, nameSkillGroups, withDraftsPointedOut } from './texts.js';
 
 /**
@@ -229,6 +230,8 @@ async function cannotPrepare(worker: string, bidId: string, error: unknown, pref
     await giveUp(bidId, worker, reason, false);
     await cancelMakeRequest(bidId).catch(() => undefined);
     await stopComputer(worker, reason);
+    // Telegram: "need you resume: #412 Acme · maker stopped: …" (once, until this computer makes one again).
+    inBackground(() => needYouResume({ worker, bidId, reason }));
     return reason;
   }
   await giveUp(bidId, worker, `${prefix}${reason}`, true);
@@ -387,6 +390,8 @@ export async function answerTask(actor: Actor, worker: string, taskId: string, a
   const task = await ownTask(worker, taskId);
   await prisma.makerTask.update({ where: { id: task.id }, data: { status: 'done', answer: answer.slice(0, 500_000), doneAt: new Date() } });
   await touchClaim(task.bidId, worker);
+  // That AI works on this computer again: its Telegram alerts are over (the next problem is sent again).
+  inBackground(() => aiWorks(worker, task.site));
   const context = (task.context ?? {}) as TaskContext;
   const choices = await choicesFor(worker);
   const method = methodOf(context, choices);
@@ -484,6 +489,10 @@ export async function failTask(
   if (unavailable) {
     await giveUp(task.bidId, worker, reason, false);
     await reportWorker({ waitingReason: reason.slice(0, 2000) });
+    // Telegram: "signout chatgpt · Dec 1 15:42 EST" and the like, to the application's Profile — once per problem.
+    inBackground(async () =>
+      aiProblem({ profileId: await profileOfBid(task.bidId, actor.profileId), worker, site: task.site, reason }),
+    );
     return;
   }
   if (task.attempt < 2) {

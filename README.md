@@ -1496,6 +1496,42 @@ any organizational directory and personal Microsoft accounts"; platform Web with
 `MICROSOFT_REDIRECT_URI` (default `https://romva.space/api/mail/outlook/callback`); delegated
 Graph permissions `User.Read`, `Mail.ReadWrite`, `offline_access`; and a client secret.
 
+### 6.12 Telegram alerts
+
+Each Profile can connect one Telegram person (Edit Profile → Telegram). That person gets one short
+line when something needs them, with the time in Eastern (`src/telegram`):
+
+| Line | When |
+| --- | --- |
+| `signout chatgpt · Dec 1 15:42 EST` | An AI is signed out (Resume maker, the agent, or betaR's ChatGPT for form questions) |
+| `limited deepseek · …` | An AI says it is at its limit |
+| `busy deepseek · …` | An AI says "busy", 3 times in a row |
+| `verify human chatgpt · …` | A "verify you are human" check instead of the chat |
+| `not working chatgpt · did not load · …` | The AI page did not work, 3 times in a row |
+| `need you auto-apply: #412 Acme · a captcha wants a person · …` | betaR's auto apply left an application for the person (Dry run and Submit-off only when switched on) |
+| `need you resume: #412 Acme · maker stopped: … · …` | The Resume maker stopped (the Profile lacks its prompts) |
+
+An AI problem is sent once per computer (`telegram_alerts`), not at every retry. It is sent again
+only after that AI has answered on that computer, or when nothing has been heard of it for 12
+hours. Nothing else is sent: no "back" line and no buttons. Emailed codes and links are hidden.
+Which lines are sent is up to the Profile (switches on the tab).
+
+Setup: make a bot in Telegram with @BotFather (`/newbot`), put its token in `TELEGRAM_BOT_TOKEN`,
+and restart. The server reads the bot's messages by long polling (`getUpdates`), not with a
+webhook, so Connect works without a public callback. It does this only where the token is set,
+never in tests or the desktop app's local server. A bot's messages can be read by one server
+only.
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/api/telegram/profiles/:profileId` | `{ bot, connected, name, alerts }` |
+| `POST` | `/api/telegram/profiles/:profileId/connect` | `{ url, until }`: `t.me/<bot>?start=<code>`, good for 10 minutes; Start in the bot connects that chat |
+| `POST` | `/api/telegram/profiles/:profileId/test` | A test line |
+| `PUT` | `/api/telegram/profiles/:profileId/alerts` | Which lines are sent |
+| `DELETE` | `/api/telegram/profiles/:profileId` | Disconnect (also `/stop` in the bot) |
+| `POST` | `/api/telegram/need-you` | betaR (Profile token): `{ bidId, reason, why? }`, auto apply left this application |
+| `POST` | `/api/telegram/ai` | betaR (Profile token): `{ worker, site, problem }`, its ChatGPT cannot be used (`problem`) or works again (`null`) |
+
 ## 7. Security notes
 
 - **Ownership on every query.** No handler trusts an id from the client; `userId` is part of

@@ -10,6 +10,7 @@ import { assertReadyToMake } from '../profiles/profile-prompts.service.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import { logger } from '../logger.js';
 import { autoMakeEnabled, reportWorker } from './auto-make-state.js';
+import { agentWorks, aiProblem, inBackground, profileOfBid } from '../telegram/alerts.js';
 import {
   cancelMakeRequest,
   claimNext,
@@ -201,6 +202,8 @@ autoMakeJobsRouter.post(
       const job = await prepareMake(actor, params.bidId);
       const done = await finishResume(job, body.answer);
       await touchClaim(params.bidId, body.worker);
+      // The agent's AI works again: its Telegram alerts for a sign-out or a page are over.
+      if (body.worker) inBackground(() => agentWorks(body.worker!));
       res.json({ files: done.files, coverLetterMessage: done.coverLetterMessage });
     } catch (error) {
       if (isAnswerProblem(error)) {
@@ -228,6 +231,7 @@ autoMakeJobsRouter.post(
     const done = await finishCoverLetter(job, body.answer);
     await completeClaim(params.bidId);
     await reportWorker({ current: null });
+    if (body.worker) inBackground(() => agentWorks(body.worker!));
     res.json({ files: done.files });
   },
 );
@@ -243,6 +247,18 @@ autoMakeJobsRouter.post(
     if (body.failed && !body.error) throw new BadRequestError('Say why it failed.');
     await releaseClaim(params.bidId, { failed: body.failed, error: body.error }, body.worker);
     await reportWorker({ current: null, ...(body.failed ? {} : { waitingReason: body.error ?? null }) });
+    // Telegram: the agent's AI signed out, at its limit… (a counted failure says something only for a limit or "busy").
+    const reason = body.error;
+    if (reason) {
+      inBackground(async () =>
+        aiProblem({
+          profileId: await profileOfBid(params.bidId, actor.profileId),
+          worker: body.worker ?? 'agent',
+          reason,
+          limitsOnly: body.failed,
+        }),
+      );
+    }
     res.json({ released: true });
   },
 );

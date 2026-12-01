@@ -6,7 +6,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { cancelMakeRequest, claimNext, completeClaim, releaseClaim, touchClaim } from '../local/auto-make-queue.js';
 import { reportWorker } from '../local/auto-make-state.js';
-import { computerFor } from '../local/maker-computers.js';
+import { computerFor, MAX_PARALLEL } from '../local/maker-computers.js';
 import {
   checkResumeAnswer,
   coverLetterMessageFromStoredResume,
@@ -57,6 +57,8 @@ export interface Choices {
     resume?: Record<string, string | boolean>;
     letter?: Record<string, string | boolean>;
   };
+  /** Resumes at once: how many applications this computer makes side by side (1–3). */
+  parallel: number;
 }
 
 /** The default (the user's choice, 2026-11-26): one step, ChatGPT · Chat · GPT-6 · High, the letter the same. */
@@ -71,6 +73,7 @@ export const DEFAULT_CHOICES: Choices = {
     // Romva Apply 3.6.1+ sets these in claude.ai.
     claude: { model: 'Opus 5.5', thinking: true },
   },
+  parallel: 1,
 };
 
 /** A task given out and not answered for this long is given up (the AI page hung, the browser closed). */
@@ -120,6 +123,10 @@ async function choicesFor(worker: string): Promise<Choices> {
     letterAi: site(saved.letterAi, site(saved.ai, DEFAULT_CHOICES.letterAi)),
     models: { ...DEFAULT_CHOICES.models, ...(saved.models ?? {}) },
     ...(saved.parts && typeof saved.parts === 'object' ? { parts: saved.parts } : {}),
+    parallel:
+      typeof saved.parallel === 'number' && Number.isInteger(saved.parallel)
+        ? Math.min(Math.max(saved.parallel, 1), MAX_PARALLEL)
+        : DEFAULT_CHOICES.parallel,
   };
 }
 
@@ -292,8 +299,27 @@ async function prune(): Promise<void> {
  * `task: null` when there is nothing to do; `notice`, while the engine has
  * stopped the computer (a Profile without its prompts), says why — for the
  * browser's log.
+ *
+ * `busy`: the tasks the browser is working on now (Romva Apply 3.6.9+, betaR
+ * 2.2.2+). It then gets more, up to the Start window's "Resumes at once"
+ * (`parallel`, returned too, so it stops asking when that many run). An older
+ * browser sends no list: it is given one task at a time, as before.
  */
-export async function nextTask(actor: Actor, worker: string): Promise<{ task: TaskForBrowser | null; notice?: string }> {
+export async function nextTask(
+  actor: Actor,
+  worker: string,
+  busy?: string[],
+): Promise<{ task: TaskForBrowser | null; notice?: string; parallel: number }> {
+  const parallel = busy ? (await choicesFor(worker)).parallel : 1;
+  return { ...(await nextTaskFor(actor, worker, busy, parallel)), parallel };
+}
+
+async function nextTaskFor(
+  actor: Actor,
+  worker: string,
+  busy: string[] | undefined,
+  parallel: number,
+): Promise<{ task: TaskForBrowser | null; notice?: string }> {
   await prune().catch(() => undefined);
   // Whose token this computer's Romva Apply has: the Start windows offer only that Profile.
   const seen = await prisma.makerComputer
@@ -318,8 +344,13 @@ export async function nextTask(actor: Actor, worker: string): Promise<{ task: Ta
   });
   for (const task of stale) await giveUp(task.bidId, worker, 'The AI page did not answer in time.', true);
 
-  const held = await prisma.makerTask.findFirst({ where: { worker, status: 'taken' }, orderBy: { createdAt: 'asc' } });
-  if (held) return { task: await toBrowser(held) };
+  const held = await prisma.makerTask.findMany({ where: { worker, status: 'taken' }, orderBy: { createdAt: 'asc' } });
+  // One the browser lost track of (its tab or the browser was closed) is given back first; a browser
+  // that sends no list (older) is working on the one it holds.
+  const lost = busy ? held.find((task) => !busy.includes(task.id)) : held[0];
+  if (lost) return { task: await toBrowser(lost) };
+  // As many as were chosen are being made: no more until one is handed in.
+  if (held.length >= parallel) return { task: null };
 
   for (let round = 0; round < 2; round += 1) {
     const waiting = await prisma.makerTask.findFirst({ where: { worker, status: 'waiting' }, orderBy: { createdAt: 'asc' } });

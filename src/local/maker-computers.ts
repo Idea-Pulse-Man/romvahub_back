@@ -26,6 +26,9 @@ import { setSwitches } from './auto-make-state.js';
 export const makerComputersRouter: Router = Router();
 makerComputersRouter.use(requireAuth);
 
+/** The most Resumes one computer makes at once (the Start window offers 1, 2 or 3). */
+export const MAX_PARALLEL = 3;
+
 const Site = z.enum(['chatgpt', 'deepseek', 'claude', 'gemini']);
 const Settings = z.record(z.string(), z.union([z.string(), z.boolean()]));
 const ChoicesSchema = z.object({
@@ -40,6 +43,8 @@ const ChoicesSchema = z.object({
   // The Applications page's platform filter when Start was clicked: only those apply platforms
   // (keys, `none` = no job link) are made, in this run. Empty or left out: every platform.
   platforms: z.array(z.string().trim().min(1).max(40)).max(80).optional(),
+  // Resumes at once: how many applications this computer makes side by side (each in its own AI chat).
+  parallel: z.number().int().min(1).max(MAX_PARALLEL).optional(),
 });
 
 const ComputerSchema = z.object({

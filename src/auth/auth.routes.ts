@@ -124,7 +124,12 @@ authRouter.post('/refresh', async (req, res) => {
 });
 
 authRouter.post('/logout', async (req, res) => {
-  await authService.logout(req.cookies?.[REFRESH_COOKIE]);
+  // Cookie first (website); JSON body next (the betaU extension signs out with its own token).
+  const fromBody =
+    req.body && typeof req.body === 'object' && typeof (req.body as { refreshToken?: unknown }).refreshToken === 'string'
+      ? (req.body as { refreshToken: string }).refreshToken.trim()
+      : '';
+  await authService.logout(req.cookies?.[REFRESH_COOKIE] || fromBody || undefined);
   clearAuthCookies(res);
   res.status(204).end();
 });

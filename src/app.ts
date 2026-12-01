@@ -41,6 +41,7 @@ import { resumeFilesRouter } from './resume/store/files.routes.js';
 import { storageRouter } from './admin/storage.routes.js';
 import { mailRouter } from './mail/mail.routes.js';
 import { telegramRouter } from './telegram/telegram.routes.js';
+import { upworkRouter } from './upwork/upwork.routes.js';
 
 // helmet's `exports` map carries no "types" condition, so a toolchain that
 // reads its CommonJS declarations from this ESM file — Vercel's function
@@ -136,6 +137,7 @@ export function createApp(): Express {
   api.use('/admin/storage', storageRouter);
   api.use('/mail', mailRouter);
   api.use('/telegram', telegramRouter);
+  api.use('/upwork', upworkRouter);
   app.use('/api', api);
 
   // The desktop app: this server also serves the built website, so the window

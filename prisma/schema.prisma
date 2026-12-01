@@ -72,6 +72,26 @@ enum UserRole {
   @@map("user_role")
 }
 
+/// An account's level in one business area (Upwork; Remote is `role` +
+/// `remoteAccess`). `none`: the area's pages and API are closed to it.
+enum AreaRole {
+  NONE  @map("none")
+  USER  @map("user")
+  ADMIN @map("admin")
+
+  @@map("area_role")
+}
+
+/// Where an Upwork job is in the bidder's own funnel.
+enum UpworkJobStatus {
+  NEW     @map("new")
+  SAVED   @map("saved")
+  APPLIED @map("applied")
+  SKIPPED @map("skipped")
+
+  @@map("upwork_job_status")
+}
+
 /// Whether a platform login may sign in.
 ///
 /// `active` — normal access.
@@ -89,13 +109,21 @@ enum UserAccountStatus {
 ///
 /// Users authenticate to use RemoteOps. They are **not** the same thing as
 /// Profiles (candidate identities used when applying to US remote jobs).
-/// Accounts are created by an administrator only; there is no public sign-up.
-/// The deployment has exactly one Admin.
+/// Accounts are created by an administrator, or by the public sign-up page —
+/// a sign-up starts with no access (Remote off, Upwork none) until an admin
+/// gives it some. Two business areas: Remote (`role` + `remoteAccess`) and
+/// Upwork (`upworkRole`); the Super Admin is Admin of both.
 model User {
   id           String            @id @default(uuid()) @db.Uuid
   email        String            @unique
   passwordHash String
+  /// The Remote (romva) area's level, when `remoteAccess` is on.
   role         UserRole          @default(USER)
+  /// Off: no Remote access at all (a new sign-up, or an Upwork-only account).
+  /// An ADMIN always has it on.
+  remoteAccess Boolean           @default(true)
+  /// The Upwork area's level. Set by the Super Admin (Admin) or an Upwork Admin (User).
+  upworkRole   AreaRole          @default(NONE)
   status       UserAccountStatus @default(ACTIVE)
   /// The Super Admin (support@romva.space): an admin who may also create and
   /// revoke Profile tokens for the extension and the agent.
@@ -123,8 +151,65 @@ model User {
   loginHistory  LoginHistory[]
   notificationsReceived Notification[] @relation("NotificationRecipient")
   notificationsSent     Notification[] @relation("NotificationSender")
+  upworkJobs            UpworkJob[]
 
   @@map("users")
+}
+
+/// One Upwork job, as one Upwork user scraped it (the betaU extension). Each
+/// user has their own copy: they see only theirs, the Upwork Admin sees all.
+/// A delete removes the row for good — nothing is archived.
+model UpworkJob {
+  id       String @id @default(uuid()) @db.Uuid
+  userId   String @db.Uuid
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Upwork's job id, the `~01…` in the job's link.
+  upworkId String
+  url      String
+  title    String
+  description String @default("")
+  category        String?
+  skills          String[] @default([])
+  experienceLevel String?
+  duration        String?
+  workload        String?
+  /// Where the client accepts freelancers from ("Worldwide", "U.S. only"…).
+  locationLimit   String?
+  postedAt        DateTime?
+  /// `hourly` or `fixed`.
+  payType      String?
+  hourlyMin    Float?
+  hourlyMax    Float?
+  fixedBudget  Float?
+  /// As Upwork shows it: "Less than 5", "10 to 15", "50+".
+  proposals    String?
+  interviewing Int?
+  invitesSent  Int?
+  connects     Int?
+
+  clientCountry         String?
+  clientCity            String?
+  clientRating          Float?
+  clientReviews         Int?
+  clientSpent           Float?
+  clientHires           Int?
+  clientJobsPosted      Int?
+  clientHireRate        Int?
+  clientPaymentVerified Boolean?
+  clientMemberSince     String?
+
+  status UpworkJobStatus @default(NEW)
+  notes  String?
+  /// `page` (Save on a job page) or `watch` (a watched search or feed page).
+  source String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, upworkId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([createdAt])
+  @@map("upwork_jobs")
 }
 
 /// Refresh tokens are stored hashed and rotated on every use. A token that is
@@ -1050,6 +1135,10 @@ model ServerSettings {
   /// secret is encrypted (`crypto/secret-box.ts`).
   microsoftClientId     String?
   microsoftClientSecret String?
+
+  /// The weekly backup (and the nightly changes): include the Upwork jobs.
+  /// Off by default: then `upwork_jobs` is left out (its table, not its rows, is kept).
+  backupUpwork Boolean @default(false)
 
   updatedAt DateTime @updatedAt
 

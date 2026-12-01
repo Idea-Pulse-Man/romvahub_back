@@ -6,7 +6,10 @@
 # The other nights: only what changed -> changes-<UTC time>.jsonl.gz (yarn backup:changes).
 # Restore: yarn backup:restore (see backend\scripts\restore-backup.ts).
 # The database link is read from C:\romva\backend\.env each time, so a new password needs no change here.
+# Upwork jobs: only when the Storage page's "Weekly backup" includes them (off by default).
+# After each run this file updates itself from C:\romva\backend\deploy\windows\backup.ps1 (the newest code).
 $Root = 'C:\romva'; $Backups = "$Root\backups"; $Log = "$Root\logs\backup.log"
+$Node = '__NODE__'
 New-Item -ItemType Directory -Force -Path $Backups, "$Root\logs" | Out-Null
 function Log($t) { Add-Content $Log ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm'), $t) }
 $PgBin = (Get-ChildItem 'C:\Program Files\PostgreSQL\*\bin\pg_dump.exe' | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
@@ -19,11 +22,18 @@ $tool = if ($keep.Count) { $base + '?' + ($keep -join '&') } else { $base }
 $fulls = @(Get-ChildItem "$Backups\full-*.dump" -ErrorAction SilentlyContinue | Sort-Object Name)
 if ((Get-Date).DayOfWeek -eq 'Sunday' -or $fulls.Count -eq 0) {
   $file = "$Backups\full-" + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmm') + '.dump'
-  & "$PgBin\pg_dump.exe" $tool --schema=public --no-owner --no-privileges -Fc -f $file
-  if ($LASTEXITCODE -eq 0) { Log "full backup: $file ($([math]::Round((Get-Item $file).Length / 1MB, 1)) MB)" } else { Log 'FULL BACKUP FAILED' }
+  # The Upwork jobs' rows are left out (their table is kept) unless the Storage page includes them.
+  $skip = @('--exclude-table-data=public.upwork_jobs')
+  if (Test-Path "$PgBin\psql.exe") {
+    $json = (& "$PgBin\psql.exe" $tool -tAc 'SELECT row_to_json(s)::text FROM server_settings s WHERE id = 1' 2>$null) -join ''
+    try { if ($json -and (($json | ConvertFrom-Json).backupUpwork -eq $true)) { $skip = @() } } catch { }
+  }
+  $upworkNote = if ($skip.Count) { 'Upwork jobs left out' } else { 'Upwork jobs included' }
+  & "$PgBin\pg_dump.exe" $tool --schema=public --no-owner --no-privileges @skip -Fc -f $file
+  if ($LASTEXITCODE -eq 0) { Log "full backup: $file ($([math]::Round((Get-Item $file).Length / 1MB, 1)) MB, $upworkNote)" } else { Log 'FULL BACKUP FAILED' }
 } else {
   Push-Location "$Root\backend"
-  $out = & '__NODE__' 'node_modules\tsx\dist\cli.mjs' 'scripts\backup-changes.ts' $Backups 2>&1
+  $out = & $Node 'node_modules\tsx\dist\cli.mjs' 'scripts\backup-changes.ts' $Backups 2>&1
   Pop-Location
   Log ($out -join ' ')
 }
@@ -38,3 +48,13 @@ if ($oldest) {
 }
 # The nightly copies of the old database on this VPS (before Supabase): 14 days.
 Get-ChildItem "$Backups\romva-*.dump" -ErrorAction SilentlyContinue | Where-Object LastWriteTime -lt (Get-Date).AddDays(-14) | Remove-Item
+
+# Keep this file the same as the newest code's (update.bat brings new code; it does not copy this file).
+$template = "$Root\backend\deploy\windows\backup.ps1"
+if ((Test-Path $template) -and $PSCommandPath) {
+  $fresh = (Get-Content $template -Raw).Replace('__' + 'NODE__', $Node)
+  if ($fresh.TrimEnd() -ne (Get-Content $PSCommandPath -Raw).TrimEnd()) {
+    Set-Content -Path $PSCommandPath -Value $fresh -Encoding ascii
+    Log 'backup.ps1 updated from the newest code'
+  }
+}

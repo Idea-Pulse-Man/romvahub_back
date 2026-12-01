@@ -3,7 +3,7 @@ import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { env } from '../env.js';
 import { RefreshRaceError, StaleRefreshError, UnauthorizedError } from '../http/errors.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
-import { LoginSchema, MfaVerifySchema, type LoginInput, type MfaVerifyInput } from './auth.schemas.js';
+import { LoginSchema, MfaVerifySchema, SignupSchema, type LoginInput, type MfaVerifyInput, type SignupInput } from './auth.schemas.js';
 import * as authService from './auth.service.js';
 import { REFRESH_COOKIE, clearAuthCookies, setAuthCookies } from './cookies.js';
 import * as profileTokens from './profile-tokens.js';
@@ -16,8 +16,8 @@ export const authRouter: Router = Router();
  * only routes where guessing is useful. Disabled under `NODE_ENV=test` so the
  * suite can sign many users in without tripping it.
  *
- * There is no public registration — accounts are created by an administrator
- * (`POST /api/admin/users`) or by `yarn admin` for the sole admin.
+ * Accounts are created by an administrator (`POST /api/admin/users`) or by the
+ * public sign-up (`POST /signup`), which starts with no access.
  */
 const credentialLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -53,6 +53,27 @@ authRouter.post('/login', credentialLimiter, validate({ body: LoginSchema }), as
   const { user, accessToken, refreshToken } = result;
   setAuthCookies(res, accessToken, refreshToken);
   res.json({ user, accessToken, refreshToken });
+});
+
+/** Sign-ups from one address: a few an hour, enough for an office, too few for a flood. */
+const signupLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: env.NODE_ENV === 'production' ? 5 : 200,
+  keyGenerator: (req) => ipKeyGenerator(req.ip ?? ''),
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: () => env.NODE_ENV === 'test',
+  message: {
+    error: { code: 'TOO_MANY_REQUESTS', message: 'Too many sign-ups from this address. Please try again in an hour.' },
+  },
+});
+
+/** The public sign-up page: makes the account (no access yet) and signs it in. */
+authRouter.post('/signup', signupLimiter, validate({ body: SignupSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<SignupInput>).valid.body;
+  const { user, accessToken, refreshToken } = await authService.signup(body, loginContext(req));
+  setAuthCookies(res, accessToken, refreshToken);
+  res.status(201).json({ user, accessToken, refreshToken });
 });
 
 /** The authenticator code for a sign-in `/login` answered with `{ mfa }`. */

@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { env } from '../env.js';
 import { UnauthorizedError } from '../http/errors.js';
 import type { UserRole } from './auth.schemas.js';
+import type { AreaLevel } from './access.js';
 
 const ISSUER = 'remote-ops-backend';
 const AUDIENCE = 'remote-ops-app';
@@ -11,6 +12,9 @@ export interface AccessTokenPayload {
   sub: string;
   email: string;
   role: UserRole;
+  /** The account's level in each area (see `access.ts`). */
+  remote: AreaLevel;
+  upwork: AreaLevel;
 }
 
 export function signAccessToken(payload: AccessTokenPayload): string {
@@ -34,11 +38,17 @@ export function verifyAccessToken(token: string): AccessTokenPayload {
     // A token minted before roles existed carries none. Reading that as `user`
     // rather than rejecting it keeps sessions alive across the deploy, and the
     // safe default is the one with fewer screens.
-    const role = (decoded as jwt.JwtPayload).role;
+    const claims = decoded as jwt.JwtPayload;
+    const role = claims.role === 'admin' ? 'admin' : 'user';
+    const level = (value: unknown): AreaLevel | null =>
+      value === 'none' || value === 'user' || value === 'admin' ? value : null;
     return {
       sub: decoded.sub,
-      email: String((decoded as jwt.JwtPayload).email ?? ''),
-      role: role === 'admin' ? 'admin' : 'user',
+      email: String(claims.email ?? ''),
+      role,
+      // A token from before the Upwork area: a Remote account, nothing of Upwork.
+      remote: level(claims.remote) ?? role,
+      upwork: level(claims.upwork) ?? 'none',
     };
   } catch (error) {
     if (error instanceof UnauthorizedError) throw error;

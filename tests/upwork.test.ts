@@ -1,0 +1,209 @@
+import { describe, expect, it } from 'vitest';
+import { prisma } from '../src/prisma.js';
+import { agent, createAdmin, createUser, request, type TestUser } from './helpers.js';
+
+/** Signs the account in again, so its session carries the access it has now. */
+async function relogin(user: TestUser): Promise<void> {
+  await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
+}
+
+/** A user of the Upwork area only (no Remote). */
+async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
+  const user = await createUser();
+  await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: level } });
+  await relogin(user);
+  return user;
+}
+
+function job(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    upworkId: `~01${id.padStart(16, '0')}`,
+    url: `https://www.upwork.com/jobs/~01${id.padStart(16, '0')}`,
+    title: `React developer ${id}`,
+    description: 'Build a dashboard.',
+    skills: ['React', 'TypeScript'],
+    payType: 'hourly',
+    hourlyMin: 30,
+    hourlyMax: 50,
+    clientCountry: 'United States',
+    clientPaymentVerified: true,
+    proposals: '5 to 10',
+    ...overrides,
+  };
+}
+
+describe('sign-up and access per area', () => {
+  it('signs up with no access, tells the admins, and keeps the Remote API closed', async () => {
+    const admin = await createAdmin();
+    const session = agent();
+    const res = await session
+      .post('/api/auth/signup')
+      .send({ name: 'Nia Park', email: 'Nia@Example.test', password: 'a-long-enough-password' })
+      .expect(201);
+    expect(res.body.user).toMatchObject({ email: 'nia@example.test', remote: 'none', upwork: 'none', role: 'user' });
+
+    const me = await session.get('/api/auth/me').expect(200);
+    expect(me.body.user ?? me.body).toMatchObject({ remote: 'none', upwork: 'none' });
+    await session.get('/api/bids').expect(403);
+    await session.get('/api/upwork/jobs').expect(403);
+
+    const notes = await admin.agent.get('/api/notifications').expect(200);
+    expect(notes.body.items.some((n: { title: string }) => n.title === 'New sign-up')).toBe(true);
+
+    await request()
+      .post('/api/auth/signup')
+      .send({ name: 'Again', email: 'nia@example.test', password: 'a-long-enough-password' })
+      .expect(409);
+  });
+
+  it('lets a Remote Admin give Remote User, but not Upwork access or Admin', async () => {
+    const admin = await createAdmin();
+    const signup = await request()
+      .post('/api/auth/signup')
+      .send({ name: 'Waiting One', email: 'wait1@example.test', password: 'a-long-enough-password' })
+      .expect(201);
+    const id = signup.body.user.id as string;
+
+    const list = await admin.agent.get('/api/admin/users').expect(200);
+    expect(list.body.find((u: { id: string }) => u.id === id)).toMatchObject({ remote: 'none', upwork: 'none' });
+
+    await admin.agent.patch(`/api/admin/users/${id}`).send({ upwork: 'user' }).expect(403);
+    await admin.agent.patch(`/api/admin/users/${id}`).send({ remote: 'admin' }).expect(403);
+    const ok = await admin.agent.patch(`/api/admin/users/${id}`).send({ remote: 'user' }).expect(200);
+    expect(ok.body).toMatchObject({ remote: 'user', upwork: 'none' });
+  });
+
+  it('lets an Upwork Admin see and manage only Upwork accounts and sign-ups', async () => {
+    const upAdmin = await upworkUser('ADMIN');
+    const remoteOnly = await createUser();
+    const bidder = await upworkUser();
+
+    const list = await upAdmin.agent.get('/api/admin/users').expect(200);
+    const ids = list.body.map((u: { id: string }) => u.id);
+    expect(ids).toContain(bidder.id);
+    expect(ids).not.toContain(remoteOnly.id);
+
+    await upAdmin.agent.get(`/api/admin/users/${remoteOnly.id}`).expect(404);
+    await upAdmin.agent.patch(`/api/admin/users/${remoteOnly.id}`).send({ password: 'another-long-password' }).expect(404);
+    // Remote-only parts of an account stay with Remote Admins.
+    await upAdmin.agent.get(`/api/admin/users/${bidder.id}/shared-profiles`).expect(403);
+
+    const created = await upAdmin.agent
+      .post('/api/admin/users')
+      .send({ email: 'new-bidder@example.test', password: 'a-long-enough-password' })
+      .expect(201);
+    expect(created.body).toMatchObject({ remote: 'none', upwork: 'user' });
+
+    await upAdmin.agent.patch(`/api/admin/users/${bidder.id}`).send({ upwork: 'none' }).expect(200);
+    await upAdmin.agent.patch(`/api/admin/users/${bidder.id}`).send({ upwork: 'admin' }).expect(403);
+    await upAdmin.agent.patch(`/api/admin/users/${bidder.id}`).send({ remote: 'user' }).expect(403);
+  });
+
+  it('closes the Remote API to an Upwork-only account', async () => {
+    const bidder = await upworkUser();
+    await bidder.agent.get('/api/bids').expect(403);
+    await bidder.agent.get('/api/profiles').expect(403);
+    await bidder.agent.get('/api/upwork/jobs').expect(200);
+    await bidder.agent.get('/api/admin/users').expect(403);
+  });
+});
+
+describe('Upwork jobs', () => {
+  it('saves a batch, updates a job scraped again, and keeps status and notes', async () => {
+    const bidder = await upworkUser();
+    const first = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('1'), job('2')] }).expect(200);
+    expect(first.body).toMatchObject({ created: 2, updated: 0 });
+
+    const id = first.body.jobs[0].id as string;
+    await bidder.agent.patch(`/api/upwork/jobs/${id}`).send({ status: 'applied', notes: 'Sent' }).expect(200);
+
+    const again = await bidder.agent
+      .post('/api/upwork/jobs')
+      .send({ jobs: [job('1', { title: 'React developer (updated)' })] })
+      .expect(200);
+    expect(again.body).toMatchObject({ created: 0, updated: 1 });
+
+    const one = await bidder.agent.get(`/api/upwork/jobs/${id}`).expect(200);
+    expect(one.body).toMatchObject({ title: 'React developer (updated)', status: 'applied', notes: 'Sent' });
+    expect(one.body.upworkId).toBe('~010000000000000001');
+
+    const ids = await bidder.agent.get('/api/upwork/jobs/ids').expect(200);
+    expect(ids.body.ids.sort()).toEqual(['~010000000000000001', '~010000000000000002']);
+  });
+
+  it('shows each user only their own jobs, and the Upwork Admin all of them', async () => {
+    const a = await upworkUser();
+    const b = await upworkUser();
+    const admin = await upworkUser('ADMIN');
+    const saved = await a.agent.post('/api/upwork/jobs').send({ jobs: [job('7')] }).expect(200);
+    await b.agent.post('/api/upwork/jobs').send({ jobs: [job('7'), job('8')] }).expect(200);
+
+    const listA = await a.agent.get('/api/upwork/jobs').expect(200);
+    expect(listA.body.total).toBe(1);
+    const listB = await b.agent.get('/api/upwork/jobs').expect(200);
+    expect(listB.body.total).toBe(2);
+    await b.agent.get(`/api/upwork/jobs/${saved.body.jobs[0].id}`).expect(404);
+    await b.agent.delete(`/api/upwork/jobs/${saved.body.jobs[0].id}`).expect(404);
+
+    const all = await admin.agent.get('/api/upwork/jobs').expect(200);
+    expect(all.body.total).toBe(3);
+    const onlyA = await admin.agent.get(`/api/upwork/jobs?userId=${a.id}`).expect(200);
+    expect(onlyA.body.total).toBe(1);
+
+    const search = await b.agent.get('/api/upwork/jobs?q=dashboard').expect(200);
+    expect(search.body.total).toBe(2);
+  });
+
+  it('deletes for good', async () => {
+    const bidder = await upworkUser();
+    const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('3'), job('4'), job('5')] }).expect(200);
+    const [x, y, z] = saved.body.jobs.map((j: { id: string }) => j.id);
+
+    await bidder.agent.delete(`/api/upwork/jobs/${x}`).expect(204);
+    const bulk = await bidder.agent.post('/api/upwork/jobs/delete').send({ ids: [y, z] }).expect(200);
+    expect(bulk.body.deleted).toBe(2);
+    expect(await prisma.upworkJob.count({ where: { userId: bidder.id } })).toBe(0);
+  });
+
+  it('counts the dashboard', async () => {
+    const bidder = await upworkUser();
+    await bidder.agent
+      .post('/api/upwork/jobs')
+      .send({
+        jobs: [
+          job('11'),
+          job('12', { payType: 'fixed', fixedBudget: 500, hourlyMin: null, hourlyMax: null, skills: ['React'] }),
+        ],
+      })
+      .expect(200);
+    const res = await bidder.agent.get('/api/upwork/dashboard?days=7&tz=UTC').expect(200);
+    expect(res.body.totals).toMatchObject({ all: 2, today: 2, last7: 2, last30: 2 });
+    expect(res.body.pay).toMatchObject({ hourly: 1, fixed: 1, avgHourly: 40, avgFixed: 500 });
+    expect(res.body.topSkills[0]).toEqual({ name: 'React', count: 2 });
+    expect(res.body.perDay).toHaveLength(7);
+    expect(res.body.perDay.at(-1).count).toBe(2);
+    expect(res.body.statuses).toMatchObject({ new: 2 });
+    expect(res.body.perUser).toBeUndefined();
+
+    await bidder.agent.get('/api/upwork/dashboard?tz=Not/AZone').expect(400);
+  });
+
+  it('refuses a job without an Upwork id', async () => {
+    const bidder = await upworkUser();
+    await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('1', { upworkId: 'bad id!' })] }).expect(400);
+  });
+});
+
+describe('weekly backup setting', () => {
+  it('leaves the Upwork jobs out by default', async () => {
+    const admin = await createAdmin();
+    await prisma.user.update({ where: { id: admin.id }, data: { superAdmin: true } });
+    await prisma.serverSettings.deleteMany({});
+
+    const before = await admin.agent.get('/api/admin/storage/weekly-backup').expect(200);
+    expect(before.body).toEqual({ upwork: false });
+    const on = await admin.agent.put('/api/admin/storage/weekly-backup').send({ upwork: true }).expect(200);
+    expect(on.body).toEqual({ upwork: true });
+    await prisma.serverSettings.deleteMany({});
+  });
+});

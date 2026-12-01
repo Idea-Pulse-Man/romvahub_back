@@ -1536,6 +1536,62 @@ only.
 
 `profileId` is read only from an account's sign-in, which is the app's Account mode. A Profile token always means its own Profile. An account call that names no Profile gets that computer's Profile, taken from its Start window.
 
+### 6.13 Remote and Upwork areas
+
+One sign-in, two business areas. Each account has a level in each: `none`, `user` or `admin`
+(`src/auth/access.ts`).
+
+- **Remote** (applications, Profiles, Resumes) is `users.role` plus `users.remoteAccess`. Every
+  account from before the Upwork area is a Remote account. The API still sends `role`, which is
+  the Remote level, so altv, betaR and the desktop app need no change.
+- **Upwork** (the jobs the betaU extension scrapes) is `users.upworkRole`.
+- The Super Admin is `admin` of both.
+
+The user object (`/api/auth/login`, `/me`, `/api/admin/users`) carries `remote` and `upwork`.
+An account with Remote `none` gets 403 from every Remote route: only `/api/auth`, `/api/upwork`,
+`/api/settings`, `/api/notifications` and `/api/admin/users` are open to it.
+
+**Sign-up.** `POST /api/auth/signup` with `{ name, email, password }` (at most 5 an hour per
+address). The account starts with no access, is signed in, and every admin gets a "New sign-up"
+notification.
+
+**Who gives access** (`/api/admin/users`, open to any admin):
+
+| Who | Sees | May change |
+|---|---|---|
+| Super Admin | every account | any level of any area |
+| Remote Admin | Remote accounts and sign-ups | Remote `none` ↔ `user` |
+| Upwork Admin | Upwork accounts and sign-ups | Upwork `none` ↔ `user` |
+
+Nobody changes their own access or the Super Admin's. Only someone who is admin of every area
+the account is in can change its email, password or status, or delete it. Profiles shared,
+the Resume profile and photo, and AI prompts stay with Remote Admins. A change of access ends
+the account's sessions.
+
+**Upwork jobs** (`/api/upwork`, Upwork access needed). Each user has their own copy of a job,
+keyed by Upwork's `~01…` id. A user sees only theirs; the Upwork Admin sees everyone's.
+
+| Method | Path | |
+|---|---|---|
+| `POST` | `/api/upwork/jobs` | `{ jobs: [...] }`, 1–50. Each is added, or updated when the user has it. Status and notes are kept |
+| `GET` | `/api/upwork/jobs` | `q`, `status`, `payType`, `verified`, `from`, `to`, `tz`, `userId` (admin), `sort`, `page`, `pageSize` |
+| `GET` | `/api/upwork/jobs/ids` | The Upwork ids this user has, so the extension skips them |
+| `GET` / `PATCH` | `/api/upwork/jobs/:id` | One job in full / `{ status?, notes? }` |
+| `DELETE` | `/api/upwork/jobs/:id` | Deletes it for good |
+| `POST` | `/api/upwork/jobs/delete` | `{ ids }`, deletes several for good |
+| `GET` | `/api/upwork/dashboard` | `days`, `tz`, `userId` (admin): totals, per day, pay, clients, skills, statuses, per user (admin) |
+| `GET` | `/api/upwork/users` | Upwork Admin: the users to filter by |
+
+A delete keeps nothing (no archive). Postgres reuses the room at once. Storage → **Compact
+Upwork jobs** (`POST /api/admin/storage/upwork/compact`, `VACUUM FULL`) gives it back to the
+database.
+
+**Weekly backup.** The Sunday full copy and the nightly change files leave out the
+`upwork_jobs` rows unless Storage → **Weekly backup** → **Upwork jobs** is on (`PUT
+/api/admin/storage/weekly-backup { upwork }`, `server_settings.backupUpwork`). It is off by
+default. The table itself is always kept. `deploy/windows/backup.ps1` updates its copy on the
+VPS (`C:\romva\backup.ps1`) by itself after each run.
+
 ## 7. Security notes
 
 - **Ownership on every query.** No handler trusts an id from the client; `userId` is part of

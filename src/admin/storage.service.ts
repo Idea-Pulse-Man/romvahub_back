@@ -49,6 +49,8 @@ export async function storageSummary() {
     applications,
     inBackup,
     resumeFolder: await folderUsage(),
+    upwork: await upworkUsage(),
+    weeklyBackup: await backupSettings(),
     backups: backups.map(({ bidIds, ...backup }) => ({ ...backup, applications: bidIds.length })),
   };
 }
@@ -376,4 +378,49 @@ export async function restoreBackup(actor: Actor, bytes: Buffer, { dryRun }: { d
   }
   logger.info({ ...result, backup: content.backupId, by: actor.id }, 'Storage: backup restored');
   return result;
+}
+
+// ------------------------------------------------------------------ weekly backup and the Upwork jobs
+
+/**
+ * What the weekly backup (the Sunday full copy, and the nightly changes) holds:
+ * everything of Remote always, and the Upwork jobs only when `upwork` is on —
+ * off by default (deploy/windows/backup.ps1, scripts/backup-changes.ts).
+ */
+export async function backupSettings(): Promise<{ upwork: boolean }> {
+  const row = await prisma.serverSettings.findUnique({ where: { id: 1 }, select: { backupUpwork: true } });
+  return { upwork: row?.backupUpwork ?? false };
+}
+
+export async function setBackupSettings(actor: Actor, input: { upwork: boolean }): Promise<{ upwork: boolean }> {
+  await prisma.serverSettings.upsert({
+    where: { id: 1 },
+    create: { id: 1, backupUpwork: input.upwork },
+    update: { backupUpwork: input.upwork },
+  });
+  logger.info({ upwork: input.upwork, by: actor.id }, 'Storage: weekly backup settings changed');
+  return backupSettings();
+}
+
+const tableBytes = async (table: string) =>
+  Number(
+    (await prisma.$queryRaw<{ bytes: bigint }[]>`SELECT pg_total_relation_size(to_regclass(${table})) AS bytes`)[0]?.bytes ?? 0,
+  );
+
+/** The Upwork jobs: how many, and how much room they take. */
+export async function upworkUsage(): Promise<{ jobs: number; bytes: number }> {
+  return { jobs: await prisma.upworkJob.count(), bytes: await tableBytes('upwork_jobs') };
+}
+
+/**
+ * Deleted Upwork jobs free their room for new ones at once; VACUUM FULL gives
+ * it back to the database, so its size drops now. Locks the table for the
+ * moment it takes (the extension's saves wait, then go through).
+ */
+export async function compactUpwork(actor: Actor) {
+  const before = await tableBytes('upwork_jobs');
+  await prisma.$executeRawUnsafe('VACUUM FULL "upwork_jobs"');
+  const after = await tableBytes('upwork_jobs');
+  logger.info({ before, after, by: actor.id }, 'Storage: Upwork jobs compacted');
+  return { bytesBefore: before, bytesAfter: after };
 }

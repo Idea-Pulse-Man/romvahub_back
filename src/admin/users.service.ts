@@ -7,22 +7,28 @@
  * until Profiles are remodelled.
  *
  * Rules:
- * - Accounts are created here (or via `yarn admin`). There is no public sign-up.
- * - Roles: Super Admin (an admin with the flag), Admin, and User. Any admin may
- *   make or unmake admins, except their own role and the Super Admin's.
+ * - Accounts are created here (or via `yarn admin`), or by the public sign-up,
+ *   which starts with no access ("waiting").
+ * - Two areas, each none / user / admin: Remote and Upwork (`auth/access.ts`).
+ *   The Super Admin sets any level. A Remote Admin or an Upwork Admin sees the
+ *   accounts of their own area and the waiting ones, and gives or takes User in
+ *   their area only. Nobody changes their own access or the Super Admin's.
+ * - An account in both areas has its email, password and status changed only
+ *   by an admin of both (or the Super Admin).
  * - An admin cannot delete or suspend their own account, and an admin account
- *   is made a User before it can be suspended or deleted.
+ *   (of either area) is made a User before it can be suspended or deleted.
  */
 import { prisma } from '../prisma.js';
 import { hashPassword } from '../auth/password.js';
 import type { UserRole } from '../auth/auth.schemas.js';
 import { formatDateOnly } from '../domain/dates.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../http/errors.js';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http/errors.js';
 import { signPhotoUrl } from '../storage/s3.client.js';
 import type { Profile } from '../domain/types.js';
 import * as profileService from '../profile/profile.service.js';
 import type { CreateUserInput, UpdateUserInput, UserAccountStatus } from './users.schemas.js';
 import { buildLocationLabel } from '../auth/login-enrichment.js';
+import { accessOf, remoteColumns, upworkColumn, type Area, type AreaLevel } from '../auth/access.js';
 
 /** One row in the admin's user list, and the shape the profile switcher reads. */
 export interface AdminUserSummary {
@@ -31,6 +37,9 @@ export interface AdminUserSummary {
   role: UserRole;
   /** The Super Admin (always an admin): also makes Profile tokens. */
   superAdmin: boolean;
+  /** Access per area. Both `none`: a sign-up waiting for access. */
+  remote: AreaLevel;
+  upwork: AreaLevel;
   status: UserAccountStatus;
   createdAt: string;
   /** Most recent successful sign-in, if any. */
@@ -47,6 +56,8 @@ export interface AdminUserSummary {
   dateOfBirth: string;
   /** How many applications are filed under this account. */
   bidCount: number;
+  /** How many Upwork jobs this account has scraped. */
+  upworkJobCount: number;
 }
 
 export interface AdminUserDetail extends AdminUserSummary {
@@ -93,6 +104,8 @@ const summarySelect = {
   id: true,
   email: true,
   role: true,
+  remoteAccess: true,
+  upworkRole: true,
   superAdmin: true,
   status: true,
   createdAt: true,
@@ -112,13 +125,15 @@ const summarySelect = {
       countryCode: true,
     },
   },
-  _count: { select: { bids: true } },
+  _count: { select: { bids: true, upworkJobs: true } },
 } as const;
 
 type SummaryRow = {
   id: string;
   email: string;
   role: 'USER' | 'ADMIN';
+  remoteAccess: boolean;
+  upworkRole: 'NONE' | 'USER' | 'ADMIN';
   superAdmin: boolean;
   status: 'ACTIVE' | 'SUSPENDED';
   createdAt: Date;
@@ -137,7 +152,7 @@ type SummaryRow = {
     country: string | null;
     countryCode: string | null;
   }>;
-  _count: { bids: number };
+  _count: { bids: number; upworkJobs: number };
 };
 
 async function toSummary(row: SummaryRow): Promise<AdminUserSummary> {
@@ -160,6 +175,7 @@ async function toSummary(row: SummaryRow): Promise<AdminUserSummary> {
     email: row.email,
     role: toApiRole(row.role),
     superAdmin: row.superAdmin,
+    ...accessOf(row),
     status: toApiStatus(row.status),
     createdAt: row.createdAt.toISOString(),
     lastLoginAt: last?.createdAt.toISOString() ?? null,
@@ -173,16 +189,77 @@ async function toSummary(row: SummaryRow): Promise<AdminUserSummary> {
     ...(photoUrl ? { photoUrl } : {}),
     dateOfBirth: row.profile?.dateOfBirth ? formatDateOnly(row.profile.dateOfBirth) : '',
     bidCount: row._count.bids,
+    upworkJobCount: row._count.upworkJobs,
   };
 }
 
-export async function listUsers(): Promise<AdminUserSummary[]> {
+/** The admin making a request, read from the database (a level taken away counts at once). */
+export interface AdminActor {
+  id: string;
+  superAdmin: boolean;
+  remote: AreaLevel;
+  upwork: AreaLevel;
+}
+
+export async function loadAdminActor(id: string): Promise<AdminActor> {
+  const row = await prisma.user.findUnique({
+    where: { id },
+    select: { id: true, role: true, remoteAccess: true, upworkRole: true, superAdmin: true, status: true },
+  });
+  if (!row || row.status !== 'ACTIVE') throw new ForbiddenError('This action is restricted to administrators.');
+  const actor = { id: row.id, superAdmin: row.superAdmin, ...accessOf(row) };
+  if (actor.remote !== 'admin' && actor.upwork !== 'admin') {
+    throw new ForbiddenError('This action is restricted to administrators.');
+  }
+  return actor;
+}
+
+type Access = { superAdmin: boolean; remote: AreaLevel; upwork: AreaLevel };
+
+const AREAS: Area[] = ['remote', 'upwork'];
+const AREA_NAME: Record<Area, string> = { remote: 'Remote', upwork: 'Upwork' };
+
+/** Whether `actor` sees `target` on the Users page: its own areas, the waiting sign-ups, and the Super Admin. */
+export function canSee(actor: AdminActor, target: Access): boolean {
+  if (actor.superAdmin || target.superAdmin) return true;
+  if (target.remote === 'none' && target.upwork === 'none') return true;
+  return AREAS.some((area) => target[area] !== 'none' && actor[area] === 'admin');
+}
+
+/** Whether `actor` may change `target`'s email, password or status, or delete it. */
+export function canManage(actor: AdminActor, target: Access): boolean {
+  if (actor.superAdmin) return true;
+  if (target.superAdmin) return false;
+  return AREAS.every((area) => target[area] === 'none' || actor[area] === 'admin');
+}
+
+async function accessOrThrow(userId: string): Promise<Access & { id: string }> {
+  const row = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, role: true, remoteAccess: true, upworkRole: true, superAdmin: true },
+  });
+  if (!row) throw new NotFoundError('No such account.');
+  return { id: row.id, superAdmin: row.superAdmin, ...accessOf(row) };
+}
+
+/** 404 rather than 403 for an account outside the admin's areas: it is not theirs to know of. */
+export async function assertVisible(actor: AdminActor, userId: string): Promise<void> {
+  if (!canSee(actor, await accessOrThrow(userId))) throw new NotFoundError('No such account.');
+}
+
+/** A full-access actor, for scripts and older callers that pass only an id. */
+function asActor(actorOrId: string | AdminActor): AdminActor {
+  return typeof actorOrId === 'string' ? { id: actorOrId, superAdmin: true, remote: 'admin', upwork: 'admin' } : actorOrId;
+}
+
+export async function listUsers(actor?: AdminActor): Promise<AdminUserSummary[]> {
   const rows = await prisma.user.findMany({
     select: summarySelect,
     orderBy: [{ createdAt: 'asc' }],
   });
 
-  return Promise.all(rows.map(toSummary));
+  const visible = actor ? rows.filter((row) => canSee(actor, { superAdmin: row.superAdmin, ...accessOf(row) })) : rows;
+  return Promise.all(visible.map(toSummary));
 }
 
 async function findSummaryOrThrow(userId: string): Promise<AdminUserSummary> {
@@ -271,8 +348,23 @@ export async function listLoginHistory(userId: string): Promise<LoginHistoryEntr
  * email — application Profile contact email is set when an admin creates a
  * Profile and shares it.
  */
-export async function createUser(input: CreateUserInput): Promise<AdminUserDetail> {
+export async function createUser(input: CreateUserInput, actor?: AdminActor): Promise<AdminUserDetail> {
   const email = input.email.trim().toLowerCase();
+
+  // Left out: a User of the creator's area (Remote for an admin of both, as before).
+  const creatorArea: Area = actor && actor.remote !== 'admin' ? 'upwork' : 'remote';
+  const named = input.remote !== undefined || input.upwork !== undefined || input.role !== undefined;
+  const remote: AreaLevel = input.remote ?? input.role ?? (named || creatorArea !== 'remote' ? 'none' : 'user');
+  const upwork: AreaLevel = input.upwork ?? (named || creatorArea !== 'upwork' ? 'none' : 'user');
+  if (actor && !actor.superAdmin) {
+    for (const [area, level] of [['remote', remote], ['upwork', upwork]] as const) {
+      if (level === 'none') continue;
+      if (actor[area] !== 'admin') {
+        throw new ForbiddenError(`Only a ${AREA_NAME[area]} Admin can give ${AREA_NAME[area]} access.`);
+      }
+      if (level === 'admin') throw new ForbiddenError('Only the Super Admin can make an admin.');
+    }
+  }
 
   const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
   if (existing) throw new ConflictError('An account with that email already exists.');
@@ -281,7 +373,8 @@ export async function createUser(input: CreateUserInput): Promise<AdminUserDetai
     data: {
       email,
       passwordHash: await hashPassword(input.password),
-      role: input.role === 'admin' ? 'ADMIN' : 'USER',
+      ...remoteColumns(remote),
+      upworkRole: upworkColumn(upwork),
       profile: {
         create: {},
       },
@@ -294,28 +387,52 @@ export async function createUser(input: CreateUserInput): Promise<AdminUserDetai
 }
 
 export async function updateUser(
-  actorId: string,
+  actorOrId: string | AdminActor,
   userId: string,
   input: UpdateUserInput,
 ): Promise<AdminUserDetail> {
+  const actor = asActor(actorOrId);
+  const actorId = actor.id;
   const existing = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, status: true, superAdmin: true },
+    select: { id: true, role: true, remoteAccess: true, upworkRole: true, status: true, superAdmin: true },
   });
   if (!existing) throw new NotFoundError('No such account.');
+  const current = { superAdmin: existing.superAdmin, ...accessOf(existing) };
+  if (!canSee(actor, current)) throw new NotFoundError('No such account.');
 
-  const newRole = input.role === undefined ? existing.role : input.role === 'admin' ? 'ADMIN' : 'USER';
-  const roleChanges = newRole !== existing.role;
-  if (roleChanges) {
-    if (userId === actorId) throw new BadRequestError('You cannot change your own role.');
-    if (existing.superAdmin) throw new BadRequestError('The Super Admin stays an admin.');
+  const wanted: Record<Area, AreaLevel> = {
+    remote: input.remote ?? input.role ?? current.remote,
+    upwork: input.upwork ?? current.upwork,
+  };
+  const changed = AREAS.filter((area) => wanted[area] !== current[area]);
+  for (const area of changed) {
+    if (userId === actorId) throw new BadRequestError('You cannot change your own access.');
+    if (existing.superAdmin) throw new BadRequestError('The Super Admin keeps full access.');
+    if (!actor.superAdmin) {
+      if (actor[area] !== 'admin') {
+        throw new ForbiddenError(`Only a ${AREA_NAME[area]} Admin can change ${AREA_NAME[area]} access.`);
+      }
+      if (wanted[area] === 'admin' || current[area] === 'admin') {
+        throw new ForbiddenError('Only the Super Admin can make or unmake admins.');
+      }
+    }
+  }
+
+  const touchesAccount = Boolean(input.email || input.password || input.status);
+  if (touchesAccount && !canManage(actor, current)) {
+    throw new ForbiddenError(
+      existing.superAdmin
+        ? 'Only the Super Admin can change the Super Admin account.'
+        : 'This account is also in an area you are not an admin of. Ask the Super Admin.',
+    );
   }
 
   if (input.status === 'suspended') {
     if (userId === actorId) {
       throw new BadRequestError('You cannot suspend your own account.');
     }
-    if (newRole === 'ADMIN') {
+    if (wanted.remote === 'admin' || wanted.upwork === 'admin') {
       throw new BadRequestError('An admin account cannot be suspended. Make it a User first.');
     }
   }
@@ -334,14 +451,15 @@ export async function updateUser(
       ...(email ? { email } : {}),
       ...(input.password ? { passwordHash: await hashPassword(input.password) } : {}),
       ...(input.status ? { status: toDbStatus(input.status) } : {}),
-      ...(roleChanges ? { role: newRole } : {}),
+      ...(changed.includes('remote') ? remoteColumns(wanted.remote) : {}),
+      ...(changed.includes('upwork') ? { upworkRole: upworkColumn(wanted.upwork) } : {}),
     },
   });
 
-  // Password change, suspend or new role: end live sessions so a stolen/open
-  // browser cannot keep using the account, and the role is read again at the
+  // Password change, suspend or new access: end live sessions so a stolen/open
+  // browser cannot keep using the account, and the access is read again at the
   // next sign-in (the access token carries it).
-  if (input.password || input.status === 'suspended' || roleChanges) {
+  if (input.password || input.status === 'suspended' || changed.length > 0) {
     await prisma.refreshToken.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
@@ -361,18 +479,19 @@ export async function updateUser(
  *
  * An admin account cannot be deleted; make it a User first.
  */
-export async function deleteUser(actorId: string, userId: string): Promise<void> {
-  if (userId === actorId) {
+export async function deleteUser(actorOrId: string | AdminActor, userId: string): Promise<void> {
+  const actor = asActor(actorOrId);
+  if (userId === actor.id) {
     throw new BadRequestError('You cannot delete your own account.');
   }
 
-  const target = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { role: true },
-  });
-  if (!target) throw new NotFoundError('No such account.');
-  if (target.role === 'ADMIN') {
+  const target = await accessOrThrow(userId);
+  if (!canSee(actor, target)) throw new NotFoundError('No such account.');
+  if (target.remote === 'admin' || target.upwork === 'admin') {
     throw new BadRequestError('An admin account cannot be deleted. Make it a User first.');
+  }
+  if (!canManage(actor, target)) {
+    throw new ForbiddenError('This account is also in an area you are not an admin of. Ask the Super Admin.');
   }
 
   const { count } = await prisma.user.deleteMany({ where: { id: userId } });

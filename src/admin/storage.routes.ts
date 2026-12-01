@@ -7,7 +7,15 @@ import { contentDisposition } from '../http/content-disposition.js';
 import { BadRequestError } from '../http/errors.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import { RangeSchema, type RangeInput } from '../resume/store/range.js';
-import { makeBackup, removeBackedUp, restoreBackup, storageSummary } from './storage.service.js';
+import {
+  backupSettings,
+  compactUpwork,
+  makeBackup,
+  removeBackedUp,
+  restoreBackup,
+  setBackupSettings,
+  storageSummary,
+} from './storage.service.js';
 
 /**
  * The Storage page, Super Admin only (`/api/admin/storage`):
@@ -16,6 +24,9 @@ import { makeBackup, removeBackedUp, restoreBackup, storageSummary } from './sto
  *   POST /backup                 { from, to, statuses, profileId? } → the backup .zip (X-Backup-Id); removes nothing
  *   POST /backups/:id/remove     after the Super Admin confirms: removes what that backup saved, then compacts
  *   POST /restore?dryRun=true    multipart `backup` (.zip): puts it back (dryRun: only counts)
+ *   GET  /weekly-backup          { upwork }: whether the weekly backup holds the Upwork jobs (off by default)
+ *   PUT  /weekly-backup          { upwork }
+ *   POST /upwork/compact         gives the room of deleted Upwork jobs back to the database
  */
 
 export const storageRouter: Router = Router();
@@ -54,4 +65,17 @@ storageRouter.post('/restore', upload.single('backup'), async (req, res) => {
   if (!file) throw new BadRequestError('Choose the backup .zip file to restore.');
   const dryRun = String(req.query.dryRun ?? '') === 'true';
   res.json(await restoreBackup(currentActor(req), file.buffer, { dryRun }));
+});
+
+storageRouter.get('/weekly-backup', async (_req, res) => {
+  res.json(await backupSettings());
+});
+
+storageRouter.put('/weekly-backup', validate({ body: z.object({ upwork: z.boolean() }) }), async (req, res) => {
+  const body = (req as ValidatedRequest<{ upwork: boolean }>).valid.body;
+  res.json(await setBackupSettings(currentActor(req), body));
+});
+
+storageRouter.post('/upwork/compact', async (req, res) => {
+  res.json(await compactUpwork(currentActor(req)));
 });

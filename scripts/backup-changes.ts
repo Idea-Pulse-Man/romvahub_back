@@ -3,7 +3,8 @@
  *
  *   yarn backup:changes <folder>          (the VPS's backup task runs it on the nights a full backup is not made)
  *
- * Writes <folder>\changes-<date>.jsonl.gz with, for every table:
+ * Writes <folder>\changes-<date>.jsonl.gz with, for every table (the Upwork jobs only
+ * when the Storage page's Weekly backup includes them):
  *   - the rows added or changed since the last run (by "updatedAt", else "createdAt";
  *     a small table is written whole, so nothing in it can slip through),
  *   - the keys of every row it has now, so a restore knows which rows were deleted.
@@ -47,6 +48,20 @@ export async function tablesOf(client: pg.Client): Promise<TableInfo[]> {
 
 const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
+/** The tables of the Upwork area, left out of the backups unless the Storage page includes them. */
+export const UPWORK_TABLES = ['upwork_jobs'];
+
+/** Storage page → Weekly backup → "Upwork jobs" (`server_settings.backupUpwork`, off by default). */
+export async function includeUpwork(client: pg.Client): Promise<boolean> {
+  try {
+    const { rows } = await client.query<{ included: boolean }>('SELECT "backupUpwork" AS included FROM server_settings WHERE id = 1');
+    return rows[0]?.included === true;
+  } catch {
+    // Before the migration that adds it: there are no Upwork jobs yet.
+    return false;
+  }
+}
+
 async function main(): Promise<void> {
   const folder = path.resolve(process.argv[2] ?? 'backups');
   const url = process.env.DATABASE_URL;
@@ -77,10 +92,13 @@ async function main(): Promise<void> {
     });
 
   let changedRows = 0;
+  // Storage page → Weekly backup: the Upwork jobs only when it is ticked (off by default).
+  const skipped = (await includeUpwork(client)) ? [] : UPWORK_TABLES;
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    await write({ type: 'meta', version: 1, since: since?.toISOString() ?? null, until: started.toISOString() });
+    await write({ type: 'meta', version: 1, since: since?.toISOString() ?? null, until: started.toISOString(), skipped });
     for (const table of await tablesOf(client)) {
+      if (skipped.includes(table.name)) continue;
       const count = Number((await client.query(`SELECT count(*) AS n FROM ${quote(table.name)}`)).rows[0].n);
       const timeColumn = table.columns.includes('updatedAt') ? 'updatedAt' : table.columns.includes('createdAt') ? 'createdAt' : null;
       const whole = !since || count <= SMALL_TABLE || !timeColumn;

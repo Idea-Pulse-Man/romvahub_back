@@ -1,11 +1,12 @@
 import { prisma } from '../prisma.js';
-import { RefreshRaceError, StaleRefreshError, UnauthorizedError } from '../http/errors.js';
+import { ConflictError, RefreshRaceError, StaleRefreshError, UnauthorizedError } from '../http/errors.js';
 import type { UserRole } from './auth.schemas.js';
 import { enrichLoginContext } from './login-enrichment.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { createRefreshToken, hashRefreshToken, signAccessToken } from './tokens.js';
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp.js';
 import { decryptSecret, encryptSecret } from '../crypto/secret-box.js';
+import { accessOf, type AccessRow, type AreaLevel } from './access.js';
 
 export interface AuthUser {
   id: string;
@@ -13,6 +14,9 @@ export interface AuthUser {
   role: UserRole;
   /** The Super Admin: also makes and revokes Profile tokens (the Tokens page). */
   superAdmin: boolean;
+  /** The account's level in each business area (`access.ts`). Both `none`: waiting for access. */
+  remote: AreaLevel;
+  upwork: AreaLevel;
   createdAt: string;
 }
 
@@ -33,27 +37,24 @@ export interface AuthResult extends IssuedTokens {
   user: AuthUser;
 }
 
-function toAuthUser(user: {
-  id: string;
-  email: string;
-  role: 'USER' | 'ADMIN';
-  superAdmin: boolean;
-  createdAt: Date;
-}): AuthUser {
+type AccountRow = AccessRow & { id: string; email: string; createdAt: Date };
+
+function toAuthUser(user: AccountRow): AuthUser {
   return {
     id: user.id,
     email: user.email,
     role: toApiRole(user.role),
     superAdmin: user.superAdmin,
+    ...accessOf(user),
     createdAt: user.createdAt.toISOString(),
   };
 }
 
-async function issueTokens(user: {
-  id: string;
-  email: string;
-  role: 'USER' | 'ADMIN';
-}): Promise<IssuedTokens> {
+function accessToken(user: AccountRow): string {
+  return signAccessToken({ sub: user.id, email: user.email, role: toApiRole(user.role), ...accessOf(user) });
+}
+
+async function issueTokens(user: AccountRow): Promise<IssuedTokens> {
   const { token, tokenHash, expiresAt } = createRefreshToken();
   await prisma.refreshToken.create({ data: { userId: user.id, tokenHash, expiresAt } });
 
@@ -61,7 +62,7 @@ async function issueTokens(user: {
     // The role rides in the access token so that authorising a request costs no
     // query. It is 15 minutes stale at worst, and a rotation reads the user row
     // again — which is the right trade for a flag that changes by hand.
-    accessToken: signAccessToken({ sub: user.id, email: user.email, role: toApiRole(user.role) }),
+    accessToken: accessToken(user),
     refreshToken: token,
   };
 }
@@ -193,7 +194,7 @@ export async function verifyMfa(challengeId: string, code: string, context: Logi
 
 /** A sign-in that passed every check: recorded, and its session issued. */
 async function completeLogin(
-  user: { id: string; email: string; role: 'USER' | 'ADMIN'; superAdmin: boolean; createdAt: Date },
+  user: AccountRow,
   context: LoginContext,
 ): Promise<AuthResult> {
   const details = await enrichLoginContext(context);
@@ -291,7 +292,7 @@ export async function refresh(presentedToken: string): Promise<AuthResult> {
 
   return {
     user: toAuthUser(stored.user),
-    accessToken: signAccessToken({ sub: stored.user.id, email: stored.user.email, role: toApiRole(stored.user.role) }),
+    accessToken: accessToken(stored.user),
     refreshToken: next.token,
   };
 }
@@ -310,4 +311,53 @@ export async function getUser(userId: string): Promise<AuthUser> {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) throw new UnauthorizedError('Account no longer exists.');
   return toAuthUser(user);
+}
+
+export interface SignupInput {
+  name: string;
+  email: string;
+  password: string;
+}
+
+/**
+ * The public sign-up page. The account starts with no access in either area
+ * (Remote off, Upwork none): it is signed in, sees "waiting for access", and
+ * every admin gets a notification to give it some.
+ */
+export async function signup(input: SignupInput, context: LoginContext = {}): Promise<AuthResult> {
+  const email = input.email.trim().toLowerCase();
+  const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+  if (existing) throw new ConflictError('An account with that email already exists. Sign in instead.');
+
+  const [firstName = '', ...rest] = input.name.trim().split(/\s+/);
+  const lastName = rest.join(' ');
+  const user = await prisma.user.create({
+    data: {
+      email,
+      passwordHash: await hashPassword(input.password),
+      role: 'USER',
+      remoteAccess: false,
+      upworkRole: 'NONE',
+      profile: { create: { firstName, lastName } },
+      settings: { create: {} },
+    },
+  });
+
+  const admins = await prisma.user.findMany({
+    where: { status: 'ACTIVE', OR: [{ superAdmin: true }, { role: 'ADMIN' }, { upworkRole: 'ADMIN' }] },
+    select: { id: true },
+  });
+  if (admins.length > 0) {
+    const who = input.name.trim() ? `${input.name.trim()} (${email})` : email;
+    await prisma.notification.createMany({
+      data: admins.map((admin) => ({
+        recipientId: admin.id,
+        title: 'New sign-up',
+        message: `${who} signed up and is waiting for access. Open Users to give them Remote or Upwork access.`,
+        link: '/users',
+      })),
+    });
+  }
+
+  return completeLogin(user, context);
 }

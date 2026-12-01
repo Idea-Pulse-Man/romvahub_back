@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { UserRoleSchema } from '../auth/auth.schemas.js';
+import { AreaLevelSchema } from '../auth/access.js';
 
 const PASSWORD = z
   .string()
@@ -10,19 +11,26 @@ export const UserAccountStatusSchema = z.enum(['active', 'suspended']);
 
 /**
  * Creating a platform User (login account). Credentials only — Profiles are a
- * separate concept and are not filled in here. Role defaults to `user`; any
- * admin may make another admin. New accounts start `active`.
+ * separate concept and are not filled in here. New accounts start `active`.
+ *
+ * Access per area (`remote`, `upwork`: none / user / admin). Left out, the new
+ * account is a User of the creator's area. `role` is the older way to say the
+ * Remote level. Only the Super Admin gives Admin.
  */
 export const CreateUserSchema = z.object({
   email: z.email('Must be a valid email address.').max(254),
   password: PASSWORD,
-  role: UserRoleSchema.default('user'),
+  role: UserRoleSchema.optional(),
+  remote: AreaLevelSchema.optional(),
+  upwork: AreaLevelSchema.optional(),
 });
 
 /**
  * Every field optional: change email, set a new password, change account
- * status (active / suspended) or role (admin / user).
- * Any admin may change roles, but not their own and not the Super Admin's.
+ * status (active / suspended), or the access per area (`remote`, `upwork`;
+ * `role` is the older way to say the Remote level). The Super Admin sets any
+ * level; an area's Admin gives or takes User in that area only. Nobody
+ * changes their own access or the Super Admin's.
  */
 export const UpdateUserSchema = z
   .object({
@@ -30,9 +38,11 @@ export const UpdateUserSchema = z
     password: PASSWORD.optional(),
     status: UserAccountStatusSchema.optional(),
     role: UserRoleSchema.optional(),
+    remote: AreaLevelSchema.optional(),
+    upwork: AreaLevelSchema.optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
-    message: 'Supply at least one of email, password, status or role.',
+    message: 'Supply at least one of email, password, status, remote or upwork.',
   });
 
 export const UserIdParamsSchema = z.object({ id: z.uuid('Not a valid user id.') });

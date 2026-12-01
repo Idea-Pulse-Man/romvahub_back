@@ -70,7 +70,7 @@ export async function create(
     throw new BadRequestError('Administrators should choose users as recipients.');
   } else if (input.broadcast) {
     const recipients = await prisma.user.findMany({
-      where: { role: 'USER', status: 'ACTIVE' },
+      where: { role: 'USER', remoteAccess: true, status: 'ACTIVE' },
       select: { id: true },
     });
     recipientIds = recipients.map(user => user.id);

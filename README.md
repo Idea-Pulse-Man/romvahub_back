@@ -1510,6 +1510,7 @@ line when something needs them, with the time in Eastern (`src/telegram`):
 | `not working chatgpt · did not load · …` | The AI page did not work, 3 times in a row |
 | `need you auto-apply: #412 Acme · a captcha wants a person · …` | betaR's auto apply left an application for the person (Dry run and Submit-off only when switched on) |
 | `need you resume: #412 Acme · maker stopped: … · …` | The Resume maker stopped (the Profile lacks its prompts) |
+| `need you chatgpt sign-in: it asks for a code · …` | The romva hub app's ChatGPT sign-in bot stopped (a password, a code, a human check…) |
 
 An AI problem is sent once per computer (`telegram_alerts`), not at every retry. It is sent again
 only after that AI has answered on that computer, or when nothing has been heard of it for 12
@@ -1530,7 +1531,10 @@ only.
 | `PUT` | `/api/telegram/profiles/:profileId/alerts` | Which lines are sent |
 | `DELETE` | `/api/telegram/profiles/:profileId` | Disconnect (also `/stop` in the bot) |
 | `POST` | `/api/telegram/need-you` | betaR (Profile token): `{ bidId, reason, why? }`, auto apply left this application |
-| `POST` | `/api/telegram/ai` | betaR (Profile token): `{ worker, site, problem }`, its ChatGPT cannot be used (`problem`) or works again (`null`) |
+| `POST` | `/api/telegram/ai` | betaR and the app's sign-in bot: `{ worker, site, problem, profileId? }`, an AI cannot be used on that computer (`problem`) or works again (`null`) |
+| `POST` | `/api/telegram/sign-in` | The app's sign-in bot: `{ worker, site, stopped, profileId? }`, it stopped signing in |
+
+`profileId` is read only from an account's sign-in, which is the app's Account mode. A Profile token always means its own Profile. An account call that names no Profile gets that computer's Profile, taken from its Start window.
 
 ## 7. Security notes
 

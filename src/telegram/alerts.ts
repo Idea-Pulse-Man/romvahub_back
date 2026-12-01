@@ -9,6 +9,7 @@
  *   not working chatgpt · did not load · …     the AI page did not work, 3 times in a row
  *   need you auto-apply: #412 Acme · captcha · …   betaR left an application for the person
  *   need you resume: #412 Acme · maker stopped: … · …   the Resume maker stopped
+ *   need you chatgpt sign-in: it asks for a code · …   the romva hub app's sign-in bot stopped
  *
  * An AI problem is sent once, not at every retry (`telegram_alerts` remembers
  * it per computer), and again only once it is over — that AI answered on that
@@ -116,16 +117,21 @@ export function classifyAiProblem(reason: string, givenSite?: string | null): Ai
   return { kind: 'notWorking', site, ...(detail ? { detail: detail.slice(0, 80) } : {}) };
 }
 
-/** How many times in a row a problem is seen before it is sent: busy and a page that did not work can pass by themselves. */
-const SEND_AT: Record<AiKind | 'stopped', number> = { signout: 1, limited: 1, verify: 1, busy: 3, notWorking: 3, stopped: 1 };
+/** What a `telegram_alerts` row is about: an AI's problem, the Resume maker stopping, the sign-in bot stopping. */
+type AlertKind = AiKind | 'stopped' | 'signin';
 
-const SWITCH_FOR: Record<AiKind | 'stopped', AlertSwitch> = {
+/** How many times in a row a problem is seen before it is sent: busy and a page that did not work can pass by themselves. */
+const SEND_AT: Record<AlertKind, number> = { signout: 1, limited: 1, verify: 1, busy: 3, notWorking: 3, stopped: 1, signin: 1 };
+
+const SWITCH_FOR: Record<AlertKind, AlertSwitch> = {
   signout: 'signout',
   limited: 'limited',
   busy: 'limited',
   verify: 'page',
   notWorking: 'page',
   stopped: 'needYouResume',
+  // The sign-in bot stopping is the rest of a sign-out.
+  signin: 'signout',
 };
 
 function aiLine(problem: AiProblem): string {
@@ -186,7 +192,7 @@ async function prune(): Promise<void> {
 }
 
 /** One more sighting of a problem; true when this one is to be sent now (its count reached, not sent before). */
-async function sighting(key: string, row: { profileId: string; worker: string; site: string; kind: AiKind | 'stopped' }): Promise<boolean> {
+async function sighting(key: string, row: { profileId: string; worker: string; site: string; kind: AlertKind }): Promise<boolean> {
   await prune().catch(() => undefined);
   let seen: { count: number; sentAt: Date | null };
   try {
@@ -207,7 +213,7 @@ async function sighting(key: string, row: { profileId: string; worker: string; s
   return claimed.count === 1;
 }
 
-async function sendOnce(to: Recipient, row: { worker: string; site: string; kind: AiKind | 'stopped' }, line: string): Promise<boolean> {
+async function sendOnce(to: Recipient, row: { worker: string; site: string; kind: AlertKind }, line: string): Promise<boolean> {
   const key = `${to.profileId}|${row.worker}|${row.site}|${row.kind}`;
   if (!(await sighting(key, { profileId: to.profileId, ...row }))) return false;
   try {
@@ -256,7 +262,24 @@ export async function aiWorks(worker: string, site: string, profileId?: string):
  * (Limits and "busy" are left to the 12 hours: the agent does not say which AI answered.)
  */
 export async function agentWorks(worker: string): Promise<void> {
-  await prisma.telegramAlert.deleteMany({ where: { worker, kind: { in: ['signout', 'verify', 'notWorking', 'stopped'] } } });
+  await prisma.telegramAlert.deleteMany({ where: { worker, kind: { in: ['signout', 'signin', 'verify', 'notWorking', 'stopped'] } } });
+}
+
+/**
+ * The romva hub app's ChatGPT sign-in bot stopped signing an AI back in: it
+ * asks for a password, a code, a "verify you are human" check… Sent once,
+ * until that AI works on that computer again.
+ */
+export async function signInStopped(input: { profileId: string | null | undefined; worker: string; site: AiSite; reason: string }): Promise<boolean> {
+  const to = await recipient(input.profileId);
+  if (!to || !to.switches[SWITCH_FOR.signin]) return false;
+  return sendOnce(to, { worker: input.worker, site: input.site, kind: 'signin' }, `need you ${input.site} sign-in: ${shortReason(input.reason, 120)}`);
+}
+
+/** The Profile a computer makes Resumes for: its Romva Apply token's, else the one its Start window chose. */
+export async function computerProfile(worker: string): Promise<string | null> {
+  const computer = await prisma.makerComputer.findUnique({ where: { worker }, select: { tokenProfileId: true, profileId: true } });
+  return computer?.tokenProfileId ?? computer?.profileId ?? null;
 }
 
 /** The Profile of an application (else the fallback: the token's, the computer's). */

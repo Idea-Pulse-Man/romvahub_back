@@ -176,6 +176,44 @@ describe('Telegram alerts: sending', () => {
       expect.stringMatching(new RegExp(`^need you resume: #${bid.number} ${bid.company} · maker stopped: Test User has no Resume prompt yet · `)),
     ]);
   });
+
+  it('sends the romva hub app\'s sign-in bot: the sign-out, then where it stopped, once until ChatGPT works again', async () => {
+    const { user, profile, worker } = await setup();
+    const post = (path: string, body: Record<string, unknown>) => user.agent.post(`/api/telegram/${path}`).send(body).expect(200);
+    // The app signed in with an account names the Profile.
+    const signedOut = { worker, site: 'chatgpt', problem: 'ChatGPT is not signed in (seen by the romva hub sign-in bot).', profileId: profile.id };
+    const stopped = { worker, site: 'chatgpt', stopped: 'it asks for a code (email / authenticator / 2-step)', profileId: profile.id };
+    expect((await post('ai', signedOut)).body).toEqual({ sent: true });
+    expect((await post('sign-in', stopped)).body).toEqual({ sent: true });
+    expect((await post('sign-in', stopped)).body).toEqual({ sent: false });
+    expect(sent.map((m) => m.text)).toEqual([
+      expect.stringMatching(/^signout chatgpt · /),
+      expect.stringMatching(/^need you chatgpt sign-in: it asks for a code \(email \/ authenticator \/ 2-step\) · /),
+    ]);
+    expect(sent[1]?.text).toMatch(TIME);
+
+    // Signed in again (by the bot, or by hand): the next stop is sent again.
+    await post('ai', { worker, site: 'chatgpt', problem: null, profileId: profile.id });
+    expect((await post('sign-in', { ...stopped, stopped: 'it asks for a password' })).body).toEqual({ sent: true });
+    // An account's call that names no Profile: that computer's (its Start window's), else nobody's.
+    expect((await post('sign-in', { worker: 'agent · NOWHERE', site: 'chatgpt', stopped: 'it asks for a password' })).body).toEqual({
+      sent: false,
+    });
+    await prisma.makerComputer.create({ data: { worker: 'agent · PC-1', userId: user.id, profileId: profile.id } });
+    expect((await post('sign-in', { worker: 'agent · PC-1', site: 'chatgpt', stopped: 'it asks for a password' })).body).toEqual({
+      sent: true,
+    });
+  });
+
+  it("refuses a Profile the account can't see", async () => {
+    const { profile } = await setup();
+    const stranger = await createUser();
+    await stranger.agent
+      .post('/api/telegram/sign-in')
+      .send({ worker: 'pc', site: 'chatgpt', stopped: 'it asks for a password', profileId: profile.id })
+      .expect(404);
+    expect(sent).toHaveLength(0);
+  });
 });
 
 describe('Telegram alerts: connecting a Profile', () => {

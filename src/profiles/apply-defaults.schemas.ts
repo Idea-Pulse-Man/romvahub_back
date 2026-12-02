@@ -105,6 +105,9 @@ export const LearnedFieldSchema = z.object({
   answer: AnswerValueSchema.default(''),
   /** Where that answer came from, in words ("Q&A", "ChatGPT"…). */
   source: z.string().trim().max(60).default(''),
+  /** The form's step (page) it was on: 1, 2, 3… (0 = not known), and the step's title (betaR 2.6.0). */
+  step: z.number().int().min(0).max(50).default(0),
+  stepTitle: z.string().trim().max(120).default(''),
 });
 
 /** The questions of one page of a form, from betaR while Study is on for its site. */

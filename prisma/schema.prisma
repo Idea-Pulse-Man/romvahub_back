@@ -966,6 +966,9 @@ model ProfileLearnedField {
   lastSource  String   @default("")
   /// The last application it was met on ("Acme — Backend Engineer").
   lastJob     String   @default("")
+  /// The form's step (page) it was on: 1, 2, 3… (0 = not known), and that step's title ("My Information").
+  step        Int      @default(0)
+  stepTitle   String   @default("")
   seenCount   Int      @default(1)
   /// Hidden from the list (not a question worth an answer).
   dismissed   Boolean  @default(false)

@@ -72,6 +72,26 @@ enum UserRole {
   @@map("user_role")
 }
 
+/// An account's level in one business area (Upwork; Remote is `role` +
+/// `remoteAccess`). `none`: the area's pages and API are closed to it.
+enum AreaRole {
+  NONE  @map("none")
+  USER  @map("user")
+  ADMIN @map("admin")
+
+  @@map("area_role")
+}
+
+/// Where an Upwork job is in the bidder's own funnel.
+enum UpworkJobStatus {
+  NEW     @map("new")
+  SAVED   @map("saved")
+  APPLIED @map("applied")
+  SKIPPED @map("skipped")
+
+  @@map("upwork_job_status")
+}
+
 /// Whether a platform login may sign in.
 ///
 /// `active` — normal access.
@@ -89,13 +109,21 @@ enum UserAccountStatus {
 ///
 /// Users authenticate to use RemoteOps. They are **not** the same thing as
 /// Profiles (candidate identities used when applying to US remote jobs).
-/// Accounts are created by an administrator only; there is no public sign-up.
-/// The deployment has exactly one Admin.
+/// Accounts are created by an administrator, or by the public sign-up page —
+/// a sign-up starts with no access (Remote off, Upwork none) until an admin
+/// gives it some. Two business areas: Remote (`role` + `remoteAccess`) and
+/// Upwork (`upworkRole`); the Super Admin is Admin of both.
 model User {
   id           String            @id @default(uuid()) @db.Uuid
   email        String            @unique
   passwordHash String
+  /// The Remote (romva) area's level, when `remoteAccess` is on.
   role         UserRole          @default(USER)
+  /// Off: no Remote access at all (a new sign-up, or an Upwork-only account).
+  /// An ADMIN always has it on.
+  remoteAccess Boolean           @default(true)
+  /// The Upwork area's level. Set by the Super Admin (Admin) or an Upwork Admin (User).
+  upworkRole   AreaRole          @default(NONE)
   status       UserAccountStatus @default(ACTIVE)
   /// The Super Admin (support@romva.space): an admin who may also create and
   /// revoke Profile tokens for the extension and the agent.
@@ -123,8 +151,69 @@ model User {
   loginHistory  LoginHistory[]
   notificationsReceived Notification[] @relation("NotificationRecipient")
   notificationsSent     Notification[] @relation("NotificationSender")
+  upworkJobs            UpworkJob[]
 
   @@map("users")
+}
+
+/// One Upwork job, as one Upwork user scraped it (the betaU extension). Each
+/// user has their own copy: they see only theirs, the Upwork Admin sees all.
+/// A delete moves it to the Trash (`deletedAt`); 5 days later the row is
+/// removed for good (`upwork/trash.ts`) — nothing is archived.
+model UpworkJob {
+  id       String @id @default(uuid()) @db.Uuid
+  userId   String @db.Uuid
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Upwork's job id, the `~01…` in the job's link.
+  upworkId String
+  url      String
+  title    String
+  description String @default("")
+  category        String?
+  skills          String[] @default([])
+  experienceLevel String?
+  duration        String?
+  workload        String?
+  /// Where the client accepts freelancers from ("Worldwide", "U.S. only"…).
+  locationLimit   String?
+  postedAt        DateTime?
+  /// `hourly` or `fixed`.
+  payType      String?
+  hourlyMin    Float?
+  hourlyMax    Float?
+  fixedBudget  Float?
+  /// As Upwork shows it: "Less than 5", "10 to 15", "50+".
+  proposals    String?
+  interviewing Int?
+  invitesSent  Int?
+  connects     Int?
+
+  clientCountry         String?
+  clientCity            String?
+  clientRating          Float?
+  clientReviews         Int?
+  clientSpent           Float?
+  clientHires           Int?
+  clientJobsPosted      Int?
+  clientHireRate        Int?
+  clientPaymentVerified Boolean?
+  clientMemberSince     String?
+
+  status UpworkJobStatus @default(NEW)
+  notes  String?
+  /// `page` (Save on a job page) or `watch` (a watched search or feed page).
+  source String?
+  /// In the Trash since then (null: not deleted). Removed for good 5 days later.
+  deletedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, upworkId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([createdAt])
+  @@index([deletedAt])
+  @@map("upwork_jobs")
 }
 
 /// Refresh tokens are stored hashed and rotated on every use. A token that is
@@ -679,7 +768,48 @@ model Profile {
   /// The Profile's Outlook, when connected (Edit Profile → Email).
   mailAccount MailAccount?
 
+  /// Telegram alerts (src/telegram, Edit Profile → Telegram): the one person this
+  /// Profile's alerts go to — their chat with romva.space's bot, and their name
+  /// there. Null: not connected, nothing is sent.
+  telegramChatId    String?
+  telegramName      String?
+  /// Connect's one-time code (t.me/<bot>?start=<code>), good until telegramLinkUntil.
+  telegramLinkCode  String?   @unique
+  telegramLinkUntil DateTime?
+  /// Which alerts are sent: { signout, limited, page, needYouApply, dryRun, submitOff,
+  /// needYouResume } (true/false); one left out keeps its default (src/telegram/alerts.ts).
+  telegramAlerts    Json?
+  telegramAlertsSent TelegramAlert[]
+
   @@map("profiles")
+}
+
+/// An alert about a problem that is still on (src/telegram/alerts.ts): an AI
+/// signed out, at its limit, busy, a page that does not work, the Resume maker
+/// stopped. Kept so the problem is sent once, not at every retry; removed when
+/// it is over (that AI answered again on that computer), or when nothing was
+/// heard of it for 12 hours — then the next one is sent again. `count`: how many
+/// times it was seen in a row (busy and a page that does not work are sent at the 3rd).
+model TelegramAlert {
+  /// "profileId|worker|site|kind"
+  key       String    @id
+  profileId String    @db.Uuid
+  profile   Profile   @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  /// The computer (the Resume maker's name for it).
+  worker    String
+  /// chatgpt, claude, gemini, deepseek ("" for the Resume maker stopping).
+  site      String
+  /// signout, limited, busy, verify, notWorking, stopped
+  kind      String
+  count     Int       @default(1)
+  /// When the line went to Telegram; null while it waits for its count.
+  sentAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([worker, site])
+  @@index([updatedAt])
+  @@map("telegram_alerts")
 }
 
 /// One Profile's connected Outlook mailbox (Microsoft Graph). The server reads
@@ -836,6 +966,9 @@ model ProfileLearnedField {
   lastSource  String   @default("")
   /// The last application it was met on ("Acme — Backend Engineer").
   lastJob     String   @default("")
+  /// The form's step (page) it was on: 1, 2, 3… (0 = not known), and that step's title ("My Information").
+  step        Int      @default(0)
+  stepTitle   String   @default("")
   seenCount   Int      @default(1)
   /// Hidden from the list (not a question worth an answer).
   dismissed   Boolean  @default(false)
@@ -1009,6 +1142,10 @@ model ServerSettings {
   /// secret is encrypted (`crypto/secret-box.ts`).
   microsoftClientId     String?
   microsoftClientSecret String?
+
+  /// The weekly backup (and the nightly changes): include the Upwork jobs.
+  /// Off by default: then `upwork_jobs` is left out (its table, not its rows, is kept).
+  backupUpwork Boolean @default(false)
 
   updatedAt DateTime @updatedAt
 

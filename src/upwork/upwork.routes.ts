@@ -1,0 +1,106 @@
+import { Router, type Request } from 'express';
+import { requireArea, requireAuth } from '../auth/require-auth.js';
+import { BadRequestError, NotFoundError, UnauthorizedError } from '../http/errors.js';
+import { validate, type ValidatedRequest } from '../http/validate.js';
+import {
+  DeleteUpworkJobsSchema,
+  ListUpworkJobsQuerySchema,
+  SaveUpworkJobsSchema,
+  UpdateUpworkJobSchema,
+  UpworkDashboardQuerySchema,
+  UpworkJobIdParamsSchema,
+  type DeleteUpworkJobsInput,
+  type ListUpworkJobsQuery,
+  type SaveUpworkJobsInput,
+  type UpdateUpworkJobInput,
+  type UpworkDashboardQuery,
+} from './upwork.schemas.js';
+import * as upwork from './upwork.service.js';
+
+/**
+ * The Upwork area (`/api/upwork`), for accounts with Upwork access:
+ *
+ *   POST   /jobs           { jobs: [...] } from the betaU extension: added, or updated when the user has it
+ *   GET    /jobs           the list (own jobs; the Upwork Admin: everyone's, or `userId`); `trash=true`: the Trash
+ *   GET    /jobs/ids       the Upwork ids this user already has, the Trash too (the extension skips them)
+ *   GET    /jobs/:id       one job, in full
+ *   PATCH  /jobs/:id       { status?, notes? }
+ *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
+ *   POST   /jobs/delete    { ids } moves several to the Trash
+ *   POST   /jobs/restore   { ids } puts them back from the Trash
+ *   POST   /jobs/purge     { ids } deletes jobs in the Trash for good, now
+ *   GET    /dashboard      the Upwork Dashboard's numbers
+ *   GET    /users          (Upwork Admin) the users to filter by
+ */
+export const upworkRouter: Router = Router();
+upworkRouter.use(requireAuth, requireArea('upwork'));
+
+function actor(req: Request): upwork.UpworkActor {
+  if (!req.user) throw new UnauthorizedError('Authentication required.');
+  return { id: req.user.id, upwork: req.user.upwork };
+}
+
+function checkTz(tz: string): void {
+  if (!upwork.validTimeZone(tz)) throw new BadRequestError(`Unknown time zone "${tz}".`);
+}
+
+upworkRouter.post('/jobs', validate({ body: SaveUpworkJobsSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<SaveUpworkJobsInput>).valid.body;
+  res.json(await upwork.saveJobs(actor(req), body));
+});
+
+upworkRouter.get('/jobs', validate({ query: ListUpworkJobsQuerySchema }), async (req, res) => {
+  const query = (req as ValidatedRequest<unknown, unknown, ListUpworkJobsQuery>).valid.query;
+  checkTz(query.tz);
+  res.json(await upwork.listJobs(actor(req), query));
+});
+
+upworkRouter.get('/jobs/ids', async (req, res) => {
+  res.json(await upwork.ownIds(actor(req)));
+});
+
+upworkRouter.post('/jobs/delete', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
+  const { ids } = (req as ValidatedRequest<DeleteUpworkJobsInput>).valid.body;
+  res.json(await upwork.trashJobs(actor(req), ids));
+});
+
+upworkRouter.post('/jobs/restore', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
+  const { ids } = (req as ValidatedRequest<DeleteUpworkJobsInput>).valid.body;
+  res.json(await upwork.restoreJobs(actor(req), ids));
+});
+
+upworkRouter.post('/jobs/purge', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
+  const { ids } = (req as ValidatedRequest<DeleteUpworkJobsInput>).valid.body;
+  res.json(await upwork.purgeJobs(actor(req), ids));
+});
+
+upworkRouter.get('/jobs/:id', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { id } = (req as ValidatedRequest<unknown, { id: string }>).valid.params;
+  res.json(await upwork.getJob(actor(req), id));
+});
+
+upworkRouter.patch(
+  '/jobs/:id',
+  validate({ params: UpworkJobIdParamsSchema, body: UpdateUpworkJobSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<UpdateUpworkJobInput, { id: string }>;
+    res.json(await upwork.updateJob(actor(req), valid.params.id, valid.body));
+  },
+);
+
+upworkRouter.delete('/jobs/:id', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { id } = (req as ValidatedRequest<unknown, { id: string }>).valid.params;
+  const { trashed } = await upwork.trashJobs(actor(req), [id]);
+  if (trashed === 0) throw new NotFoundError('No such Upwork job (or it is already in the Trash).');
+  res.status(204).end();
+});
+
+upworkRouter.get('/dashboard', validate({ query: UpworkDashboardQuerySchema }), async (req, res) => {
+  const query = (req as ValidatedRequest<unknown, unknown, UpworkDashboardQuery>).valid.query;
+  checkTz(query.tz);
+  res.json(await upwork.dashboard(actor(req), query));
+});
+
+upworkRouter.get('/users', requireArea('upwork', 'admin'), async (_req, res) => {
+  res.json(await upwork.listUpworkUsers());
+});

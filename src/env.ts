@@ -147,6 +147,15 @@ const EnvSchema = z
       .enum(['true', 'false'])
       .default('true')
       .transform((value) => value === 'true'),
+
+    /**
+     * Telegram alerts (`src/telegram`): the token of romva.space's bot, from
+     * @BotFather. Each Profile connects its own person (Edit Profile →
+     * Telegram) and gets one short line when something needs them: an AI
+     * signed out or at its limit, an application auto apply left for them.
+     * Unset: no alerts, and the Telegram tab says so.
+     */
+    TELEGRAM_BOT_TOKEN: z.string().trim().optional(),
   })
   .superRefine((value, ctx) => {
     if (value.JWT_ACCESS_SECRET === value.JWT_REFRESH_SECRET) {

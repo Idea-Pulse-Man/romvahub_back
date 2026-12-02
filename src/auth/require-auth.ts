@@ -5,6 +5,7 @@ import { ACCESS_COOKIE } from './cookies.js';
 import { verifyAccessToken } from './tokens.js';
 import { assertTokenRoute, isProfileToken, resolveProfileToken } from './profile-tokens.js';
 import { prisma } from '../prisma.js';
+import { atLeast, openWithoutRemote, type Area, type AreaLevel } from './access.js';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -15,6 +16,9 @@ declare global {
         id: string;
         email: string;
         role: UserRole;
+        /** The account's level in each business area (`access.ts`). */
+        remote: AreaLevel;
+        upwork: AreaLevel;
         /** Signed in with a Profile token (the extension, the agent): it acts as this Profile only. */
         profileId?: string;
         tokenId?: string;
@@ -50,6 +54,8 @@ export const requireAuth: RequestHandler = (req: Request, _res: Response, next: 
           id: identity.userId,
           email: identity.email,
           role: 'user',
+          remote: 'user',
+          upwork: 'none',
           profileId: identity.profileId,
           tokenId: identity.tokenId,
         };
@@ -66,9 +72,34 @@ export const requireAuth: RequestHandler = (req: Request, _res: Response, next: 
   }
 
   const payload = verifyAccessToken(token);
-  req.user = { id: payload.sub, email: payload.email, role: payload.role };
+  req.user = { id: payload.sub, email: payload.email, role: payload.role, remote: payload.remote, upwork: payload.upwork };
+  // No Remote access (an Upwork-only account, or a sign-up still waiting): the
+  // Remote API is closed to it, whatever the route's own checks would say.
+  if (payload.remote === 'none' && !openWithoutRemote(req.originalUrl)) {
+    next(new ForbiddenError('This account has no Remote access.'));
+    return;
+  }
   next();
 };
+
+/**
+ * An area's routes: the account must have at least `level` in `area`. Mount
+ * below `requireAuth`. A Profile token is a Remote key and opens nothing else.
+ */
+export function requireArea(area: Area, level: AreaLevel = 'user'): RequestHandler {
+  return (req, _res, next) => {
+    if (!req.user) {
+      next(new UnauthorizedError('Authentication required.'));
+      return;
+    }
+    if (!atLeast(req.user[area], level)) {
+      const name = area === 'upwork' ? 'Upwork' : 'Remote';
+      next(new ForbiddenError(level === 'admin' ? `This action is restricted to ${name} administrators.` : `This account has no ${name} access.`));
+      return;
+    }
+    next();
+  };
+}
 
 /**
  * Super Admin-only routes (the Profile tokens). Read from the database on

@@ -32,6 +32,8 @@ export interface LearnedFieldView {
   lastAnswer: unknown;
   lastSource: string;
   lastJob: string;
+  step: number;
+  stepTitle: string;
   seenCount: number;
   dismissed: boolean;
   firstSeenAt: string;
@@ -51,6 +53,8 @@ function view(row: LearnedRow): LearnedFieldView {
     lastAnswer: row.lastAnswer ?? null,
     lastSource: row.lastSource,
     lastJob: row.lastJob,
+    step: row.step,
+    stepTitle: row.stepTitle,
     seenCount: row.seenCount,
     dismissed: row.dismissed,
     firstSeenAt: row.firstSeenAt.toISOString(),
@@ -68,18 +72,26 @@ const SELECT = {
   lastAnswer: true,
   lastSource: true,
   lastJob: true,
+  step: true,
+  stepTitle: true,
   seenCount: true,
   dismissed: true,
   firstSeenAt: true,
   lastSeenAt: true,
 } as const;
 
-/** Whether Study is on for `site` in the Profile's saved shared answers. */
+/**
+ * Whether Study is on for `site` in the Profile's saved shared answers. From betaR 2.6.0 (the user,
+ * 2026-12-01: "save the step and questions … all case of question") it is on unless someone switched
+ * it off for that site (`study: false` in a document with `studyDefault: 'on'`); a Profile without
+ * shared answers yet, or with an older document, keeps them too.
+ */
 export async function studyOn(profileId: string, site: string): Promise<boolean> {
   const row = await prisma.profileApplyDefaults.findUnique({ where: { profileId }, select: { data: true, version: true } });
-  if (!row?.version) return false;
-  const sites = (row.data as { sites?: Record<string, { study?: unknown } | undefined> } | null)?.sites;
-  return sites?.[site]?.study === true;
+  const data = row?.data as { studyDefault?: unknown; sites?: Record<string, { study?: unknown } | undefined> } | null;
+  // A document from before betaR 2.6.0 (no studyDefault) said "off" for every site never switched on.
+  if (data?.studyDefault !== 'on') return true;
+  return data.sites?.[site]?.study !== false;
 }
 
 const answered = (answer: string | string[]) => (Array.isArray(answer) ? answer.length > 0 : answer.trim() !== '');
@@ -107,6 +119,8 @@ export async function addLearned(actor: Actor, profileId: string, input: Learned
       lastAnswer: answered(field.answer) ? (field.answer as Prisma.InputJsonValue) : Prisma.DbNull,
       lastSource: field.source,
       lastJob: input.job,
+      // A question met again on another step keeps the step it was last met on.
+      ...(field.step ? { step: field.step, stepTitle: field.stepTitle } : {}),
       lastSeenAt: now,
     };
     const where = { profileId, site: input.site, questionKey: key };

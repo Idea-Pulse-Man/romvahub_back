@@ -31,16 +31,37 @@ const PAGE = {
 };
 
 describe('/api/profiles/:id/apply-defaults/learned', () => {
-  it('keeps nothing while Study is off for the site', async () => {
+  it('keeps the questions by default, and nothing once Study is switched off for the site (betaR 2.6.0)', async () => {
     const admin = await createAdmin();
     const id = await standaloneProfile();
+    // No shared answers yet: kept (Study is on unless switched off).
+    const kept = await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(PAGE).expect(200);
+    expect(kept.body).toEqual({ study: true, learned: 2 });
+
+    // An older document's "study: false" was only the default: still kept.
+    const old = { schema: 1, sites: { workday: { autoSubmit: 'dry', study: false, answers: {} } } };
+    await admin.agent.put(`/api/profiles/${id}/apply-defaults`).send({ baseVersion: 0, defaults: old }).expect(200);
+    expect((await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(PAGE).expect(200)).body).toEqual({ study: true, learned: 2 });
+    const off = { ...old, studyDefault: 'on' };
+    await admin.agent.put(`/api/profiles/${id}/apply-defaults`).send({ baseVersion: 1, defaults: off }).expect(200);
     const none = await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(PAGE).expect(200);
     expect(none.body).toEqual({ study: false, learned: 0 });
+    const other = await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send({ ...PAGE, site: 'lever' }).expect(200);
+    expect(other.body).toEqual({ study: true, learned: 2 });
+  });
 
-    await admin.agent.put(`/api/profiles/${id}/apply-defaults`).send({ baseVersion: 0, defaults: docWithStudy('lever') }).expect(200);
-    const stillNone = await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(PAGE).expect(200);
-    expect(stillNone.body).toEqual({ study: false, learned: 0 });
-    expect((await admin.agent.get(`/api/profiles/${id}/apply-defaults/learned`).expect(200)).body).toEqual([]);
+  it('keeps the step (page) a question was on, and its title', async () => {
+    const admin = await createAdmin();
+    const id = await standaloneProfile();
+    const page = { ...PAGE, fields: [{ ...PAGE.fields[0], step: 2, stepTitle: 'My Experience' }, PAGE.fields[2]] };
+    await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(page).expect(200);
+    const list = (await admin.agent.get(`/api/profiles/${id}/apply-defaults/learned?site=workday`).expect(200)).body;
+    expect(list.find((row: { question: string }) => /license/i.test(row.question))).toMatchObject({ step: 2, stepTitle: 'My Experience' });
+    expect(list.find((row: { question: string }) => /on-call/i.test(row.question))).toMatchObject({ step: 0, stepTitle: '' });
+    // Met again without a step: keeps the one it had.
+    await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send({ ...PAGE, fields: [PAGE.fields[0]] }).expect(200);
+    const again = (await admin.agent.get(`/api/profiles/${id}/apply-defaults/learned?site=workday`).expect(200)).body;
+    expect(again.find((row: { question: string }) => /license/i.test(row.question))).toMatchObject({ step: 2, stepTitle: 'My Experience', seenCount: 2 });
   });
 
   it('keeps each question once per site, counts it again, and lists, dismisses and deletes it', async () => {

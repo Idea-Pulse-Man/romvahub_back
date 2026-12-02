@@ -1496,6 +1496,105 @@ any organizational directory and personal Microsoft accounts"; platform Web with
 `MICROSOFT_REDIRECT_URI` (default `https://romva.space/api/mail/outlook/callback`); delegated
 Graph permissions `User.Read`, `Mail.ReadWrite`, `offline_access`; and a client secret.
 
+### 6.12 Telegram alerts
+
+Each Profile can connect one Telegram person (Edit Profile → Telegram). That person gets one short
+line when something needs them, with the time in Eastern (`src/telegram`):
+
+| Line | When |
+| --- | --- |
+| `signout chatgpt · Dec 1 15:42 EST` | An AI is signed out (Resume maker, the agent, or betaR's ChatGPT for form questions) |
+| `limited deepseek · …` | An AI says it is at its limit |
+| `busy deepseek · …` | An AI says "busy", 3 times in a row |
+| `verify human chatgpt · …` | A "verify you are human" check instead of the chat |
+| `not working chatgpt · did not load · …` | The AI page did not work, 3 times in a row |
+| `need you auto-apply: #412 Acme · a captcha wants a person · …` | betaR's auto apply left an application for the person (Dry run and Submit-off only when switched on) |
+| `need you resume: #412 Acme · maker stopped: … · …` | The Resume maker stopped (the Profile lacks its prompts) |
+| `need you chatgpt sign-in: it asks for a code · …` | The romva hub app's ChatGPT sign-in bot stopped (a password, a code, a human check…) |
+
+An AI problem is sent once per computer (`telegram_alerts`), not at every retry. It is sent again
+only after that AI has answered on that computer, or when nothing has been heard of it for 12
+hours. Nothing else is sent: no "back" line and no buttons. Emailed codes and links are hidden.
+Which lines are sent is up to the Profile (switches on the tab).
+
+Setup: make a bot in Telegram with @BotFather (`/newbot`), put its token in `TELEGRAM_BOT_TOKEN`,
+and restart. The server reads the bot's messages by long polling (`getUpdates`), not with a
+webhook, so Connect works without a public callback. It does this only where the token is set,
+never in tests or the desktop app's local server. A bot's messages can be read by one server
+only.
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/api/telegram/profiles/:profileId` | `{ bot, connected, name, alerts }` |
+| `POST` | `/api/telegram/profiles/:profileId/connect` | `{ url, until }`: `t.me/<bot>?start=<code>`, good for 10 minutes; Start in the bot connects that chat |
+| `POST` | `/api/telegram/profiles/:profileId/test` | A test line |
+| `PUT` | `/api/telegram/profiles/:profileId/alerts` | Which lines are sent |
+| `DELETE` | `/api/telegram/profiles/:profileId` | Disconnect (also `/stop` in the bot) |
+| `POST` | `/api/telegram/need-you` | betaR (Profile token): `{ bidId, reason, why? }`, auto apply left this application |
+| `POST` | `/api/telegram/ai` | betaR and the app's sign-in bot: `{ worker, site, problem, profileId? }`, an AI cannot be used on that computer (`problem`) or works again (`null`) |
+| `POST` | `/api/telegram/sign-in` | The app's sign-in bot: `{ worker, site, stopped, profileId? }`, it stopped signing in |
+
+`profileId` is read only from an account's sign-in, which is the app's Account mode. A Profile token always means its own Profile. An account call that names no Profile gets that computer's Profile, taken from its Start window.
+
+### 6.13 Remote and Upwork areas
+
+One sign-in, two business areas. Each account has a level in each: `none`, `user` or `admin`
+(`src/auth/access.ts`).
+
+- **Remote** (applications, Profiles, Resumes) is `users.role` plus `users.remoteAccess`. Every
+  account from before the Upwork area is a Remote account. The API still sends `role`, which is
+  the Remote level, so altv, betaR and the desktop app need no change.
+- **Upwork** (the jobs the betaU extension scrapes) is `users.upworkRole`.
+- The Super Admin is `admin` of both.
+
+The user object (`/api/auth/login`, `/me`, `/api/admin/users`) carries `remote` and `upwork`.
+An account with Remote `none` gets 403 from every Remote route: only `/api/auth`, `/api/upwork`, `/api/profile`,
+`/api/settings`, `/api/notifications` and `/api/admin/users` are open to it.
+
+**Sign-up.** `POST /api/auth/signup` with `{ name, email, password }` (at most 5 an hour per
+address). The account starts with no access, is signed in, and every admin gets a "New sign-up"
+notification.
+
+**Who gives access** (`/api/admin/users`, open to any admin):
+
+| Who | Sees | May change |
+|---|---|---|
+| Super Admin | every account | any level of any area |
+| Remote Admin | Remote accounts and sign-ups | Remote `none` ↔ `user` |
+| Upwork Admin | Upwork accounts and sign-ups | Upwork `none` ↔ `user` |
+
+Nobody changes their own access or the Super Admin's. Only someone who is admin of every area
+the account is in can change its email, password or status, or delete it. Profiles shared,
+the Resume profile and photo, and AI prompts stay with Remote Admins. A change of access ends
+the account's sessions.
+
+**Upwork jobs** (`/api/upwork`, Upwork access needed). Each user has their own copy of a job,
+keyed by Upwork's `~01…` id. A user sees only theirs; the Upwork Admin sees everyone's.
+
+| Method | Path | |
+|---|---|---|
+| `POST` | `/api/upwork/jobs` | `{ jobs: [...] }`, 1–50. Each is added, or updated when the user has it. Status and notes are kept. A job in the Trash comes back out only when saved by hand (`source: "page"`) |
+| `GET` | `/api/upwork/jobs` | `q`, `status`, `payType`, `verified`, `from`, `to`, `tz`, `userId` (admin), `trash=true` (the Trash), `sort`, `page`, `pageSize`. Also answers `trashCount` and `trashDays` |
+| `GET` | `/api/upwork/jobs/ids` | The Upwork ids this user has (the Trash too), so the extension skips them |
+| `GET` / `PATCH` | `/api/upwork/jobs/:id` | One job in full (with `deletedAt`, `purgeAt` when in the Trash) / `{ status?, notes? }` |
+| `DELETE` | `/api/upwork/jobs/:id` | Moves it to the Trash |
+| `POST` | `/api/upwork/jobs/delete` | `{ ids }`, moves several to the Trash |
+| `POST` | `/api/upwork/jobs/restore` | `{ ids }`, puts them back from the Trash |
+| `POST` | `/api/upwork/jobs/purge` | `{ ids }`, deletes jobs in the Trash for good, now |
+| `GET` | `/api/upwork/dashboard` | `days`, `tz`, `userId` (admin): totals, per day, pay, clients, skills, statuses, per user (admin). The Trash does not count |
+| `GET` | `/api/upwork/users` | Upwork Admin: the users to filter by |
+
+**The Trash.** A delete sets `deletedAt`. Every hour `src/upwork/trash.ts` removes the jobs
+that have been in the Trash for 5 days (`TRASH_DAYS`) for good. Nothing is archived. Postgres
+reuses the room at once. Storage → **Compact Upwork jobs** (`POST
+/api/admin/storage/upwork/compact`, `VACUUM FULL`) gives it back to the database.
+
+**Weekly backup.** The Sunday full copy and the nightly change files leave out the
+`upwork_jobs` rows unless Storage → **Weekly backup** → **Upwork jobs** is on (`PUT
+/api/admin/storage/weekly-backup { upwork }`, `server_settings.backupUpwork`). It is off by
+default. The table itself is always kept. `deploy/windows/backup.ps1` updates its copy on the
+VPS (`C:\romva\backup.ps1`) by itself after each run.
+
 ## 7. Security notes
 
 - **Ownership on every query.** No handler trusts an id from the client; `userId` is part of

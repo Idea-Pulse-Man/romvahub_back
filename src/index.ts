@@ -7,6 +7,8 @@ import { startDraftExpiry } from './bids/draft-expiry.js';
 import { startResumeFolderCleanup } from './resume/store/cleanup.js';
 import { startJobCheckBackfill } from './bids/job-check-backfill.js';
 import { startMailSync } from './mail/mail-sync.js';
+import { startTelegramBot } from './telegram/link.js';
+import { startUpworkTrash } from './upwork/trash.js';
 
 const app = createApp();
 
@@ -26,6 +28,10 @@ const server = app.listen(env.PORT, () => {
   startJobCheckBackfill();
   // Every couple of minutes: the Profiles' Outlook (codes for betaR, replies to applications).
   startMailSync();
+  // Telegram alerts: the bot's messages (a Profile's person pressing Start). Off without TELEGRAM_BOT_TOKEN.
+  startTelegramBot();
+  // Every hour: Upwork jobs in the Trash for 5 days are removed for good.
+  startUpworkTrash();
 });
 
 /**

@@ -134,6 +134,8 @@ export const FindContactSchema = z.object({
   /** An AI: through the user's API key, or in a new tab (betaU). Unset: the key when there is one. */
   via,
   again: z.boolean().optional(),
+  /** The key to use this one time: own, provided by an admin, or (an admin) a user's. Unset: the user's choice. */
+  keyId: z.uuid().nullish(),
 });
 
 /** Find LinkedIn: the AI (else the user's preferred one). */
@@ -141,6 +143,7 @@ export const FindLinkedinSchema = z.object({
   ai: z.enum(AI_SITE_VALUES).nullish(),
   via,
   again: z.boolean().optional(),
+  keyId: z.uuid().nullish(),
 });
 
 export const PersonParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), personId });

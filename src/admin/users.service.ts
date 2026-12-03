@@ -17,6 +17,10 @@
  *   by an admin of both (or the Super Admin).
  * - An admin cannot delete or suspend their own account, and an admin account
  *   (of either area) is made a User before it can be suspended or deleted.
+ * - Only the Super Admin deletes an account. An area admin suspends one (and
+ *   makes it active again), never deletes it.
+ * - Only the Super Admin turns on "Can control users' API keys" for an admin
+ *   (`keys/key-access.ts`); it is off for every admin at first.
  */
 import { prisma } from '../prisma.js';
 import { hashPassword } from '../auth/password.js';
@@ -29,6 +33,7 @@ import * as profileService from '../profile/profile.service.js';
 import type { CreateUserInput, UpdateUserInput, UserAccountStatus } from './users.schemas.js';
 import { buildLocationLabel } from '../auth/login-enrichment.js';
 import { accessOf, remoteColumns, upworkColumn, type Area, type AreaLevel } from '../auth/access.js';
+import { normalizeShares } from '../keys/key-access.js';
 
 /** One row in the admin's user list, and the shape the profile switcher reads. */
 export interface AdminUserSummary {
@@ -37,6 +42,8 @@ export interface AdminUserSummary {
   role: UserRole;
   /** The Super Admin (always an admin): also makes Profile tokens. */
   superAdmin: boolean;
+  /** An admin the Super Admin allowed to see, manage and use their users' API keys. */
+  canControlKeys: boolean;
   /** Access per area. Both `none`: a sign-up waiting for access. */
   remote: AreaLevel;
   upwork: AreaLevel;
@@ -107,6 +114,7 @@ const summarySelect = {
   remoteAccess: true,
   upworkRole: true,
   superAdmin: true,
+  canControlKeys: true,
   status: true,
   createdAt: true,
   profile: {
@@ -135,6 +143,7 @@ type SummaryRow = {
   remoteAccess: boolean;
   upworkRole: 'NONE' | 'USER' | 'ADMIN';
   superAdmin: boolean;
+  canControlKeys: boolean;
   status: 'ACTIVE' | 'SUSPENDED';
   createdAt: Date;
   profile: {
@@ -175,6 +184,7 @@ async function toSummary(row: SummaryRow): Promise<AdminUserSummary> {
     email: row.email,
     role: toApiRole(row.role),
     superAdmin: row.superAdmin,
+    canControlKeys: row.superAdmin || row.canControlKeys,
     ...accessOf(row),
     status: toApiStatus(row.status),
     createdAt: row.createdAt.toISOString(),
@@ -395,10 +405,15 @@ export async function updateUser(
   const actorId = actor.id;
   const existing = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, remoteAccess: true, upworkRole: true, status: true, superAdmin: true },
+    select: { id: true, role: true, remoteAccess: true, upworkRole: true, status: true, superAdmin: true, canControlKeys: true },
   });
   if (!existing) throw new NotFoundError('No such account.');
   const current = { superAdmin: existing.superAdmin, ...accessOf(existing) };
+
+  if (input.canControlKeys !== undefined && input.canControlKeys !== existing.canControlKeys) {
+    if (!actor.superAdmin) throw new ForbiddenError('Only the Super Admin can let an admin control users’ API keys.');
+    if (existing.superAdmin) throw new BadRequestError('The Super Admin always controls users’ API keys.');
+  }
   if (!canSee(actor, current)) throw new NotFoundError('No such account.');
 
   const wanted: Record<Area, AreaLevel> = {
@@ -406,6 +421,9 @@ export async function updateUser(
     upwork: input.upwork ?? current.upwork,
   };
   const changed = AREAS.filter((area) => wanted[area] !== current[area]);
+  if (input.canControlKeys === true && wanted.remote !== 'admin' && wanted.upwork !== 'admin') {
+    throw new BadRequestError('Only an admin can control users’ API keys. Make this account an admin first.');
+  }
   for (const area of changed) {
     if (userId === actorId) throw new BadRequestError('You cannot change your own access.');
     if (existing.superAdmin) throw new BadRequestError('The Super Admin keeps full access.');
@@ -453,8 +471,14 @@ export async function updateUser(
       ...(input.status ? { status: toDbStatus(input.status) } : {}),
       ...(changed.includes('remote') ? remoteColumns(wanted.remote) : {}),
       ...(changed.includes('upwork') ? { upworkRole: upworkColumn(wanted.upwork) } : {}),
+      ...(input.canControlKeys !== undefined && !existing.superAdmin ? { canControlKeys: input.canControlKeys } : {}),
+      // Not an admin of any area any more: the switch goes off with it.
+      ...(wanted.remote !== 'admin' && wanted.upwork !== 'admin' ? { canControlKeys: false } : {}),
     },
   });
+
+  // No longer an admin of an area: the keys this account shared with it go back to "Only me".
+  if (changed.length > 0) await normalizeShares(userId);
 
   // Password change, suspend or new access: end live sessions so a stolen/open
   // browser cannot keep using the account, and the access is read again at the
@@ -477,10 +501,15 @@ export async function updateUser(
  * bucket delete can fail, and half-deleting an account because S3 was briefly
  * unreachable is worse than leaving an orphan object behind.
  *
- * An admin account cannot be deleted; make it a User first.
+ * An admin account cannot be deleted; make it a User first. Only the Super Admin
+ * deletes: an area admin suspends instead. The account's keys and key picks go
+ * with it; users who picked a key it provided fall back to another one.
  */
 export async function deleteUser(actorOrId: string | AdminActor, userId: string): Promise<void> {
   const actor = asActor(actorOrId);
+  if (!actor.superAdmin) {
+    throw new ForbiddenError('Only the Super Admin can delete an account. Suspend it instead.');
+  }
   if (userId === actor.id) {
     throw new BadRequestError('You cannot delete your own account.');
   }

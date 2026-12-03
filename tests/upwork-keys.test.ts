@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../src/prisma.js';
 import { AiKeyError, providers } from '../src/ai/web-search/index.js';
-import { keyFor, readAccount } from '../src/upwork/service-keys.js';
+import { readAccount } from '../src/upwork/service-keys.js';
+import { keyToUse } from '../src/keys/key-access.js';
+
+/** The key a search by this user would use for `service`, as `{ key, accountEmail }`, or null. */
+const keyFor = async (userId: string, service: string) => {
+  const found = await keyToUse(userId, 'upwork', service);
+  return found ? { key: found.key, accountEmail: found.accountEmail } : null;
+};
 import { createUser, request, type TestUser } from './helpers.js';
 
 /** A user of the Upwork area only. */

@@ -40,9 +40,11 @@ export const UpdateUserSchema = z
     role: UserRoleSchema.optional(),
     remote: AreaLevelSchema.optional(),
     upwork: AreaLevelSchema.optional(),
+    /** The Super Admin only: this admin may see, manage and use their users' API keys. */
+    canControlKeys: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
-    message: 'Supply at least one of email, password, status, remote or upwork.',
+    message: 'Supply at least one of email, password, status, remote, upwork or canControlKeys.',
   });
 
 export const UserIdParamsSchema = z.object({ id: z.uuid('Not a valid user id.') });

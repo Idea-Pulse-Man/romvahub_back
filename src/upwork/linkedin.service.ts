@@ -19,7 +19,8 @@ import { clientKey } from './client-key.js';
 import { factsOf, searchEnded, type Started } from './contact.service.js';
 import { addPeople, byText, isRunning, peopleJson, peopleOf, searchView, withJobLock, type SearchStatus } from './people.js';
 import { FIX_QUESTION, hasAnything, linkedinQuestion, parseLinkedinAnswer, type FoundProfile } from './questions.js';
-import { afterUse, keyFor, keyProblem } from './service-keys.js';
+import { afterUse, keyProblem } from './service-keys.js';
+import { keyToUse } from '../keys/key-access.js';
 import { upworkChoices } from './upwork-settings.js';
 
 const REUSE_MS = 90 * 86_400_000;
@@ -119,6 +120,8 @@ export interface StartLinkedinInput {
   via?: 'api' | 'tab' | null;
   /** Search again, though people were found for another job of this client. */
   again?: boolean;
+  /** The key to use this one time (`keys/key-access.ts`); left out: the user's choice. */
+  keyId?: string | null;
 }
 
 /** Starts Find LinkedIn for the job (`jobId`: the shared job) by `userId`. Returns at once. */
@@ -127,7 +130,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
   if (!ai) throw new BadRequestError('Choose an AI for Find LinkedIn first.');
   const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
   const facts = factsOf(job);
-  const key = await keyFor(userId, AI_KEY_SERVICE[ai]);
+  const key = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[ai], input.keyId);
   const via = input.via ?? (key ? 'api' : 'tab');
 
   if (!hasAnything(facts)) {
@@ -165,12 +168,12 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
         ]);
         found = parseLinkedinAnswer(answer);
       }
-      afterUse(userId, AI_KEY_SERVICE[ai]);
+      afterUse(key, AI_KEY_SERVICE[ai], userId);
       const status = await applyPeople(target, found, ai, byText(ai, 'api'));
       await searchEnded(userId, jobId, 'linkedin', status);
     } catch (error) {
       const keyFailed = error instanceof AiKeyError;
-      if (keyFailed) await keyProblem(userId, AI_KEY_SERVICE[ai], error.message);
+      if (keyFailed) await keyProblem(key, error.message);
       if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, jobId }, 'Find LinkedIn failed');
       const message = error instanceof AiKeyError || error instanceof AiError ? error.message : 'The search failed. Try again.';
       await endLinkedin(target, { status: 'failed', message, by: byText(ai, keyFailed ? 'key' : 'api') });

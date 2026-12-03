@@ -23,6 +23,7 @@ import { companyByDomain, domainOf, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { peopleOf, personView } from './people.js';
+import { publish, type LiveEvent } from './live.js';
 import type {
   FindContactInput,
   FindLinkedinInput,
@@ -301,6 +302,7 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput) {
   let restored = 0;
   const saved: Array<{ id: string; upworkId: string; created: boolean; trashed?: boolean }> = [];
   const watched: string[] = [];
+  const live: LiveEvent[] = [];
   for (const job of input.jobs) {
     let result: Awaited<ReturnType<typeof saveOne>>;
     try {
@@ -314,7 +316,12 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput) {
     if (result.created && job.source === 'watch') watched.push(job.title);
     if (result.restored) restored += 1;
     saved.push({ id: result.id, upworkId: job.upworkId, created: result.created, ...(result.trashed ? { trashed: true } : {}) });
+    // A job still in the Trash is not shown, so nothing is said about it.
+    if (!result.trashed) {
+      live.push({ kind: result.created || result.restored ? 'new' : 'updated', id: result.id, userId: actor.id });
+    }
   }
+  publish(live);
   if (watched.length > 0 && jobHooks.watchSaved) {
     await jobHooks.watchSaved(actor.id, watched).catch((error: unknown) =>
       logger.warn({ why: error instanceof Error ? error.message : String(error) }, 'Upwork: new jobs were not counted for Telegram'),
@@ -410,6 +417,7 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
     },
     include,
   });
+  publish([{ kind: 'updated', id: row.id, userId: row.userId }]);
   return toJob(row, { full: true });
 }
 
@@ -461,19 +469,25 @@ const owned = (actor: UpworkActor, ids: string[]): Prisma.UpworkJobUserWhereInpu
 
 /** Moves jobs to the Trash. A user moves only their own; ids that are not theirs are skipped. */
 export async function trashJobs(actor: UpworkActor, ids: string[]) {
+  const where = { ...owned(actor, ids), deletedAt: null };
+  const rows = await prisma.upworkJobUser.findMany({ where, select: { id: true, userId: true } });
   const { count } = await prisma.upworkJobUser.updateMany({
-    where: { ...owned(actor, ids), deletedAt: null },
+    where: { ...where, id: { in: rows.map((row) => row.id) } },
     data: { deletedAt: new Date() },
   });
+  publish(rows.map((row) => ({ kind: 'trashed', id: row.id, userId: row.userId })));
   return { trashed: count, trashDays: TRASH_DAYS };
 }
 
 /** Puts jobs back from the Trash. */
 export async function restoreJobs(actor: UpworkActor, ids: string[]) {
+  const where = { ...owned(actor, ids), deletedAt: { not: null } };
+  const rows = await prisma.upworkJobUser.findMany({ where, select: { id: true, userId: true } });
   const { count } = await prisma.upworkJobUser.updateMany({
-    where: { ...owned(actor, ids), deletedAt: { not: null } },
+    where: { ...where, id: { in: rows.map((row) => row.id) } },
     data: { deletedAt: null },
   });
+  publish(rows.map((row) => ({ kind: 'restored', id: row.id, userId: row.userId })));
   return { restored: count };
 }
 
@@ -488,9 +502,10 @@ export async function removeOrphans(jobIds?: string[]): Promise<number> {
 /** Deletes the user's copies in the Trash for good, now (no archive), and a job with its last copy. */
 export async function purgeJobs(actor: UpworkActor, ids: string[]) {
   const where = { ...owned(actor, ids), deletedAt: { not: null } };
-  const jobs = await prisma.upworkJobUser.findMany({ where, select: { jobId: true } });
+  const jobs = await prisma.upworkJobUser.findMany({ where, select: { id: true, jobId: true, userId: true } });
   const { count } = await prisma.upworkJobUser.deleteMany({ where });
   await removeOrphans(jobs.map((row) => row.jobId));
+  publish(jobs.map((row) => ({ kind: 'deleted', id: row.id, userId: row.userId })));
   return { deleted: count };
 }
 

@@ -50,8 +50,9 @@ export function buildConversation(input: ChatInput): ChatMessage[] {
  * Nothing is stored here. The transcript belongs to the client, which sends it
  * whole on every turn and saves it with the application — see the route.
  */
-export async function startChat(input: ChatInput): Promise<AsyncIterable<string>> {
-  const config = await resolveAiConfig();
+export async function startChat(input: ChatInput, userId?: string): Promise<AsyncIterable<string>> {
+  // The account's own AI key when it has one (plan 1.5), else the server's.
+  const config = await resolveAiConfig(userId);
   const provider = await loadProvider(config.provider);
   const messages = buildConversation(input);
 

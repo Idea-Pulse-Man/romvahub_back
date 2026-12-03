@@ -1,7 +1,7 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { requireArea, requireAuth } from '../auth/require-auth.js';
-import { BadRequestError, NotFoundError, UnauthorizedError } from '../http/errors.js';
+import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../http/errors.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import {
   AiTaskAnswerSchema,
@@ -45,6 +45,8 @@ import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, taskForBetaU } from './ai-tasks.js';
 import { watchBeat } from './watch.js';
+import { hasKey } from '../keys/key-access.js';
+import { openStream } from './live.js';
 import * as telegram from '../telegram/upwork-alerts.js';
 
 /**
@@ -53,6 +55,9 @@ import * as telegram from '../telegram/upwork-alerts.js';
  *   POST   /jobs           { jobs: [...] } from the betaU extension: added, or updated when the user has it
  *   GET    /jobs           the list (own jobs; the Upwork Admin: everyone's, or `userId`); `trash=true`: the Trash
  *   GET    /jobs/ids       the Upwork ids this user already has, the Trash too (the extension skips them)
+ *   GET    /jobs/live      (the website's sign-in, the Qt app) a live stream (Server-Sent Events): `event: jobs`
+ *                          `{ events: [{ kind: new|updated|trashed|restored|deleted, id, userId }] }` when a job
+ *                          of this user (the Upwork Admin: anyone's) changes; the page reads the rows itself
  *   GET    /jobs/:id       one job, in full
  *   PATCH  /jobs/:id       { status?, notes? }
  *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
@@ -113,6 +118,13 @@ upworkRouter.get('/jobs', validate({ query: ListUpworkJobsQuerySchema }), async 
 
 upworkRouter.get('/jobs/ids', async (req, res) => {
   res.json(await upwork.ownIds(actor(req)));
+});
+
+upworkRouter.get('/jobs/live', (req, res) => {
+  // Open pages only: betaU's token saves jobs, it does not watch them.
+  if (req.user?.upworkTokenId) throw new ForbiddenError('The live list is for the website and the app.');
+  const who = actor(req);
+  openStream(res, { userId: who.id, admin: who.upwork === 'admin' });
 });
 
 upworkRouter.post('/jobs/delete', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
@@ -197,9 +209,11 @@ upworkRouter.put(
 );
 
 upworkRouter.get('/contact-services', async (req, res) => {
-  const mine = await keys.keysView(actor(req).id);
-  const has = (service: keys.KeyService) => mine.some((key) => key.service === service && key.saved);
-  res.json({ website: true, hunter: has('hunter'), tavily: has('tavily'), prospeo: has('prospeo'), icypeas: has('icypeas') });
+  // Own, provided by an admin, or chosen: any key a search would use.
+  const id = actor(req).id;
+  const has = (service: keys.KeyService) => hasKey(id, 'upwork', service);
+  const [hunter, tavily, prospeo, icypeas] = await Promise.all([has('hunter'), has('tavily'), has('prospeo'), has('icypeas')]);
+  res.json({ website: true, hunter, tavily, prospeo, icypeas });
 });
 
 // ------------------------------------------------------------------ My profile (the website's sign-in only)

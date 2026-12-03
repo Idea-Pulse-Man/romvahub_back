@@ -128,6 +128,12 @@ model User {
   /// The Super Admin (support@romva.space): an admin who may also create and
   /// revoke Profile tokens for the extension and the agent.
   superAdmin   Boolean           @default(false)
+  /// An area admin who may see, manage and use the API keys of the users of their
+  /// area(s) (`keys/key-access.ts`). Off by default; only the Super Admin turns it on.
+  canControlKeys Boolean         @default(false)
+  /// The AI romva's Resumes, cover letters and answers use for this user (Remote):
+  /// openai, gemini, anthropic or deepseek. Null: the server's AI Settings.
+  remoteAi     String?
   /// The authenticator app's secret (encrypted, see `crypto/secret-box.ts`).
   /// Required for the Super Admin: set up on the first sign-in, asked for on every one.
   totpSecret    String?
@@ -157,6 +163,8 @@ model User {
   upworkTokensCreated   UpworkToken[] @relation("UpworkTokenCreator")
   /// My profile (Upwork): the user's own keys, preferred AI, default service and Telegram.
   serviceKeys           UserServiceKey[]
+  /// Which key this user uses for each service: their own, one an admin provides, or (an admin) a user's.
+  keyChoices            UserKeyChoice[]
   upworkSettings        UpworkUserSettings?
   upworkAiTasks         UpworkAiTask[]
   telegramBots          TelegramBot[]
@@ -347,11 +355,35 @@ model UserServiceKey {
   problem      String?
   /// When "credits low" went to Telegram; cleared when they are back.
   lowSentAt    DateTime?
+  /// Who else uses it (`keys/key-access.ts`): me (the owner only), remote, upwork or all.
+  /// Only an admin of that area shares with it; the Super Admin (or an admin of both) with all.
+  shareWith    String    @default("me")
+  /// Who used it last (the owner, a user it is shared with, or an admin who controls it), and when.
+  lastUsedById String?   @db.Uuid
+  lastUsedAt   DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
+  choices      UserKeyChoice[]
 
   @@unique([userId, service])
+  @@index([shareWith])
   @@map("user_service_keys")
+}
+
+/// The key one user picked for one service ("My key" or "Provided by admin",
+/// or for an admin a key of a user they control). Kept when the key goes
+/// (`keyId` null): the next search falls back to another, and the page says so.
+model UserKeyChoice {
+  userId    String          @db.Uuid
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  service   String
+  keyId     String?         @db.Uuid
+  key       UserServiceKey? @relation(fields: [keyId], references: [id], onDelete: SetNull)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@id([userId, service])
+  @@map("user_key_choices")
 }
 
 /// One Upwork user's own settings (Upwork → My profile): the AI and the contact

@@ -23,6 +23,8 @@ import {
   type AiProvider,
 } from '../resume/providers/index.js';
 import { ServiceUnavailableError } from '../http/errors.js';
+import { keyToUse, markUsed } from '../keys/key-access.js';
+import { AI_PROVIDERS } from '../resume/providers/index.js';
 import type { AiSettingsInput } from './ai-config.schemas.js';
 
 /** Where the key in force comes from, which is all the UI needs to know. */
@@ -150,8 +152,10 @@ export async function updateSettings(input: AiSettingsInput): Promise<AiSettings
  * by field: a stored override wins, then the environment, then the provider's
  * documented default.
  */
-export async function resolveAiConfig(): Promise<AiConfig> {
+export async function resolveAiConfig(userId?: string): Promise<AiConfig> {
   const row = await readRow();
+  const own = userId ? await userAiConfig(userId, row) : null;
+  if (own) return own;
 
   const provider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
   const apiKey = decryptSecret(row?.apiKeyEncrypted) ?? envKeyFor(provider);
@@ -167,6 +171,29 @@ export async function resolveAiConfig(): Promise<AiConfig> {
     provider,
     apiKey,
     model: row?.model || env.AI_MODEL || DEFAULT_MODEL[provider],
+    timeoutMs: env.AI_REQUEST_TIMEOUT_MS,
+  };
+}
+
+/**
+ * The user's own AI for Remote (plan 1.5): the AI they picked (`users.remoteAi`,
+ * else the server's), with the key they chose for it — their own, or one a
+ * Remote Admin provides. Null: they have no key for it, and the server's AI
+ * Settings are used as before.
+ */
+async function userAiConfig(userId: string, row: Awaited<ReturnType<typeof readRow>>): Promise<AiConfig | null> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { remoteAi: true } });
+  const serverProvider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
+  const picked = (AI_PROVIDERS as readonly string[]).includes(user?.remoteAi ?? '') ? (user!.remoteAi as AiProvider) : null;
+  const provider = picked ?? serverProvider;
+  const key = await keyToUse(userId, 'remote', provider).catch(() => null);
+  if (!key) return null;
+  await markUsed(key.id, userId);
+  return {
+    provider,
+    apiKey: key.key,
+    // The server's model when it is the same AI; else that AI's own default.
+    model: provider === serverProvider ? row?.model || env.AI_MODEL || DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider],
     timeoutMs: env.AI_REQUEST_TIMEOUT_MS,
   };
 }

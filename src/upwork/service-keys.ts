@@ -1,8 +1,9 @@
 /**
- * Each Upwork user's own keys (Upwork → My profile): for the contact services
- * (Hunter, Tavily, Prospeo, Icypeas) and for the AIs' APIs (OpenAI, Gemini,
- * Anthropic, DeepSeek). The person who clicks a search pays with their own
- * keys; nobody can read or use another's.
+ * Each user's own keys (Remote → Settings → My API keys, Upwork → My profile):
+ * for the contact services (Hunter, Tavily, Prospeo, Icypeas) and for the AIs'
+ * APIs (OpenAI, Gemini, Anthropic, DeepSeek). Who else may use a key — one an
+ * admin shares, or a user's key an admin controls — and which one a search
+ * uses is decided in `keys/key-access.ts`.
  *
  * A key is encrypted (`crypto/secret-box.ts`) and never leaves the server: the
  * API shows its last 4 characters and what its account says — credits left,
@@ -15,6 +16,7 @@ import { BadRequestError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { AI_KEY_SERVICE, AiKeyError, checkAiKey, type AiKeyService, type AiSite } from '../ai/web-search/index.js';
+import { effectiveShare, loadPerson, markUsed, shareChoices, type KeyPerson, type ShareWith } from '../keys/key-access.js';
 
 export const CONTACT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas'] as const;
 export type ContactService = (typeof CONTACT_SERVICES)[number];
@@ -153,6 +155,8 @@ export async function readAccount(service: KeyService, key: string, accountEmail
 type KeyRow = NonNullable<Awaited<ReturnType<typeof prisma.userServiceKey.findUnique>>>;
 
 export interface KeyView {
+  /** The saved key's id (to pick it), null when none is saved. */
+  id: string | null;
   service: KeyService;
   name: string;
   kind: 'contact' | 'ai';
@@ -168,20 +172,27 @@ export interface KeyView {
   /** 10% or less of the plan left, or none. */
   low: boolean;
   empty: boolean;
+  /** Who else uses it (`key-access.ts`): me, remote, upwork or all — the one in force. */
+  shareWith: ShareWith;
+  /** Who used it last (the owner shows as themselves), and when. */
+  lastUsedBy: string | null;
+  lastUsedAt: string | null;
 }
 
 export const isLow = (row: Pick<KeyRow, 'remaining' | 'limit' | 'unit'>) =>
   row.remaining !== null && !row.unit && (row.remaining <= 0 || (row.limit !== null && row.limit > 0 && row.remaining <= row.limit * LOW_SHARE));
 
-function view(service: KeyService, row: KeyRow | undefined): KeyView {
+function view(service: KeyService, row: KeyRow | undefined, owner?: KeyPerson | null, usedBy?: string | null): KeyView {
   const kind = (CONTACT_SERVICES as readonly string[]).includes(service) ? 'contact' : 'ai';
   if (!row) {
     return {
-      service, name: SERVICE_NAMES[service], kind, saved: false, last4: null, accountEmail: null, remaining: null,
+      id: null, service, name: SERVICE_NAMES[service], kind, saved: false, last4: null, accountEmail: null, remaining: null,
       limit: null, unit: null, resetAt: null, checkedAt: null, problem: null, low: false, empty: false,
+      shareWith: 'me', lastUsedBy: null, lastUsedAt: null,
     };
   }
   return {
+    id: row.id,
     service,
     name: SERVICE_NAMES[service],
     kind,
@@ -196,12 +207,36 @@ function view(service: KeyService, row: KeyRow | undefined): KeyView {
     problem: row.problem,
     low: isLow(row),
     empty: row.remaining !== null && !row.unit && row.remaining <= 0,
+    shareWith: owner ? effectiveShare(owner, row.shareWith) : 'me',
+    lastUsedBy: usedBy ?? null,
+    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
   };
+}
+
+/** The names of the people who used these keys last. */
+async function usersOf(rows: KeyRow[]): Promise<Map<string, string>> {
+  const ids = [...new Set(rows.map((row) => row.lastUsedById).filter((id): id is string => Boolean(id)))];
+  if (ids.length === 0) return new Map();
+  const users = await prisma.user.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } },
+  });
+  return new Map(users.map((u) => [u.id, `${u.profile?.firstName ?? ''} ${u.profile?.lastName ?? ''}`.trim() || u.email]));
+}
+
+async function viewOne(userId: string, service: KeyService, row: KeyRow | null): Promise<KeyView> {
+  if (!row) return view(service, undefined);
+  const [owner, names] = await Promise.all([loadPerson(userId), usersOf([row])]);
+  return view(service, row, owner, row.lastUsedById ? names.get(row.lastUsedById) : null);
 }
 
 export async function keysView(userId: string): Promise<KeyView[]> {
   const rows = await prisma.userServiceKey.findMany({ where: { userId } });
-  return KEY_SERVICES.map((service) => view(service, rows.find((row) => row.service === service)));
+  const [owner, names] = await Promise.all([loadPerson(userId), usersOf(rows)]);
+  return KEY_SERVICES.map((service) => {
+    const row = rows.find((r) => r.service === service);
+    return view(service, row, owner, row?.lastUsedById ? names.get(row.lastUsedById) : null);
+  });
 }
 
 /** Called after each account read (Telegram's "credits low"); set by `telegram/upwork-alerts.ts`. */
@@ -219,8 +254,30 @@ async function stored(userId: string, service: KeyService, data: Partial<KeyRow>
 
 const cleanKey = (key: string) => key.trim().replace(/^Bearer\s+/i, '');
 
-/** Saves (or replaces) a key, after asking its service. Refused: not saved, and the service's reason. */
-export async function saveKey(userId: string, service: KeyService, input: { key: string; accountEmail?: string | null }): Promise<KeyView> {
+/** Checks that the owner may share this way (an admin of the area; the Super Admin or an admin of both for all). */
+async function checkShare(userId: string, shareWith: ShareWith): Promise<void> {
+  if (shareWith === 'me') return;
+  const owner = await loadPerson(userId);
+  if (!owner || !shareChoices(owner).includes(shareWith)) {
+    const area = shareWith === 'remote' ? 'Remote' : 'Upwork';
+    throw new BadRequestError(
+      shareWith === 'all'
+        ? 'Only the Super Admin, or an admin of both areas, can share a key with everyone.'
+        : `Only a ${area} Admin can share a key with ${area} users.`,
+    );
+  }
+}
+
+/**
+ * Saves (or replaces) a key, after asking its service. Refused: not saved, and the service's reason.
+ * `shareWith`: who else uses it (left out: unchanged, or "Only me" for a new key).
+ */
+export async function saveKey(
+  userId: string,
+  service: KeyService,
+  input: { key: string; accountEmail?: string | null; shareWith?: ShareWith | null },
+): Promise<KeyView> {
+  if (input.shareWith) await checkShare(userId, input.shareWith);
   const key = cleanKey(input.key);
   const accountEmail = service === 'icypeas' ? input.accountEmail?.trim().toLowerCase() || null : null;
   if (service === 'icypeas' && !accountEmail) throw new BadRequestError('Icypeas also needs the email of its account.');
@@ -246,25 +303,27 @@ export async function saveKey(userId: string, service: KeyService, input: { key:
     // A new key: its credits are new too.
     lowSentAt: previous && previous.keyEncrypted && decryptSecret(previous.keyEncrypted) === key ? previous.lowSentAt : null,
   };
+  const share = input.shareWith ? { shareWith: input.shareWith } : {};
   await prisma.userServiceKey.upsert({
     where: { userId_service: { userId, service } },
-    create: { userId, service, ...data },
-    update: data,
+    create: { userId, service, ...data, ...share },
+    update: { ...data, ...share },
   });
   const row = await stored(userId, service, {});
-  logger.info({ userId, service, checked: Boolean(account) }, 'Upwork: a service key was saved');
-  return view(service, row);
+  logger.info({ userId, service, checked: Boolean(account) }, 'A service key was saved');
+  return viewOne(userId, service, row);
+}
+
+/** Changes who else uses a saved key. */
+export async function shareKey(userId: string, service: KeyService, shareWith: ShareWith): Promise<KeyView> {
+  await checkShare(userId, shareWith);
+  const { count } = await prisma.userServiceKey.updateMany({ where: { userId, service }, data: { shareWith } });
+  if (count === 0) throw new BadRequestError(`No ${SERVICE_NAMES[service]} key is saved.`);
+  return viewOne(userId, service, await prisma.userServiceKey.findUnique({ where: { userId_service: { userId, service } } }));
 }
 
 export async function removeKey(userId: string, service: KeyService): Promise<void> {
   await prisma.userServiceKey.deleteMany({ where: { userId, service } });
-}
-
-/** The key itself, for a search by this user. Null: none saved, or it cannot be read any more. */
-export async function keyFor(userId: string, service: KeyService): Promise<{ key: string; accountEmail: string | null } | null> {
-  const row = await prisma.userServiceKey.findUnique({ where: { userId_service: { userId, service } } });
-  const key = decryptSecret(row?.keyEncrypted);
-  return row && key ? { key, accountEmail: row.accountEmail } : null;
 }
 
 /** Reads the account again (Refresh, and after a use). */
@@ -275,21 +334,32 @@ export async function refreshKey(userId: string, service: KeyService): Promise<K
   try {
     const account = await readAccount(service, key, row.accountEmail);
     const limit = service === 'icypeas' ? Math.max(row.limit ?? 0, account.remaining ?? 0) || null : account.limit;
-    return view(service, await stored(userId, service, { ...account, limit, checkedAt: new Date(), problem: null }));
+    return viewOne(userId, service, await stored(userId, service, { ...account, limit, checkedAt: new Date(), problem: null }));
   } catch (error) {
     const problem = error instanceof KeyRefused ? error.message : `Not checked: ${error instanceof Error ? error.message : 'unknown'}`;
-    return view(service, await stored(userId, service, { problem }));
+    return viewOne(userId, service, await stored(userId, service, { problem }));
   }
 }
 
-/** After a search used the key: its credits are read again, in the background. */
-export function afterUse(userId: string, service: KeyService): void {
-  void refreshKey(userId, service).catch((error: unknown) =>
-    logger.warn({ service, why: error instanceof Error ? error.message : String(error) }, 'Upwork: credits could not be read after a search'),
-  );
+/** The key a search used (`keyToUse`): whose it is. */
+export interface UsedKey {
+  id: string;
+  ownerId: string;
 }
 
-/** A search found the key refused, or its credits gone: noted on the key, so My profile says so. */
-export async function keyProblem(userId: string, service: KeyService, problem: string): Promise<void> {
-  await prisma.userServiceKey.updateMany({ where: { userId, service }, data: { problem } });
+/**
+ * After a search by `byUserId` used the key: who used it is noted, and its
+ * credits are read again in the background (on the owner's key).
+ */
+export function afterUse(key: UsedKey, service: KeyService, byUserId: string): void {
+  void markUsed(key.id, byUserId)
+    .then(() => refreshKey(key.ownerId, service))
+    .catch((error: unknown) =>
+      logger.warn({ service, why: error instanceof Error ? error.message : String(error) }, 'Credits could not be read after a search'),
+    );
+}
+
+/** A search found the key refused, or its credits gone: noted on the key, so its owner's page says so. */
+export async function keyProblem(key: UsedKey, problem: string): Promise<void> {
+  await prisma.userServiceKey.updateMany({ where: { id: key.id }, data: { problem } });
 }

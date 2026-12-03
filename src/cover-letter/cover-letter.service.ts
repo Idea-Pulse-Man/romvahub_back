@@ -72,6 +72,7 @@ export async function generateCoverLetter(
       ...input,
       jobDescription: markdown || input.jobDescription,
     }),
+    userId,
   });
 
   return { document: value, provider, model };

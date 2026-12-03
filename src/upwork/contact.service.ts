@@ -69,7 +69,8 @@ import {
   type UpworkPerson,
 } from './people.js';
 import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts } from './questions.js';
-import { SERVICE_NAMES, afterUse, keyFor, keyProblem, type ContactService } from './service-keys.js';
+import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
+import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
 import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
 import type { SaveContactInput } from './upwork.schemas.js';
 
@@ -189,6 +190,8 @@ interface Search {
   problems: string[];
   /** A service ran (its credits are read again after). */
   used: boolean;
+  /** The key the chosen service uses (its owner's credits are spent). */
+  key: UsedKey | null;
 }
 
 function add(contact: UpworkContact, source: string) {
@@ -215,7 +218,7 @@ async function attempt<T>(search: Search, userId: string, service: ContactServic
   } catch (error) {
     if (!(error instanceof SourceError)) throw error;
     if (!search.problems.includes(error.message)) search.problems.push(error.message);
-    if (error.keyProblem && service) await keyProblem(userId, service, error.message);
+    if (error.keyProblem && service && search.key) await keyProblem(search.key, error.message);
     return null;
   }
 }
@@ -381,6 +384,8 @@ export interface StartContactInput {
   via?: 'api' | 'tab' | null;
   /** Search again, though a contact of this client was found for another job. */
   again?: boolean;
+  /** The key to use this one time (`keys/key-access.ts`); left out: the user's choice. */
+  keyId?: string | null;
 }
 
 export interface Started {
@@ -503,7 +508,7 @@ export async function startContact(userId: string, jobId: string, input: StartCo
   const personId = input.personId ?? null;
 
   if (isAiSite(service)) {
-    const key = await keyFor(userId, AI_KEY_SERVICE[service]);
+    const key = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[service], input.keyId);
     const via = input.via ?? (key ? 'api' : 'tab');
     if (via === 'tab') {
       const { startTabSearch } = await import('./ai-tasks.js');
@@ -529,12 +534,12 @@ export async function startContact(userId: string, jobId: string, input: StartCo
           ]);
           details = parseContactAnswer(answer);
         }
-        afterUse(userId, AI_KEY_SERVICE[service]);
+        afterUse(key, AI_KEY_SERVICE[service], userId);
         const status = await applyDetails(claimed.target, claimed.before, details, service, byText(service, 'api'));
         await searchEnded(userId, jobId, 'contact', status);
       } catch (error) {
         const keyFailed = error instanceof AiKeyError;
-        if (keyFailed) await keyProblem(userId, AI_KEY_SERVICE[service], error.message);
+        if (keyFailed) await keyProblem(key, error.message);
         const message = error instanceof AiKeyError || error instanceof AiError ? error.message : 'The search failed. Try again.';
         if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, jobId }, 'Find contact info with an AI failed');
         await endContact(claimed.target, { status: 'failed', message, by: byText(service, keyFailed ? 'key' : 'api') });
@@ -543,9 +548,11 @@ export async function startContact(userId: string, jobId: string, input: StartCo
     return { task: null, done };
   }
 
+  // Picked or chosen before the search is claimed: a key that cannot be used is a 400, not a failed search.
+  const owned = await keyToUse(userId, 'upwork', service, input.keyId);
   const claimed = await claimContact(jobId, personId, service);
   if (!claimed) return NOTHING_RUNS;
-  const done = runService(userId, claimed, service, input.again === true).catch((error: unknown) =>
+  const done = runService(userId, claimed, service, input.again === true, owned).catch((error: unknown) =>
     logger.error({ err: error, jobId }, 'Find contact info could not be saved'),
   );
   return { task: null, done };
@@ -584,6 +591,7 @@ async function runService(
   claimed: { target: Target; person: UpworkPerson | null; before: UpworkContact | null },
   service: ContactService,
   again: boolean,
+  owned: ResolvedKey | null,
 ) {
   const { target, person, before } = claimed;
   try {
@@ -597,6 +605,7 @@ async function runService(
       contact: { ...EMPTY_CONTACT, ...(before ?? {}), sources: [...(before?.sources ?? [])], mode: 'easy', sure: before?.sure ?? true },
       problems: [],
       used: false,
+      key: owned,
     };
     if (person) {
       search.contact.name = person.name;
@@ -643,8 +652,7 @@ async function runService(
       if (person && site) await companyDetails(target.jobId, search.contact);
     }
 
-    // 2. The chosen service, with the user's own key — when it has something to look with and to add.
-    const owned = await keyFor(userId, service);
+    // 2. The chosen service, with the key chosen (own, provided by an admin, or a user's) — when it has something to look with and to add.
     const why = missing(service, search, { domain, company });
     let message: string | null = null;
     let status: SearchStatus | null = null;
@@ -666,7 +674,7 @@ async function runService(
       }
       await serviceStep(search, userId, service, owned.key, { domain, company });
     }
-    if (search.used) afterUse(userId, service);
+    if (search.used && owned) afterUse(owned, service, userId);
 
     search.contact.company = person ? null : company;
     search.contact.website = person ? null : domain ? `https://${domain}` : null;

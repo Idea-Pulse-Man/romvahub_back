@@ -200,6 +200,28 @@ model UpworkJob {
   clientHireRate        Int?
   clientPaymentVerified Boolean?
   clientMemberSince     String?
+  /// The client's first name, when the reviews or the description give it (Upwork does not show it).
+  clientName            String?
+  /// When Upwork's data or the description says it.
+  clientCompany         String?
+  /// "$17.25 /hr avg hourly rate paid", and the hours the client has paid for.
+  clientAvgHourly       Float?
+  clientHours           Int?
+  /// As Upwork shows them: "Sales & Marketing", "Small company (2-9 people)".
+  clientIndustry        String?
+  clientCompanySize     String?
+
+  /// Find contact (`upwork/contact.service.ts`). Null: never looked. Else `finding`, `found`,
+  /// `not_found`, `need_info` (no company to look for) or `failed`.
+  contactStatus  String?
+  /// The contact (`UpworkContact`): person, phone, email, LinkedIn, and the company's own.
+  contact        Json?
+  /// What the last search says about itself: a service that failed, what is missing.
+  contactMessage String?
+  /// When the status last changed (while `finding`: when that search started).
+  contactAt      DateTime?
+  /// What an Easy find looked for, so the same client is not paid for twice.
+  contactKey     String?
 
   status UpworkJobStatus @default(NEW)
   notes  String?
@@ -215,6 +237,7 @@ model UpworkJob {
   @@index([userId, createdAt(sort: Desc)])
   @@index([createdAt])
   @@index([deletedAt])
+  @@index([contactKey])
   @@map("upwork_jobs")
 }
 

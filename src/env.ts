@@ -156,6 +156,16 @@ const EnvSchema = z
      * Unset: no alerts, and the Telegram tab says so.
      */
     TELEGRAM_BOT_TOKEN: z.string().trim().optional(),
+
+    /**
+     * Find contact on the Upwork jobs (`src/upwork/contact-sources.ts`). Each is
+     * optional: without any, only the client's own website is read.
+     *   Hunter: emails at a company. Tavily: web search (company website, LinkedIn).
+     *   Prospeo: a person's mobile number and email.
+     */
+    HUNTER_API_KEY: z.string().trim().optional(),
+    TAVILY_API_KEY: z.string().trim().optional(),
+    PROSPEO_API_KEY: z.string().trim().optional(),
   })
   .superRefine((value, ctx) => {
     if (value.JWT_ACCESS_SECRET === value.JWT_REFRESH_SECRET) {

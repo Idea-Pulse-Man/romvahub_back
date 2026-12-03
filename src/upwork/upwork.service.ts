@@ -12,8 +12,11 @@ import { Prisma } from '../generated/prisma/client.js';
 import { NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
+import { contactView, saveContact, startFind } from './contact.service.js';
 import type {
+  FindContactInput,
   ListUpworkJobsQuery,
+  SaveContactInput,
   SaveUpworkJobsInput,
   UpdateUpworkJobInput,
   UpworkDashboardQuery,
@@ -123,7 +126,15 @@ function toJob(row: JobRow, { full }: { full: boolean }) {
       hireRate: row.clientHireRate,
       paymentVerified: row.clientPaymentVerified,
       memberSince: row.clientMemberSince,
+      name: row.clientName,
+      company: row.clientCompany,
+      avgHourly: row.clientAvgHourly,
+      hours: row.clientHours,
+      industry: row.clientIndustry,
+      companySize: row.clientCompanySize,
     },
+    /** Find contact: where it stands, and what was found. */
+    contact: contactView(row),
     status: row.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
     notes: row.notes,
     source: row.source,
@@ -171,6 +182,12 @@ function scraped(job: UpworkJobInput) {
     clientHireRate: job.clientHireRate ?? null,
     clientPaymentVerified: job.clientPaymentVerified ?? null,
     clientMemberSince: job.clientMemberSince ?? null,
+    clientName: job.clientName || null,
+    clientCompany: job.clientCompany || null,
+    clientAvgHourly: job.clientAvgHourly ?? null,
+    clientHours: job.clientHours ?? null,
+    clientIndustry: job.clientIndustry || null,
+    clientCompanySize: job.clientCompanySize || null,
   };
 }
 
@@ -240,6 +257,10 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       { description: { contains: q, mode: 'insensitive' } },
       { skills: { has: q } },
       { clientCountry: { contains: q, mode: 'insensitive' } },
+      { clientCity: { contains: q, mode: 'insensitive' } },
+      { clientName: { contains: q, mode: 'insensitive' } },
+      { clientCompany: { contains: q, mode: 'insensitive' } },
+      { clientIndustry: { contains: q, mode: 'insensitive' } },
     ];
   }
   const orderBy: Prisma.UpworkJobOrderByWithRelationInput[] =
@@ -298,6 +319,19 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
     include,
   });
   return toJob(row, { full: true });
+}
+
+/** Starts Find contact and answers with the job, its `contact.status` now `finding`. */
+export async function findJobContact(actor: UpworkActor, id: string, input: FindContactInput) {
+  await findOwned(actor, id);
+  await startFind(id, input);
+  return getJob(actor, id);
+}
+
+export async function saveJobContact(actor: UpworkActor, id: string, input: SaveContactInput) {
+  await findOwned(actor, id);
+  await saveContact(id, input);
+  return getJob(actor, id);
 }
 
 const owned = (actor: UpworkActor, ids: string[]): Prisma.UpworkJobWhereInput => ({

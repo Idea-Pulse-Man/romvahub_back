@@ -133,6 +133,19 @@ describe('Upwork jobs', () => {
     expect(ids.body.ids.sort()).toEqual(['~010000000000000001', '~010000000000000002']);
   });
 
+  it('keeps the client details and finds a job by the client', async () => {
+    const bidder = await upworkUser();
+    const client = { clientName: 'Allan', clientCompany: 'Acme LLC', clientCity: 'San Francisco', clientAvgHourly: 17.25, clientHours: 7578, clientIndustry: 'Sales & Marketing', clientCompanySize: 'Small company (2-9 people)' };
+    await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('1', client), job('2')] }).expect(200);
+    for (const q of ['allan', 'acme', 'san fran', 'marketing']) {
+      const found = await bidder.agent.get('/api/upwork/jobs').query({ q }).expect(200);
+      expect(found.body.items).toHaveLength(1);
+      expect(found.body.items[0].client).toMatchObject({
+        name: 'Allan', company: 'Acme LLC', city: 'San Francisco', avgHourly: 17.25, hours: 7578, industry: 'Sales & Marketing', companySize: 'Small company (2-9 people)',
+      });
+    }
+  });
+
   it('shows each user only their own jobs, and the Upwork Admin all of them', async () => {
     const a = await upworkUser();
     const b = await upworkUser();

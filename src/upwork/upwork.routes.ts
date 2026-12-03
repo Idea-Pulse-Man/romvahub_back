@@ -5,7 +5,9 @@ import { validate, type ValidatedRequest } from '../http/validate.js';
 import {
   CreateUpworkTokenSchema,
   DeleteUpworkJobsSchema,
+  FindContactSchema,
   ListUpworkJobsQuerySchema,
+  SaveContactSchema,
   SaveUpworkJobsSchema,
   UpdateUpworkJobSchema,
   UpworkDashboardQuerySchema,
@@ -13,13 +15,16 @@ import {
   UpworkTokenIdParamsSchema,
   type CreateUpworkTokenInput,
   type DeleteUpworkJobsInput,
+  type FindContactInput,
   type ListUpworkJobsQuery,
+  type SaveContactInput,
   type SaveUpworkJobsInput,
   type UpdateUpworkJobInput,
   type UpworkDashboardQuery,
 } from './upwork.schemas.js';
 import * as upwork from './upwork.service.js';
 import * as tokens from './upwork-tokens.js';
+import { contactServices } from './contact-sources.js';
 
 /**
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
@@ -30,6 +35,10 @@ import * as tokens from './upwork-tokens.js';
  *   GET    /jobs/:id       one job, in full
  *   PATCH  /jobs/:id       { status?, notes? }
  *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
+ *   POST   /jobs/:id/contact/find  { name?, company?, website?, city?, country? } looks for the client's
+ *                          contact, in the background
+ *   PUT    /jobs/:id/contact  the contact typed in by hand (all empty: removed)
+ *   GET    /contact-services  the sources Find contact can use
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
  *   POST   /jobs/purge     { ids } deletes jobs in the Trash for good, now
@@ -97,6 +106,28 @@ upworkRouter.patch(
     res.json(await upwork.updateJob(actor(req), valid.params.id, valid.body));
   },
 );
+
+upworkRouter.post(
+  '/jobs/:id/contact/find',
+  validate({ params: UpworkJobIdParamsSchema, body: FindContactSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<FindContactInput, { id: string }>;
+    res.status(202).json(await upwork.findJobContact(actor(req), valid.params.id, valid.body));
+  },
+);
+
+upworkRouter.put(
+  '/jobs/:id/contact',
+  validate({ params: UpworkJobIdParamsSchema, body: SaveContactSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<SaveContactInput, { id: string }>;
+    res.json(await upwork.saveJobContact(actor(req), valid.params.id, valid.body));
+  },
+);
+
+upworkRouter.get('/contact-services', (_req, res) => {
+  res.json(contactServices());
+});
 
 upworkRouter.delete('/jobs/:id', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
   const { id } = (req as ValidatedRequest<unknown, { id: string }>).valid.params;

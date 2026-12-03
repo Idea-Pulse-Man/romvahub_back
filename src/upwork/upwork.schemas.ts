@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { domainOf, linkedinUrl } from './contact-text.js';
 
 /** Longest job description kept: the rest is cut, so one job cannot fill the database. */
 export const MAX_DESCRIPTION = 20_000;
@@ -55,6 +56,12 @@ export const UpworkJobInputSchema = z.object({
   clientHireRate: z.number().int().min(0).max(100).nullish(),
   clientPaymentVerified: z.boolean().nullish(),
   clientMemberSince: text(50),
+  clientName: text(50),
+  clientCompany: text(100),
+  clientAvgHourly: money,
+  clientHours: z.number().int().min(0).max(1_000_000_000).nullish(),
+  clientIndustry: text(100),
+  clientCompanySize: text(100),
   source: z.enum(['page', 'watch']).nullish(),
 });
 
@@ -93,6 +100,49 @@ export const UpdateUpworkJobSchema = z
     message: 'Supply status or notes.',
   });
 
+const optional = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .nullish()
+    .transform((value) => value || null);
+const website = optional(300)
+  .refine((value) => value === null || domainOf(value) !== null, 'Not a website.')
+  .transform((value) => (value && !/^https?:\/\//i.test(value) ? `https://${value}` : value));
+const email = optional(200).refine((value) => value === null || z.email().safeParse(value).success, 'Not an email address.');
+const phone = optional(40).refine(
+  (value) => value === null || (/^[+(\d][\d\s().x/+-]*$/i.test(value) && value.replace(/\D/g, '').length >= 7),
+  'Not a phone number.',
+);
+const linkedin = (kind: 'in' | 'company') =>
+  optional(300)
+    .refine((value) => value === null || linkedinUrl(value, kind) !== null, `Not a LinkedIn link (linkedin.com/${kind}/…).`)
+    .transform((value) => (value ? linkedinUrl(value, kind) : null));
+
+/** Find contact. Nothing filled in: Easy find, from what the job says. */
+export const FindContactSchema = z.object({
+  name: optional(100),
+  company: optional(100),
+  website,
+  city: optional(100),
+  country: optional(100),
+});
+
+/** The contact typed in by hand: it replaces the one saved. */
+export const SaveContactSchema = z.object({
+  name: optional(100),
+  title: optional(100),
+  email,
+  phone,
+  linkedin: linkedin('in'),
+  company: optional(100),
+  website,
+  companyEmail: email,
+  companyPhone: phone,
+  companyLinkedin: linkedin('company'),
+});
+
 export const DeleteUpworkJobsSchema = z.object({
   ids: z.array(z.uuid()).min(1).max(500),
 });
@@ -119,6 +169,8 @@ export type UpworkJobInput = z.infer<typeof UpworkJobInputSchema>;
 export type SaveUpworkJobsInput = z.infer<typeof SaveUpworkJobsSchema>;
 export type ListUpworkJobsQuery = z.infer<typeof ListUpworkJobsQuerySchema>;
 export type UpdateUpworkJobInput = z.infer<typeof UpdateUpworkJobSchema>;
+export type FindContactInput = z.infer<typeof FindContactSchema>;
+export type SaveContactInput = z.infer<typeof SaveContactSchema>;
 export type DeleteUpworkJobsInput = z.infer<typeof DeleteUpworkJobsSchema>;
 export type CreateUpworkTokenInput = z.infer<typeof CreateUpworkTokenSchema>;
 export type UpworkDashboardQuery = z.infer<typeof UpworkDashboardQuerySchema>;

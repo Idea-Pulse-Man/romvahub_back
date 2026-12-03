@@ -6,7 +6,8 @@
  * with its own Upwork token, which must be the same user's — a web page cannot
  * make betaU ask anything else, and the answer reaches romva even when the page
  * that started it was closed. An answer that is not the JSON asked for is asked
- * for once more (`again`). Tasks are removed 7 days after they were made.
+ * for once more (`again`: the whole question again, for a new chat). Tasks are
+ * removed 7 days after they were made.
  */
 import { randomUUID } from 'node:crypto';
 import { ConflictError, NotFoundError } from '../http/errors.js';
@@ -15,7 +16,7 @@ import { AI_NAMES, type AiSite } from '../ai/web-search/index.js';
 import { applyDetails, claimContact, endContact, factsOf, personFacts, savedContact, searchEnded, type Started } from './contact.service.js';
 import { applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
 import { byText, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
-import { FIX_QUESTION, contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer } from './questions.js';
+import { contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, retryQuestion } from './questions.js';
 
 const KEEP_DAYS = 7;
 
@@ -104,14 +105,14 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
     const found = parseLinkedinAnswer(answer);
     if (!found && task.attempt < 2) {
       await prisma.upworkAiTask.update({ where: { id }, data: { attempt: 2 } });
-      return { again: true, question: FIX_QUESTION };
+      return { again: true, question: retryQuestion(task.question) };
     }
     status = await applyPeople({ jobId: target.jobId, at: target.at }, found, site, by);
   } else {
     const details = parseContactAnswer(answer);
     if (!details && task.attempt < 2) {
       await prisma.upworkAiTask.update({ where: { id }, data: { attempt: 2 } });
-      return { again: true, question: FIX_QUESTION };
+      return { again: true, question: retryQuestion(task.question) };
     }
     const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: task.jobId } });
     const before = task.personId

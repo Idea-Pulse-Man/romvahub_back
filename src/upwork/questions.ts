@@ -110,6 +110,12 @@ export function contactQuestion(job: JobFacts, person: PersonFacts | null): stri
   );
 }
 
+/** For a new chat (betaU asks again in a fresh one): the whole question, with a stronger last word. */
+export const retryQuestion = (question: string) =>
+  `${question}
+
+Important: answer with only the JSON object in the shape of "answer_format", with no other text before or after it.`;
+
 /** Asked once more when an answer was not the JSON asked for. */
 export const FIX_QUESTION =
   'Your answer was not the JSON object asked for. Answer again with only that JSON object, in the shape of "answer_format", and no other text.';

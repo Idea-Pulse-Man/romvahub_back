@@ -7,7 +7,7 @@ export const AppSettingsSchema = z.object({
     .min(0)
     .max(10_000)
     .default(100),
-  theme: z.enum(['light', 'dark']).default('light'),
+  theme: z.enum(['light', 'dark']).default('dark'),
 });
 
 export type AppSettingsInput = z.infer<typeof AppSettingsSchema>;

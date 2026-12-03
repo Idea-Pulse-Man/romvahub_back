@@ -240,7 +240,7 @@ describe('export and import', () => {
     expect((await user.agent.get('/api/bids').expect(200)).body).toEqual([]);
     expect((await user.agent.get('/api/settings').expect(200)).body).toEqual({
       dailyBidGoal: 100,
-      theme: 'light',
+      theme: 'dark',
     });
 
     // Still signed in.

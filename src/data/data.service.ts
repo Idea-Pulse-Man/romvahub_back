@@ -186,7 +186,7 @@ export async function resetData(userId: string): Promise<{ bidsDeleted: number }
 
     await tx.settings.updateMany({
       where: { userId },
-      data: { dailyBidGoal: 100, theme: 'LIGHT' },
+      data: { dailyBidGoal: 100, theme: 'DARK' },
     });
 
     return { bidsDeleted: count };

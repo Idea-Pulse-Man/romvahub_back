@@ -197,7 +197,7 @@ describe('settings', () => {
   it('starts at the documented defaults', async () => {
     const user = await createUser();
     const response = await user.agent.get('/api/settings').expect(200);
-    expect(response.body).toEqual({ dailyBidGoal: 100, theme: 'light' });
+    expect(response.body).toEqual({ dailyBidGoal: 100, theme: 'dark' });
   });
 
   it('saves and reads back, for an admin', async () => {

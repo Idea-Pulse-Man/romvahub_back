@@ -1128,7 +1128,7 @@ model Settings {
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   dailyBidGoal Int   @default(100)
-  theme        Theme @default(LIGHT)
+  theme        Theme @default(DARK)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

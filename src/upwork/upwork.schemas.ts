@@ -60,6 +60,8 @@ export const UpworkJobInputSchema = z.object({
   clientCompany: text(100),
   clientAvgHourly: money,
   clientHours: z.number().int().min(0).max(1_000_000_000).nullish(),
+  clientIndustry: text(100),
+  clientCompanySize: text(100),
   source: z.enum(['page', 'watch']).nullish(),
 });
 

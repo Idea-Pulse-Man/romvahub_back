@@ -130,6 +130,8 @@ function toJob(row: JobRow, { full }: { full: boolean }) {
       company: row.clientCompany,
       avgHourly: row.clientAvgHourly,
       hours: row.clientHours,
+      industry: row.clientIndustry,
+      companySize: row.clientCompanySize,
     },
     /** Find contact: where it stands, and what was found. */
     contact: contactView(row),
@@ -184,6 +186,8 @@ function scraped(job: UpworkJobInput) {
     clientCompany: job.clientCompany || null,
     clientAvgHourly: job.clientAvgHourly ?? null,
     clientHours: job.clientHours ?? null,
+    clientIndustry: job.clientIndustry || null,
+    clientCompanySize: job.clientCompanySize || null,
   };
 }
 
@@ -256,6 +260,7 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       { clientCity: { contains: q, mode: 'insensitive' } },
       { clientName: { contains: q, mode: 'insensitive' } },
       { clientCompany: { contains: q, mode: 'insensitive' } },
+      { clientIndustry: { contains: q, mode: 'insensitive' } },
     ];
   }
   const orderBy: Prisma.UpworkJobOrderByWithRelationInput[] =

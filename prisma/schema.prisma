@@ -207,6 +207,9 @@ model UpworkJob {
   /// "$17.25 /hr avg hourly rate paid", and the hours the client has paid for.
   clientAvgHourly       Float?
   clientHours           Int?
+  /// As Upwork shows them: "Sales & Marketing", "Small company (2-9 people)".
+  clientIndustry        String?
+  clientCompanySize     String?
 
   /// Find contact (`upwork/contact.service.ts`). Null: never looked. Else `finding`, `found`,
   /// `not_found`, `need_info` (no company to look for) or `failed`.

@@ -25,6 +25,7 @@ export async function botsOverview() {
       },
     }),
     prisma.profile.findMany({
+      where: { OR: [{ userId: null }, { user: { remoteAccess: true }, firstName: { not: '' } }, { telegramBotId: { not: null } }] },
       select: { id: true, firstName: true, lastName: true, telegramBotId: true, telegramChatId: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     }),

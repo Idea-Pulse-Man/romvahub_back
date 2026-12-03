@@ -19,7 +19,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savePersonContact, startContact, type Started } from './contact.service.js';
-import { companyByDomain, ownWebsite } from './contact-text.js';
+import { companyByDomain, domainOf, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { peopleOf, personView } from './people.js';
@@ -124,7 +124,7 @@ export function clientCompany(
   return {
     company:
       typed?.company || row.clientCompany || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
-    website: typed?.website || site || sure?.website || null,
+    website: domainOf(typed?.website) || site || domainOf(sure?.website) || null,
   };
 }
 

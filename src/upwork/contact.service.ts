@@ -236,7 +236,7 @@ async function websiteStep(search: Search, userId: string, domain: string) {
   c.companyEmail ??= own.find(isGenericEmail) ?? own.find((address) => address !== c.email) ?? null;
   c.companyPhone ??= site.phones[0] ?? null;
   c.companyLinkedin ??= site.companyLinkedin;
-  if (c.companyEmail || c.companyPhone || c.companyLinkedin) add(c, 'Website');
+  if (!search.person && (c.companyEmail || c.companyPhone || c.companyLinkedin)) add(c, 'Website');
   return site;
 }
 

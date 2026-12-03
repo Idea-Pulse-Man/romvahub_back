@@ -7,7 +7,7 @@
  * in the question: the answer's citations do not go with a forced JSON format.
  */
 import Anthropic from '@anthropic-ai/sdk';
-import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type Turn, type WebSearchAi } from './index.js';
+import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
 
 /** Paused turns sent back at most this often (each resumes up to 10 server steps). */
 const MAX_CONTINUATIONS = 3;
@@ -16,9 +16,9 @@ function translate(error: unknown): Error {
   if (error instanceof Anthropic.AuthenticationError) return new AiKeyError('Claude refused the API key.');
   if (error instanceof Anthropic.PermissionDeniedError) return new AiKeyError('This Claude API key may not be used for this.');
   if (error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message)) {
-    return new AiKeyError('The Claude API account has no credit left.');
+    return new AiKeyError('The Claude API account has no credit left.', 'credits');
   }
-  if (error instanceof Anthropic.RateLimitError) return new AiError('Claude: too many requests now. Try again in a minute.');
+  if (error instanceof Anthropic.RateLimitError) return new AiError('Claude: too many requests now. Try again in a minute.', true);
   if (error instanceof Anthropic.APIConnectionTimeoutError) return new AiError('Claude did not answer in time.');
   if (error instanceof Anthropic.APIError) return new AiError(`Claude could not answer (${error.status ?? 'no answer'}).`);
   return new AiError('Claude could not be reached.');
@@ -27,17 +27,18 @@ function translate(error: unknown): Error {
 const client = (apiKey: string) => new Anthropic({ apiKey, timeout: WEB_SEARCH_TIMEOUT_MS, maxRetries: 1 });
 
 export const claudeSearch: WebSearchAi = {
-  async ask(apiKey: string, turns: Turn[]): Promise<string> {
+  async ask(apiKey: string, turns: Turn[], level: SearchLevel): Promise<string> {
     const claude = client(apiKey);
     const messages: Anthropic.Beta.BetaMessageParam[] = turns.map((turn) => ({ role: turn.role, content: turn.text }));
     try {
       for (let step = 0; step <= MAX_CONTINUATIONS; step += 1) {
         const response = await claude.beta.messages.create({
-          model: WEB_SEARCH_MODELS.claude,
+          model: WEB_SEARCH_MODELS.claude[level],
           max_tokens: 16_000,
           betas: ['server-side-fallback-2026-07-01'],
           fallbacks: 'default',
-          output_config: { effort: 'medium' },
+          // Light: few, consolidated searches. Deep: a thorough look.
+          output_config: { effort: level === 'light' ? 'low' : 'high' },
           tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5 }],
           messages,
         });

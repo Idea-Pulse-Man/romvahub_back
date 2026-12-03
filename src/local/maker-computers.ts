@@ -29,7 +29,7 @@ makerComputersRouter.use(requireAuth);
 /** The most Resumes one computer makes at once (the Start window offers 1, 2 or 3). */
 export const MAX_PARALLEL = 3;
 
-const Site = z.enum(['chatgpt', 'deepseek', 'claude', 'gemini']);
+const Site = z.enum(['chatgpt', 'deepseek', 'claude', 'gemini', 'grok']);
 const Settings = z.record(z.string(), z.union([z.string(), z.boolean()]));
 const ChoicesSchema = z.object({
   // One step (the Resume prompt), or two: Step 1 (draftAi: the information the Resume needs) → Step 2 (ai: the Resume).

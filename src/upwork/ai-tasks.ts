@@ -8,14 +8,20 @@
  * that started it was closed. An answer that is not the JSON asked for is asked
  * for once more (`again`: the whole question again, for a new chat). Tasks are
  * removed 7 days after they were made.
+ *
+ * The quick find (`auto`, after a save) is not handed to betaU by a page: betaU
+ * asks for the next waiting task (`nextTask`) after each save and every minute,
+ * and asks them one at a time. They wait as "queued" (2 hours at most). Its
+ * level (light / deep) tells betaU which model to pick in the AI's window.
  */
 import { randomUUID } from 'node:crypto';
 import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
-import { AI_NAMES, type AiSite } from '../ai/web-search/index.js';
+import { AI_NAMES, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { applyDetails, claimContact, endContact, factsOf, personFacts, savedContact, searchEnded, type Started } from './contact.service.js';
 import { applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
 import { byText, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
+import { problemOfReason, reportProblem, reportWorks } from './problems.js';
 import { contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, retryQuestion } from './questions.js';
 
 const KEEP_DAYS = 7;
@@ -28,10 +34,10 @@ const targetOf = (task: TaskRow) => ({ jobId: task.jobId, personId: task.personI
 export async function startTabSearch(
   userId: string,
   jobId: string,
-  input: { kind: 'linkedin' | 'contact'; site: AiSite; personId: string | null },
+  input: { kind: 'linkedin' | 'contact'; site: AiSite; personId: string | null; level?: SearchLevel; auto?: boolean },
 ): Promise<Started> {
   const id = randomUUID();
-  const by = byText(input.site, 'tab-wait', id);
+  const by = byText(input.site, input.auto ? 'queued' : 'tab-wait', id);
   let at: string;
   let question: string;
   const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
@@ -47,7 +53,18 @@ export async function startTabSearch(
     question = contactQuestion(factsOf(job), claimed.person ? personFacts(claimed.person, job) : null);
   }
   await prisma.upworkAiTask.create({
-    data: { id, userId, jobId, kind: input.kind, personId: input.personId, site: input.site, question, createdAt: new Date(at) },
+    data: {
+      id,
+      userId,
+      jobId,
+      kind: input.kind,
+      personId: input.personId,
+      site: input.site,
+      level: input.level ?? 'deep',
+      auto: input.auto === true,
+      question,
+      createdAt: new Date(at),
+    },
   });
   return { task: { id, site: input.site }, done: Promise.resolve() };
 }
@@ -84,9 +101,48 @@ export async function taskForBetaU(userId: string, id: string) {
   if (task.status === 'done' || task.status === 'failed') throw new ConflictError('This search has ended.');
   if (task.status === 'waiting') {
     await prisma.upworkAiTask.update({ where: { id }, data: { status: 'working', startedAt: new Date() } });
-    await moveOn(task, byText(task.site, 'tab-wait', task.id), byText(task.site, 'tab', task.id), `Asking ${AI_NAMES[task.site as AiSite] ?? task.site} in a new window…`);
+    await moveOn(
+      task,
+      byText(task.site, task.auto ? 'queued' : 'tab-wait', task.id),
+      byText(task.site, 'tab', task.id),
+      `Asking ${AI_NAMES[task.site as AiSite] ?? task.site} in a new window…`,
+    );
   }
-  return { id: task.id, site: task.site as AiSite, kind: task.kind, question: task.question, attempt: task.attempt };
+  return {
+    id: task.id,
+    site: task.site as AiSite,
+    kind: task.kind,
+    question: task.question,
+    attempt: task.attempt,
+    level: task.level === 'light' ? 'light' : 'deep',
+    auto: task.auto,
+  };
+}
+
+/** A quick find waits for betaU this long; then it is given up (the job shows "not asked"). */
+const QUEUE_MS = 2 * 60 * 60_000;
+
+/** The next search waiting for this user's betaU (oldest first): its id, else null. Old quick finds are given up. */
+export async function nextTask(userId: string): Promise<{ id: string; site: AiSite; auto: boolean } | null> {
+  const old = await prisma.upworkAiTask.findMany({
+    where: { userId, status: 'waiting', auto: true, createdAt: { lt: new Date(Date.now() - QUEUE_MS) } },
+    take: 50,
+  });
+  for (const task of old) await giveUp(task, 'betaU did not take the quick find in time.');
+  const task = await prisma.upworkAiTask.findFirst({
+    where: { userId, status: 'waiting' },
+    orderBy: [{ auto: 'asc' }, { createdAt: 'asc' }],
+    select: { id: true, site: true, auto: true },
+  });
+  return task ? { id: task.id, site: task.site as AiSite, auto: task.auto } : null;
+}
+
+async function giveUp(task: TaskRow, message: string) {
+  const by = byText(task.site, task.auto ? 'queued' : 'tab-wait', task.id);
+  const target = targetOf(task);
+  if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by });
+  else await endContact(target, { status: 'failed', message, by });
+  await close(task, 'failed', message);
 }
 
 async function close(task: TaskRow, status: 'done' | 'failed', message: string | null) {
@@ -107,7 +163,7 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
       await prisma.upworkAiTask.update({ where: { id }, data: { attempt: 2 } });
       return { again: true, question: retryQuestion(task.question) };
     }
-    status = await applyPeople({ jobId: target.jobId, at: target.at }, found, site, by);
+    status = await applyPeople({ jobId: target.jobId, at: target.at }, found, site, by, userId);
   } else {
     const details = parseContactAnswer(answer);
     if (!details && task.attempt < 2) {
@@ -121,7 +177,8 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
     status = await applyDetails(target, before, details, site, by);
   }
   await close(task, status === 'failed' ? 'failed' : 'done', null);
-  await searchEnded(userId, task.jobId, task.kind === 'linkedin' ? 'linkedin' : 'contact', status);
+  await reportWorks(userId, site);
+  if (!task.auto) await searchEnded(userId, task.jobId, task.kind === 'linkedin' ? 'linkedin' : 'contact', status);
   return { done: true, status };
 }
 
@@ -138,7 +195,10 @@ export async function failTask(userId: string, id: string, reason: string): Prom
   const task = await ownTask(userId, id);
   if (task.status === 'done' || task.status === 'failed') return;
   const message = shortReason(reason);
-  const by = byText(task.site, 'tab', task.id);
+  // Signed out, a "verify you are human" check, or a limit: the user's Telegram (once until it works again).
+  const problem = problemOfReason(reason);
+  if (problem === 'signout' || problem === 'verify human' || problem === 'limited') await reportProblem(userId, problem, task.site);
+  const by = byText(task.site, task.status === 'waiting' ? (task.auto ? 'queued' : 'tab-wait') : 'tab', task.id);
   const target = targetOf(task);
   if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by });
   else await endContact(target, { status: 'failed', message, by });

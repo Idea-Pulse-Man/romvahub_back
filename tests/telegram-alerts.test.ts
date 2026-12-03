@@ -58,6 +58,8 @@ describe('Telegram alerts: the words', () => {
       site: 'deepseek',
     });
     expect(classifyAiProblem('DeepSeek did not answer: The server is busy. Please try again later.')).toEqual({ kind: 'busy', site: 'deepseek' });
+    expect(classifyAiProblem('Grok is not signed in. Sign in in this Chrome window.')).toEqual({ kind: 'signout', site: 'grok' });
+    expect(classifyAiProblem('Grok did not load. Look at its tab.')).toEqual({ kind: 'notWorking', site: 'grok', detail: 'did not load' });
     expect(classifyAiProblem('ChatGPT wants a "verify you are human" check. Do it in its tab.')).toEqual({ kind: 'verify', site: 'chatgpt' });
     expect(classifyAiProblem('ChatGPT did not load. Look at its tab (sign in, or a "verify you are human" check).')).toEqual({
       kind: 'notWorking',

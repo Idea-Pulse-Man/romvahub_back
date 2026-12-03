@@ -1,7 +1,9 @@
 /**
- * One Upwork user's own settings (Upwork → My profile): the AI Find LinkedIn
- * asks, and the service (or AI) Find contact info uses with one click. Their
- * keys are in `service-keys.ts`, their Telegram in `telegram/upwork-alerts.ts`.
+ * One Upwork user's own settings (Upwork → My profile): the AI Find people asks,
+ * the service (or AI) Find contact info uses with one click, and the AI the
+ * quick find asks after each saved job (Gemini unless they chose another, or
+ * "off"). Their keys are in `service-keys.ts`, their Telegram in
+ * `telegram/upwork-alerts.ts`.
  */
 import { prisma } from '../prisma.js';
 import { AI_SITES, type AiSite } from '../ai/web-search/index.js';
@@ -12,23 +14,36 @@ export type SearchService = ContactService | AiSite;
 
 export const isAiSite = (value: string | null | undefined): value is AiSite => (AI_SITES as readonly string[]).includes(value ?? '');
 
+/** The quick find's AI when the user chose none: Gemini (its Google Search; free searches each month). */
+export const QUICK_FIND_DEFAULT: AiSite = 'gemini';
+
 export interface UpworkChoices {
   preferredAi: AiSite | null;
   defaultService: SearchService | null;
+  /** The quick find's AI, or "off". */
+  quickFind: AiSite | 'off';
 }
 
 export async function upworkChoices(userId: string): Promise<UpworkChoices> {
-  const row = await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { preferredAi: true, defaultService: true } });
+  const row = await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { preferredAi: true, defaultService: true, quickFind: true } });
   return {
     preferredAi: isAiSite(row?.preferredAi) ? row.preferredAi : null,
     defaultService: (SEARCH_SERVICES as readonly string[]).includes(row?.defaultService ?? '') ? (row!.defaultService as SearchService) : null,
+    quickFind: row?.quickFind === 'off' ? 'off' : isAiSite(row?.quickFind) ? row.quickFind : QUICK_FIND_DEFAULT,
   };
+}
+
+/** The AI the quick find asks for this user, or null ("off"). */
+export async function quickFindAi(userId: string): Promise<AiSite | null> {
+  const { quickFind } = await upworkChoices(userId);
+  return quickFind === 'off' ? null : quickFind;
 }
 
 export async function saveUpworkChoices(userId: string, input: Partial<UpworkChoices>): Promise<UpworkChoices> {
   const data = {
     ...(input.preferredAi !== undefined ? { preferredAi: input.preferredAi } : {}),
     ...(input.defaultService !== undefined ? { defaultService: input.defaultService } : {}),
+    ...(input.quickFind !== undefined ? { quickFind: input.quickFind } : {}),
   };
   await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, ...data }, update: data });
   return upworkChoices(userId);

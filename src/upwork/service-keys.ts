@@ -20,7 +20,7 @@ import { effectiveShare, loadPerson, markUsed, shareChoices, type KeyPerson, typ
 
 export const CONTACT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas'] as const;
 export type ContactService = (typeof CONTACT_SERVICES)[number];
-export const AI_SERVICES = ['openai', 'gemini', 'anthropic', 'deepseek'] as const satisfies readonly AiKeyService[];
+export const AI_SERVICES = ['openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const satisfies readonly AiKeyService[];
 export const KEY_SERVICES = [...CONTACT_SERVICES, ...AI_SERVICES] as const;
 export type KeyService = (typeof KEY_SERVICES)[number];
 
@@ -33,6 +33,7 @@ export const SERVICE_NAMES: Record<KeyService, string> = {
   gemini: 'Gemini',
   anthropic: 'Anthropic',
   deepseek: 'DeepSeek',
+  xai: 'xAI (Grok)',
 };
 
 const SITE_OF_KEY = Object.fromEntries(Object.entries(AI_KEY_SERVICE).map(([site, key]) => [key, site])) as Record<AiKeyService, AiSite>;

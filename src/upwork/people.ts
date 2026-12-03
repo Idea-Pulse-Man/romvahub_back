@@ -9,18 +9,19 @@ import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
 import { EMPTY_CONTACT, type UpworkContact } from './contact-text.js';
-import type { FoundProfile } from './questions.js';
+import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 
 export type SearchStatus = 'none' | 'finding' | 'found' | 'not_found' | 'need_info' | 'failed';
 
 /**
  * What ran a search, and how: "hunter" (a contact service), "chatgpt:api" (the
- * user's key), "gemini:tab-wait:<task>" (waiting for betaU), "gemini:tab:<task>"
- * (betaU is asking), "chatgpt:key" (it failed for the key: a tab can be used).
+ * user's key), "gemini:tab-wait:<task>" (waiting for betaU), "gemini:queued:<task>"
+ * (a quick find in betaU's queue), "gemini:tab:<task>" (betaU is asking),
+ * "chatgpt:key" (it failed for the key: a tab can be used).
  */
 export interface By {
   service: string;
-  via: 'api' | 'tab-wait' | 'tab' | 'key' | null;
+  via: 'api' | 'tab-wait' | 'queued' | 'tab' | 'key' | null;
   taskId: string | null;
 }
 
@@ -29,7 +30,7 @@ export function parseBy(by: string | null | undefined): By | null {
   const [service = '', via = '', taskId = ''] = by.split(':');
   return {
     service,
-    via: via === 'api' || via === 'tab-wait' || via === 'tab' || via === 'key' ? via : null,
+    via: via === 'api' || via === 'tab-wait' || via === 'queued' || via === 'tab' || via === 'key' ? via : null,
     taskId: taskId || null,
   };
 }
@@ -38,7 +39,7 @@ export const byText = (service: string, via?: By['via'], taskId?: string | null)
   [service, via, via && taskId ? taskId : null].filter(Boolean).join(':');
 
 /** How long a search may say "finding" before it counts as cut off. */
-const STALE_MS = { 'tab-wait': 2 * 60_000, tab: 12 * 60_000, other: 5 * 60_000 };
+const STALE_MS = { 'tab-wait': 2 * 60_000, queued: 125 * 60_000, tab: 12 * 60_000, other: 5 * 60_000 };
 
 export interface SearchView {
   status: SearchStatus;
@@ -49,6 +50,8 @@ export interface SearchView {
   via: 'api' | 'tab' | null;
   /** It failed for the AI's key: offer a new tab with that AI instead. */
   retryInTab: boolean;
+  /** A quick find waiting in betaU's queue. */
+  queued: boolean;
 }
 
 const time = (at: Date | string | null | undefined) => (at ? new Date(at) : null);
@@ -64,11 +67,11 @@ export function searchView(raw: {
   let status = (raw.status ?? 'none') as SearchStatus;
   let message = raw.message ?? null;
   if (status === 'finding') {
-    const limit = by?.via === 'tab-wait' ? STALE_MS['tab-wait'] : by?.via === 'tab' ? STALE_MS.tab : STALE_MS.other;
+    const limit = by?.via === 'tab-wait' || by?.via === 'queued' || by?.via === 'tab' ? STALE_MS[by.via] : STALE_MS.other;
     if (!at || at.getTime() < Date.now() - limit) {
       status = 'failed';
       message =
-        by?.via === 'tab-wait'
+        by?.via === 'tab-wait' || by?.via === 'queued'
           ? 'betaU did not take the search. Is betaU signed in, with its Chrome open?'
           : by?.via === 'tab'
             ? 'The AI’s window did not answer in time. Try again.'
@@ -82,6 +85,7 @@ export function searchView(raw: {
     service: by?.service || null,
     via: by?.via === 'api' || by?.via === 'key' ? 'api' : by?.via ? 'tab' : null,
     retryInTab: status === 'failed' && by?.via === 'key',
+    queued: status === 'finding' && by?.via === 'queued',
   };
 }
 
@@ -102,6 +106,8 @@ export interface UpworkPerson {
   id: string;
   name: string;
   title: string | null;
+  /** The job's poster, or the company's CEO, founder, co-founder or owner (null: not said). */
+  role: PersonRole | null;
   company: string | null;
   location: string | null;
   linkedin: string | null;
@@ -109,7 +115,7 @@ export interface UpworkPerson {
   reason: string;
   /** The page the AI found them on. */
   source: string | null;
-  /** The AI that suggested them ("ChatGPT"). */
+  /** What suggested them: an AI ("ChatGPT"), "Job page" (betaU's rules) or "Website". */
   foundBy: string;
   /** Marked "Right person" by a user of the job: the list shows this person's contact. */
   right: boolean;
@@ -138,6 +144,7 @@ export function peopleOf(json: unknown): UpworkPerson[] {
         id,
         name,
         title: str(row['title']),
+        role: (PERSON_ROLES as readonly string[]).includes(str(row['role']) ?? '') ? (str(row['role']) as PersonRole) : null,
         company: str(row['company']),
         location: str(row['location']),
         linkedin: str(row['linkedin']),
@@ -166,8 +173,31 @@ export function personView(person: UpworkPerson) {
   return { ...person, contact: { ...searchView(person.contact), info: contact.info } };
 }
 
-const sameProfile = (a: UpworkPerson, b: FoundProfile) =>
-  (a.linkedin && a.linkedin.toLowerCase() === b.linkedin.toLowerCase()) || a.name.toLowerCase() === b.name.toLowerCase();
+const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'>) =>
+  Boolean(a.linkedin && b.linkedin && a.linkedin.toLowerCase() === b.linkedin.toLowerCase()) || a.name.toLowerCase() === b.name.toLowerCase();
+
+/** An email or phone found with the person: their contact, marked "not checked" by who found it. */
+function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: string): PersonContact {
+  if (!profile.email && !profile.phone && !profile.linkedin) return contact;
+  const info: UpworkContact = contact.info
+    ? { ...contact.info, sources: [...contact.info.sources] }
+    : { ...EMPTY_CONTACT, name: profile.name, title: profile.title, sources: [] };
+  const before = JSON.stringify(info);
+  info.email ??= profile.email;
+  info.phone ??= profile.phone;
+  info.linkedin ??= profile.linkedin;
+  if (JSON.stringify(info) === before) return contact;
+  const source = `${foundBy} (not checked)`;
+  if (!info.sources.includes(source)) info.sources.push(source);
+  const reachable = Boolean(info.email || info.phone || info.linkedin);
+  return {
+    status: contact.status === 'finding' ? contact.status : reachable ? 'found' : contact.status,
+    message: contact.message,
+    at: contact.status === 'finding' ? contact.at : new Date().toISOString(),
+    by: contact.by,
+    info,
+  };
+}
 
 /** The people already there stay (with what was found for them); new ones are added, strongest first, 10 at most. */
 export function addPeople(existing: UpworkPerson[], found: FoundProfile[], foundBy: string): UpworkPerson[] {
@@ -176,22 +206,34 @@ export function addPeople(existing: UpworkPerson[], found: FoundProfile[], found
     const known = people.find((person) => sameProfile(person, profile));
     if (known) {
       known.title ??= profile.title;
+      known.role ??= profile.role;
       known.company ??= profile.company;
       known.location ??= profile.location;
       known.linkedin ??= profile.linkedin;
+      known.source ??= profile.source;
       if (profile.match === 'strong') known.match = 'strong';
+      known.contact = withDetails(known.contact, profile, foundBy);
       continue;
     }
     people.push({
       id: randomBytes(6).toString('base64url'),
-      ...profile,
+      name: profile.name,
+      title: profile.title,
+      role: profile.role,
+      company: profile.company,
+      location: profile.location,
+      linkedin: profile.linkedin,
+      match: profile.match,
+      reason: profile.reason,
+      source: profile.source,
       foundBy,
       right: false,
       addedAt: new Date().toISOString(),
-      contact: { ...NO_CONTACT },
+      contact: withDetails({ ...NO_CONTACT }, profile, foundBy),
     });
   }
-  const rank = (person: UpworkPerson) => (person.right ? 0 : person.match === 'strong' ? 1 : 2);
+  // The person picked first; then the poster, strong matches, the rest.
+  const rank = (person: UpworkPerson) => (person.right ? 0 : person.role === 'poster' ? 1 : person.match === 'strong' ? 2 : 3);
   return people.sort((a, b) => rank(a) - rank(b)).slice(0, 10);
 }
 

@@ -40,7 +40,7 @@ import { draftMarks, FINISHED_TEXT, INVALID_JSON, JSON_ONLY, jsonIn, nameSkillGr
  * whole time, so no other computer makes it.
  */
 
-export type Site = 'chatgpt' | 'deepseek' | 'claude' | 'gemini';
+export type Site = 'chatgpt' | 'deepseek' | 'claude' | 'gemini' | 'grok';
 type Step = 'draft' | 'resume' | 'letter';
 
 export interface Choices {
@@ -116,7 +116,7 @@ async function choicesFor(worker: string): Promise<Choices> {
   const row = await prisma.makerComputer.findUnique({ where: { worker }, select: { choices: true } });
   const saved = (row?.choices ?? {}) as Partial<Choices>;
   const site = (value: unknown, fallback: Site): Site =>
-    value === 'chatgpt' || value === 'deepseek' || value === 'claude' || value === 'gemini' ? value : fallback;
+    value === 'chatgpt' || value === 'deepseek' || value === 'claude' || value === 'gemini' || value === 'grok' ? value : fallback;
   return {
     method: saved.method === 'two' ? 'two' : 'one',
     ai: site(saved.ai, DEFAULT_CHOICES.ai),

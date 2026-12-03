@@ -82,7 +82,7 @@ describe('My profile: keys and credits', () => {
     const me = await user.agent.get('/api/upwork/me').expect(200);
     expect(JSON.stringify(me.body)).not.toContain('secret-key');
     expect(me.body).toMatchObject({ preferredAi: null, defaultService: null });
-    expect(me.body.keys).toHaveLength(8);
+    expect(me.body.keys).toHaveLength(9);
     expect((await prisma.userServiceKey.findFirstOrThrow()).keyEncrypted).not.toContain('secret-key');
     expect(await keyFor(user.id, 'hunter')).toEqual({ key: 'secret-key-ABCD', accountEmail: null });
 
@@ -124,9 +124,9 @@ describe('My profile: keys and credits', () => {
 
     await user.agent.put('/api/upwork/me').send({ preferredAi: 'perplexity' }).expect(400);
     const saved = await user.agent.put('/api/upwork/me').send({ preferredAi: 'gemini', defaultService: 'icypeas' }).expect(200);
-    expect(saved.body).toEqual({ preferredAi: 'gemini', defaultService: 'icypeas' });
+    expect(saved.body).toEqual({ preferredAi: 'gemini', defaultService: 'icypeas', quickFind: 'gemini' });
     const cleared = await user.agent.put('/api/upwork/me').send({ defaultService: null }).expect(200);
-    expect(cleared.body).toEqual({ preferredAi: 'gemini', defaultService: null });
+    expect(cleared.body).toEqual({ preferredAi: 'gemini', defaultService: null, quickFind: 'gemini' });
   });
 
   it('is closed to betaU’s token', async () => {

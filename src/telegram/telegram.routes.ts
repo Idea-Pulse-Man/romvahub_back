@@ -153,7 +153,7 @@ telegramRouter.post('/need-you', validate({ body: NeedYouSchema }), async (req, 
 });
 
 const Worker = z.string().min(1).max(200);
-const Site = z.enum(['chatgpt', 'claude', 'gemini', 'deepseek']);
+const Site = z.enum(['chatgpt', 'claude', 'gemini', 'deepseek', 'grok']);
 
 /**
  * Whose alert it is: a Profile token's own Profile (betaR, Romva Apply, the app

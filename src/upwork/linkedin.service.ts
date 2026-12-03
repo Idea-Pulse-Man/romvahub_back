@@ -1,27 +1,43 @@
 /**
- * Find LinkedIn: the AI the user prefers (Upwork → My profile) searches the web
- * for the job's client — the person who posted it, or the owner, CEO or
- * co-founder of their company — and suggests up to 5 people, each "strong" or
- * "possible" with a reason (`questions.ts`). It tries whenever the job tells
- * anything at all; with a first name and a city alone it usually finds nobody.
+ * Find people (was "Find LinkedIn"): who the job's client is, and the person
+ * who posted it and the owner, CEO or co-founder of their company, with their
+ * LinkedIn, email and phone (`questions.ts`). Up to 5 people an AI suggests,
+ * each "strong" or "possible" with a reason; the user picks one on romva.
+ *
+ * Three steps (UPWORK-QUICK-FIND-PLAN.md):
+ * 1. Without AI (`findWithoutAi`): the poster's name betaU's rules read on the
+ *    job page, and the people on the client's own website (its about and team
+ *    pages), with the company's own email, phone and LinkedIn page.
+ * 2. The quick find (`quickFind`), on its own after a job is saved: the user's
+ *    quick-find AI (Gemini unless they chose another, or "off") at the light
+ *    level: a fast model, a normal search.
+ * 3. "Find people" clicked on romva: the user's AI at the deep level.
  *
  * With the user's API key for that AI, romva asks it here. Without one, betaU
- * asks it in a new window of the user's own browser (`ai-tasks.ts`). A key
- * that fails is reported with "Use a new tab instead": it never switches by
- * itself. People found for another job of the same client in the last 90 days
- * are used again at no cost. The job is shared: its users see the same people.
+ * asks it in a window of the user's own browser (`ai-tasks.ts`). A key that
+ * fails is reported with "Use a new tab instead" and on Telegram; it never
+ * switches by itself. People found for another job of the same client in the
+ * last 90 days are used again at no cost. The job is shared: its users see the
+ * same people. What the AI found that betaU's rules missed goes to the study
+ * log (`study.ts`).
  */
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
-import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite } from '../ai/web-search/index.js';
+import type { Prisma } from '../generated/prisma/client.js';
+import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { clientKey } from './client-key.js';
-import { factsOf, searchEnded, type Started } from './contact.service.js';
+import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Started } from './contact.service.js';
+import { EMPTY_CONTACT, type UpworkContact } from './contact-text.js';
+import { readWebsite } from './contact-sources.js';
 import { addPeople, byText, isRunning, peopleJson, peopleOf, searchView, withJobLock, type SearchStatus } from './people.js';
-import { FIX_QUESTION, hasAnything, linkedinQuestion, parseLinkedinAnswer, type FoundProfile } from './questions.js';
+import { problemOfAiError, reportProblem, reportWorks } from './problems.js';
+import { FIX_QUESTION, hasAnything, linkedinQuestion, parseLinkedinAnswer, type FoundProfile, type PeopleAnswer, type PersonRole } from './questions.js';
 import { afterUse, keyProblem } from './service-keys.js';
+import { recordStudy } from './study.js';
 import { keyToUse } from '../keys/key-access.js';
-import { upworkChoices } from './upwork-settings.js';
+import { quickFindAi, upworkChoices } from './upwork-settings.js';
+import { jobHooks } from './upwork.service.js';
 
 const REUSE_MS = 90 * 86_400_000;
 
@@ -56,16 +72,43 @@ export async function endLinkedin(target: LinkedinTarget, outcome: { status: Sea
   return count === 1;
 }
 
-/** The people an AI found, added to the job's (under its lock). Returns where it stands. */
-export async function applyPeople(target: LinkedinTarget, found: FoundProfile[] | null, site: AiSite, by: string): Promise<SearchStatus> {
-  if (!found) {
+const asJson = (contact: UpworkContact) => contact as unknown as Prisma.InputJsonObject;
+
+/** Who the client is, as the AI worked it out, onto the job's own contact: only what is empty, marked "not checked". */
+function clientOnto(contact: UpworkContact | null, answer: PeopleAnswer, foundBy: string): UpworkContact | null {
+  const client = answer.client;
+  const next: UpworkContact = contact ? { ...contact, sources: [...contact.sources] } : { ...EMPTY_CONTACT, sources: [] };
+  const before = JSON.stringify(next);
+  next.company ??= client.company;
+  next.website ??= client.website;
+  next.companyLinkedin ??= client.companyLinkedin;
+  next.companyEmail ??= client.companyEmail;
+  next.companyPhone ??= client.companyPhone;
+  if (JSON.stringify(next) === before) return null;
+  const source = `${foundBy} (not checked)`;
+  if (!next.sources.includes(source)) next.sources.push(source);
+  return next;
+}
+
+/** The people and the client an AI found, added to the job's (under its lock). Returns where it stands. */
+export async function applyPeople(
+  target: LinkedinTarget,
+  answer: PeopleAnswer | null,
+  site: AiSite,
+  by: string,
+  userId: string | null = null,
+): Promise<SearchStatus> {
+  if (!answer) {
     await endLinkedin(target, { status: 'failed', message: `${AI_NAMES[site]}’s answer was not the JSON asked for. Try again.`, by });
     return 'failed';
   }
-  return withJobLock(target.jobId, async (tx, job) => {
-    if (job.linkedinStatus !== 'finding' || job.linkedinAt?.toISOString() !== target.at) return 'failed';
+  const found = answer.people;
+  const status = await withJobLock(target.jobId, async (tx, job): Promise<SearchStatus | null> => {
+    if (job.linkedinStatus !== 'finding' || job.linkedinAt?.toISOString() !== target.at) return null;
     const people = addPeople(peopleOf(job.people), found, AI_NAMES[site]);
-    const status: SearchStatus = found.length > 0 ? 'found' : people.length > 0 ? 'found' : 'not_found';
+    const status: SearchStatus = people.length > 0 ? 'found' : 'not_found';
+    const contact = job.contactStatus === 'finding' ? null : clientOnto(savedContact(job.contact), answer, AI_NAMES[site]);
+    const reach = contact && Boolean(contact.companyEmail || contact.companyPhone || contact.companyLinkedin || contact.email || contact.phone || contact.linkedin);
     await tx.upworkJob.update({
       where: { id: target.jobId },
       data: {
@@ -75,9 +118,107 @@ export async function applyPeople(target: LinkedinTarget, found: FoundProfile[] 
         linkedinBy: by,
         linkedinAt: new Date(),
         clientKey: job.clientKey || clientKey(job),
+        ...(contact
+          ? {
+              contact: asJson(contact),
+              ...(reach && job.contactStatus !== 'found' ? { contactStatus: 'found', contactAt: new Date(), contactBy: site, contactMessage: null } : {}),
+            }
+          : {}),
       },
     });
     return found.length > 0 ? 'found' : 'not_found';
+  });
+  if (status === null) return 'failed';
+  const job = await prisma.upworkJob.findUnique({ where: { id: target.jobId } });
+  if (job) await recordStudy(job, answer, AI_NAMES[site], userId);
+  return status;
+}
+
+// ------------------------------------------------------------------ step 1: without AI
+
+/** "Founder & CEO" → ceo. */
+export function roleOfTitle(title: string | null | undefined): PersonRole | null {
+  const t = (title ?? '').toLowerCase();
+  if (/\bco-?\s?founder\b/.test(t)) return 'cofounder';
+  if (/\bceo\b|chief executive/.test(t)) return 'ceo';
+  if (/\bfounder\b/.test(t)) return 'founder';
+  if (/\bowner\b|\bproprietor\b/.test(t)) return 'owner';
+  return null;
+}
+
+/**
+ * The people known without AI: the poster's name from the job page (betaU's
+ * rules), and the people on the client's own website with the company's own
+ * email, phone and LinkedIn page. The website is read once per job.
+ */
+export async function findWithoutAi(jobId: string): Promise<void> {
+  const job = await prisma.upworkJob.findUnique({ where: { id: jobId } });
+  if (!job) return;
+  const found: FoundProfile[] = [];
+  const poster = job.clientName?.trim();
+  if (poster) {
+    found.push({
+      name: poster,
+      title: null,
+      role: 'poster',
+      company: job.clientCompany,
+      location: [job.clientCity, job.clientCountry].filter(Boolean).join(', ') || null,
+      linkedin: null,
+      email: null,
+      phone: null,
+      match: 'strong',
+      reason: 'Posted this job (from the job page)',
+      source: job.url,
+    });
+  }
+
+  const before = savedContact(job.contact);
+  const { domain } = resolveLookup(lookupOf(job));
+  let website: Awaited<ReturnType<typeof readWebsite>> | null = null;
+  if (domain && !before?.sources.includes('Website')) {
+    website = await readWebsite(domain).catch(() => null);
+    for (const person of website?.people ?? []) {
+      const role = roleOfTitle(person.title);
+      found.push({
+        name: person.name,
+        title: person.title,
+        role,
+        company: website?.companyName ?? job.clientCompany,
+        location: null,
+        linkedin: person.linkedin,
+        email: person.email,
+        phone: null,
+        match: role ? 'strong' : 'possible',
+        reason: `On the company’s website (${domain})`,
+        source: `https://${domain}`,
+      });
+    }
+  }
+  if (found.length === 0 && !website) return;
+
+  await withJobLock(jobId, async (tx, row) => {
+    const people = addPeople(peopleOf(row.people), found.filter((p) => p.role === 'poster'), 'Job page');
+    const all = addPeople(people, found.filter((p) => p.role !== 'poster'), 'Website');
+    let contact = savedContact(row.contact);
+    if (website && row.contactStatus !== 'finding') {
+      const next: UpworkContact = contact ? { ...contact, sources: [...contact.sources] } : { ...EMPTY_CONTACT, sources: [] };
+      next.company ??= website.companyName;
+      next.website ??= domain ? `https://${domain}` : null;
+      next.companyEmail ??= website.emails[0] ?? null;
+      next.companyPhone ??= website.phones[0] ?? null;
+      next.companyLinkedin ??= website.companyLinkedin;
+      if (!next.sources.includes('Website')) next.sources.push('Website');
+      contact = next;
+    }
+    const reach = contact && Boolean(contact.companyEmail || contact.companyPhone || contact.companyLinkedin);
+    await tx.upworkJob.update({
+      where: { id: jobId },
+      data: {
+        people: peopleJson(all),
+        ...(contact && website ? { contact: asJson(contact) } : {}),
+        ...(reach && !row.contactStatus ? { contactStatus: 'found', contactAt: new Date(), contactBy: 'website' } : {}),
+      },
+    });
   });
 }
 
@@ -122,12 +263,17 @@ export interface StartLinkedinInput {
   again?: boolean;
   /** The key to use this one time (`keys/key-access.ts`); left out: the user's choice. */
   keyId?: string | null;
+  /** `light`: the quick find. Left out: `deep` (a search started on romva). */
+  level?: SearchLevel;
+  /** The quick find, started by itself after a save: waits in betaU's queue, and needs no click. */
+  auto?: boolean;
 }
 
-/** Starts Find LinkedIn for the job (`jobId`: the shared job) by `userId`. Returns at once. */
+/** Starts Find people for the job (`jobId`: the shared job) by `userId`. Returns at once. */
 export async function startLinkedin(userId: string, jobId: string, input: StartLinkedinInput): Promise<Started> {
   const ai = input.ai ?? (await upworkChoices(userId)).preferredAi;
-  if (!ai) throw new BadRequestError('Choose an AI for Find LinkedIn first.');
+  if (!ai) throw new BadRequestError('Choose an AI for Find people first.');
+  const level: SearchLevel = input.level ?? 'deep';
   const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
   const facts = factsOf(job);
   const key = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[ai], input.keyId);
@@ -142,11 +288,13 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
   }
 
   // Found for another job of this client: free. Only on the first search: "Search again" asks anew.
-  if (!input.again && peopleOf(job.people).length === 0 && (await reuse(job))) return { task: null, done: Promise.resolve() };
+  if (!input.again && peopleOf(job.people).every((person) => person.foundBy === 'Job page' || person.foundBy === 'Website') && (await reuse(job))) {
+    return { task: null, done: Promise.resolve() };
+  }
 
   if (via === 'tab') {
     const { startTabSearch } = await import('./ai-tasks.js');
-    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null });
+    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null, level, auto: input.auto === true });
   }
 
   const target = await claimLinkedin(jobId, byText(ai, 'api'));
@@ -158,28 +306,82 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
       return;
     }
     try {
-      let answer = await askWithWebSearch(ai, key.key, [{ role: 'user', text: question }]);
+      let answer = await askWithWebSearch(ai, key.key, [{ role: 'user', text: question }], level);
       let found = parseLinkedinAnswer(answer);
       if (!found) {
-        answer = await askWithWebSearch(ai, key.key, [
-          { role: 'user', text: question },
-          { role: 'assistant', text: answer },
-          { role: 'user', text: FIX_QUESTION },
-        ]);
+        answer = await askWithWebSearch(
+          ai,
+          key.key,
+          [
+            { role: 'user', text: question },
+            { role: 'assistant', text: answer },
+            { role: 'user', text: FIX_QUESTION },
+          ],
+          level,
+        );
         found = parseLinkedinAnswer(answer);
       }
       afterUse(key, AI_KEY_SERVICE[ai], userId);
-      const status = await applyPeople(target, found, ai, byText(ai, 'api'));
-      await searchEnded(userId, jobId, 'linkedin', status);
+      await reportWorks(userId, ai);
+      const status = await applyPeople(target, found, ai, byText(ai, 'api'), userId);
+      if (!input.auto) await searchEnded(userId, jobId, 'linkedin', status);
     } catch (error) {
       const keyFailed = error instanceof AiKeyError;
       if (keyFailed) await keyProblem(key, error.message);
-      if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, jobId }, 'Find LinkedIn failed');
+      const problem = problemOfAiError(error);
+      if (problem) await reportProblem(userId, problem, ai);
+      if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, jobId }, 'Find people failed');
       const message = error instanceof AiKeyError || error instanceof AiError ? error.message : 'The search failed. Try again.';
       await endLinkedin(target, { status: 'failed', message, by: byText(ai, keyFailed ? 'key' : 'api') });
     }
-  })().catch((error: unknown) => logger.error({ err: error, jobId }, 'Find LinkedIn could not be saved'));
+  })().catch((error: unknown) => logger.error({ err: error, jobId }, 'Find people could not be saved'));
   return { task: null, done };
+}
+
+/** Quick finds waiting for betaU per user at most: a watch that saves many jobs does not pile up windows. */
+const MAX_QUEUED = 10;
+
+/**
+ * The quick find for a job `userId` just saved: the people known without AI,
+ * then — when nobody searched this shared job before — the user's quick-find AI
+ * at the light level. Never throws (it runs after the save has answered).
+ */
+export async function quickFind(userId: string, jobId: string): Promise<Started> {
+  try {
+    await findWithoutAi(jobId);
+    const job = await prisma.upworkJob.findUnique({ where: { id: jobId }, select: { linkedinStatus: true } });
+    if (!job || job.linkedinStatus) return { task: null, done: Promise.resolve() };
+    const ai = await quickFindAi(userId);
+    if (!ai) return { task: null, done: Promise.resolve() };
+    const key = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[ai]).catch(() => null);
+    if (!key) {
+      const queued = await prisma.upworkAiTask.count({ where: { userId, auto: true, status: 'waiting' } });
+      if (queued >= MAX_QUEUED) return { task: null, done: Promise.resolve() };
+    }
+    return await startLinkedin(userId, jobId, { ai, level: 'light', auto: true, via: key ? 'api' : 'tab' });
+  } catch (error) {
+    logger.warn({ jobId, why: error instanceof Error ? error.message : String(error) }, 'Upwork: the quick find did not run');
+    return { task: null, done: Promise.resolve() };
+  }
+}
+
+/** Each user's quick finds run one after another: a watch's batch does not ask an AI many times at once. */
+const queues = new Map<string, Promise<unknown>>();
+
+function queueQuickFind(userId: string, jobIds: string[]) {
+  let chain = queues.get(userId) ?? Promise.resolve();
+  for (const jobId of jobIds) {
+    chain = chain.then(async () => (await quickFind(userId, jobId)).done).catch(() => undefined);
+  }
+  const end = chain.finally(() => {
+    if (queues.get(userId) === end) queues.delete(userId);
+  });
+  queues.set(userId, end);
+}
+
+/** Turns the quick find on: each job a user saves gets one (the server; tests call `quickFind` themselves). */
+export function startQuickFind(): void {
+  jobHooks.saved = (userId, jobIds) => queueQuickFind(userId, jobIds);
 }
 
 // ------------------------------------------------------------------ the people

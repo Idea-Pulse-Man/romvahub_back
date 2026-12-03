@@ -43,7 +43,8 @@ import * as upwork from './upwork.service.js';
 import * as tokens from './upwork-tokens.js';
 import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
-import { answerTask, failTask, taskForBetaU } from './ai-tasks.js';
+import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
+import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
 import { openStream } from './live.js';
@@ -105,9 +106,15 @@ function checkTz(tz: string): void {
   if (!upwork.validTimeZone(tz)) throw new BadRequestError(`Unknown time zone "${tz}".`);
 }
 
+/** betaU says its version in a header: the study log compares its rules with what an AI found. */
+const betaUVersion = (req: Request) => {
+  const value = String(req.get('x-betau-version') ?? '').trim();
+  return /^\d+(\.\d+){0,3}$/.test(value) ? value : null;
+};
+
 upworkRouter.post('/jobs', validate({ body: SaveUpworkJobsSchema }), async (req, res) => {
   const body = (req as ValidatedRequest<SaveUpworkJobsInput>).valid.body;
-  res.json(await upwork.saveJobs(actor(req), body));
+  res.json(await upwork.saveJobs(actor(req), body, betaUVersion(req)));
 });
 
 upworkRouter.get('/jobs', validate({ query: ListUpworkJobsQuerySchema }), async (req, res) => {
@@ -246,7 +253,7 @@ upworkRouter.post('/me/keys/:service/refresh', validate({ params: KeyParamsSchem
 
 const BotTokenSchema = z.object({ token: z.string().trim().min(20, 'This is not a bot token.').max(200) });
 const UpworkAlertsSchema = z
-  .object({ newJobs: z.boolean(), found: z.boolean(), credits: z.boolean(), betaU: z.boolean() })
+  .object({ newJobs: z.boolean(), found: z.boolean(), credits: z.boolean(), betaU: z.boolean(), problems: z.boolean() })
   .partial();
 
 upworkRouter.get('/me/telegram', async (req, res) => {
@@ -283,6 +290,11 @@ upworkRouter.put('/me/telegram/alerts', validate({ body: UpworkAlertsSchema }), 
 
 // ------------------------------------------------------------------ betaU: AI tasks and the watch
 
+/** betaU, after each save and every minute: the next search waiting for it (a quick find, or one a page started). */
+upworkRouter.get('/ai-tasks/next', async (req, res) => {
+  res.json({ task: await nextTask(actor(req).id) });
+});
+
 upworkRouter.get('/ai-tasks/:id', validate({ params: AiTaskParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { id: string }>;
   res.json(await taskForBetaU(actor(req).id, valid.params.id));
@@ -317,6 +329,21 @@ upworkRouter.get('/dashboard', validate({ query: UpworkDashboardQuerySchema }), 
   const query = (req as ValidatedRequest<unknown, unknown, UpworkDashboardQuery>).valid.query;
   checkTz(query.tz);
   res.json(await upwork.dashboard(actor(req), query));
+});
+
+// ------------------------------------------------------------------ the study log (admins only, hidden from users)
+
+upworkRouter.get('/study', requireArea('upwork', 'admin'), async (_req, res) => {
+  res.json(await studyCounts());
+});
+
+/** The cases not downloaded before (`?all=1`: every case), as a JSON file; they are marked downloaded. */
+upworkRouter.get('/study/download', requireArea('upwork', 'admin'), async (req, res) => {
+  const all = req.query['all'] === '1' || req.query['all'] === 'true';
+  const file = await downloadStudy(all);
+  const day = new Date().toISOString().slice(0, 10);
+  res.setHeader('content-disposition', `attachment; filename="betaU-study-${day}.json"`);
+  res.json(file);
 });
 
 upworkRouter.get('/users', requireArea('upwork', 'admin'), async (_req, res) => {

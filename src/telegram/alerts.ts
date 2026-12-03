@@ -91,7 +91,7 @@ export function easternTime(date = new Date()): string {
 // ---------------------------------------------------------------------------- AI problems
 
 export type AiKind = 'signout' | 'limited' | 'busy' | 'verify' | 'notWorking';
-export type AiSite = 'chatgpt' | 'claude' | 'gemini' | 'deepseek';
+export type AiSite = 'chatgpt' | 'claude' | 'gemini' | 'deepseek' | 'grok';
 
 export interface AiProblem {
   kind: AiKind;
@@ -105,9 +105,10 @@ const SITES: Array<[AiSite, RegExp]> = [
   ['claude', /claude/i],
   ['gemini', /gemini/i],
   ['deepseek', /deepseek/i],
+  ['grok', /grok/i],
 ];
 
-const SITE_NAME = /\b(?:the\s+)?(?:chatgpt(?:\.com)?|claude(?:\.ai)?|gemini(?:\.google\.com)?|deepseek(?:\.com)?|chat\.deepseek\.com|AI)\b\s*/gi;
+const SITE_NAME = /\b(?:the\s+)?(?:chatgpt(?:\.com)?|claude(?:\.ai)?|gemini(?:\.google\.com)?|deepseek(?:\.com)?|chat\.deepseek\.com|grok(?:\.com)?|AI)\b\s*/gi;
 
 /**
  * What the browser's (or the agent's) words say the AI's problem is: signed
@@ -119,7 +120,7 @@ export function classifyAiProblem(reason: string, givenSite?: string | null): Ai
   if (!text) return null;
   const site = (SITES.find(([id]) => id === givenSite)?.[0] ?? SITES.find(([, words]) => words.test(text))?.[0]) as AiSite | undefined;
   if (!site) return null;
-  if (/not signed in|signed out|is not logged in|logged out|sign in to (chatgpt|claude|gemini|deepseek)/i.test(text)) {
+  if (/not signed in|signed out|is not logged in|logged out|sign in to (chatgpt|claude|gemini|deepseek|grok)/i.test(text)) {
     return { kind: 'signout', site };
   }
   if (/(usage|daily|message|rate|request)s?\s.{0,20}limit|reached.{0,30}limit|limit.{0,20}reached|hit.{0,20}limit|too many (requests|messages)/i.test(text)) {

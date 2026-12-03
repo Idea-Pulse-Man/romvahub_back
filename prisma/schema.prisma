@@ -208,6 +208,18 @@ model UpworkJob {
   clientAvgHourly       Float?
   clientHours           Int?
 
+  /// Find contact (`upwork/contact.service.ts`). Null: never looked. Else `finding`, `found`,
+  /// `not_found`, `need_info` (no company to look for) or `failed`.
+  contactStatus  String?
+  /// The contact (`UpworkContact`): person, phone, email, LinkedIn, and the company's own.
+  contact        Json?
+  /// What the last search says about itself: a service that failed, what is missing.
+  contactMessage String?
+  /// When the status last changed (while `finding`: when that search started).
+  contactAt      DateTime?
+  /// What an Easy find looked for, so the same client is not paid for twice.
+  contactKey     String?
+
   status UpworkJobStatus @default(NEW)
   notes  String?
   /// `page` (Save on a job page) or `watch` (a watched search or feed page).
@@ -222,6 +234,7 @@ model UpworkJob {
   @@index([userId, createdAt(sort: Desc)])
   @@index([createdAt])
   @@index([deletedAt])
+  @@index([contactKey])
   @@map("upwork_jobs")
 }
 

@@ -1,0 +1,334 @@
+/**
+ * Find contact, the part that only reads text: which website in a job's
+ * description is the client's own, and what a company page says (emails, phone,
+ * LinkedIn, the founder). Plain rules, no AI and no network.
+ */
+import * as cheerio from 'cheerio';
+
+/** The contact kept with a job (`upwork_jobs.contact`). */
+export interface UpworkContact {
+  /** The person: the job poster when known, else the CEO, founder or owner. */
+  name: string | null;
+  title: string | null;
+  email: string | null;
+  phone: string | null;
+  linkedin: string | null;
+  /** The company and its general contact details. */
+  company: string | null;
+  website: string | null;
+  companyEmail: string | null;
+  companyPhone: string | null;
+  companyLinkedin: string | null;
+  /** Where it came from: "Website", "Hunter", "Web search", "Prospeo", "By hand". */
+  sources: string[];
+  /** False: the company was matched by its name only, so check it is the right one. */
+  sure: boolean;
+  mode: 'easy' | 'manual';
+}
+
+export const EMPTY_CONTACT: UpworkContact = {
+  name: null,
+  title: null,
+  email: null,
+  phone: null,
+  linkedin: null,
+  company: null,
+  website: null,
+  companyEmail: null,
+  companyPhone: null,
+  companyLinkedin: null,
+  sources: [],
+  sure: true,
+  mode: 'easy',
+};
+
+/** Letters and digits only, lower case: "Apps Built With AI" → "appsbuiltwithai". */
+export const squash = (text: string | null | undefined) =>
+  (text ?? '')
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]/gi, '')
+    .toLowerCase();
+
+/** A company's name without "Inc", "LLC"…, squashed. */
+export const squashCompany = (text: string | null | undefined) =>
+  squash((text ?? '').replace(/[,.]?\s+(inc|llc|ltd|limited|corp|corporation|co|gmbh|pty|plc|bv|sarl|srl|llp|ag)\b\.?/gi, ' '));
+
+/** "https://www.Acme.com/about" or "acme.com" → "acme.com"; null when it is not a website. */
+export function domainOf(value: string | null | undefined): string | null {
+  const text = (value ?? '').trim();
+  if (!text) return null;
+  try {
+    const url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    return /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(host) ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The name in a domain: "shop.acme.co.uk" → "acme". */
+export function domainName(domain: string): string {
+  const parts = domain.split('.');
+  const second = parts.length > 2 && /^(co|com|org|net|gov|ac)$/.test(parts.at(-2) ?? '') ? 3 : 2;
+  return squash(parts.at(-second) ?? parts[0]);
+}
+
+/** Places many people share, never one client's own website. */
+const SHARED_HOSTS =
+  /(^|\.)(upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|bitbucket|figma|notion|dropbox|apple|microsoft|live|office|sharepoint|medium|reddit|wikipedia|amazon|amazonaws|ebay|etsy|airtable|calendly|typeform|trello|slack|discord|telegram|t|whatsapp|wa|bit|tinyurl|drive|gmail|yahoo|outlook|hotmail|icloud|proton|protonmail|aol|fiverr|freelancer|behance|dribbble|pinterest|vimeo|crunchbase|glassdoor|indeed|stackoverflow|npmjs|vercel|netlify|herokuapp|webflow|wixsite|myshopify|wordpress|blogspot|canva|miro|openai|anthropic|chatgpt|claude)\.(com|org|net|io|co|be|gl|me|ly|app|ai|so|us|do|gg|site|dev)$/i;
+
+export const isSharedHost = (domain: string) => SHARED_HOSTS.test(domain);
+
+/** Written before a link: it is the client's own website. */
+const OWN_BEFORE =
+  /\b(about (us|the company|our company)|our (current |existing |main |live )?(web ?site|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|my (current |existing )?(web ?site|site|company|business|store|shop|app|startup|agency)|we are|we're|who we are|(company|client) ?(web ?site|site|url|name)?\s*[:–-]|web ?site\s*[:–-]|visit us)[^.!?\n]{0,40}$/i;
+/** Written before a link: someone else's. */
+const OTHER_BEFORE =
+  /\b(like|similar|examples?|inspir\w*|competitors?|references?|clone|such as|e\.?g|using|use|integrat\w*|api|scrap\w*|crawl\w*|extract\w*|data from|see|check out|from|via|migrat\w*|docs?|documentation|tools?|templates?|themes?|plugins?|demo)\b[^.!?\n]{0,40}$/i;
+/** "Acme (https://acme.com) builds…": the sentence goes on about the company itself. */
+const OWN_AFTER =
+  /^[/)\]\s,]*(is|are|builds?|helps?|provides?|offers?|makes?|develops?|creates?|runs?|operates?|specializes?|specialises?|connects?|delivers?|has|sells?)\b/i;
+
+/**
+ * The client's own website in a job's description, or null. A link only counts
+ * when the text says it is theirs, since many descriptions also link to
+ * examples, tools and competitors.
+ */
+export function ownWebsite(description: string, company?: string | null): string | null {
+  const name = squashCompany(company);
+  const links = [...description.matchAll(/\bhttps?:\/\/[^\s<>"')\]]+|\bwww\.[^\s<>"')\]]+/gi)];
+  let best: { domain: string; score: number } | null = null;
+  for (const link of links) {
+    const domain = domainOf(link[0].replace(/[.,;:!?]+$/, ''));
+    if (!domain || isSharedHost(domain)) continue;
+    const before = description.slice(Math.max(0, link.index - 100), link.index);
+    const after = description.slice(link.index + link[0].length, link.index + link[0].length + 40);
+    const core = domainName(domain);
+    // "We are building a clone like https://…": what stands between "we are" and the link decides.
+    const own = OWN_BEFORE.exec(before);
+    let score = 0;
+    if (name.length >= 3 && core === name) score = 4;
+    else if (own && !OTHER_BEFORE.test(own[0].slice(own[1]!.length))) score = 3;
+    else if (!OTHER_BEFORE.test(before) && core.length >= 3 && squash(before).endsWith(core) && OWN_AFTER.test(after)) score = 2;
+    if (score > 0 && (!best || score > best.score)) best = { domain, score };
+  }
+  return best?.domain ?? null;
+}
+
+/** The company's name as the description writes it just before its link: "Apps Built With AI (https://appsbuiltwithai.com/)". */
+export function companyByDomain(description: string, domain: string): string | null {
+  const core = domainName(domain);
+  if (core.length < 3) return null;
+  for (const line of description.split('\n')) {
+    const words = line.split(/\s+/);
+    for (let start = 0; start < words.length; start += 1) {
+      for (let count = 1; count <= 6 && start + count <= words.length; count += 1) {
+        const text = words.slice(start, start + count).join(' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+        if (!/[/@]|\w\.\w/.test(text) && /^\p{Lu}/u.test(text) && squash(text) === core) return text;
+      }
+    }
+  }
+  return null;
+}
+
+const EMAIL = /[a-z0-9][a-z0-9._%+-]*@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/gi;
+
+/** A real address, not an image ("logo@2x.png") or a form's example. */
+export function goodEmail(value: string): string | null {
+  const email = value.trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._%+-]*@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(email)) return null;
+  if (/\.(png|jpe?g|gif|webp|svg|css|js)$/.test(email)) return null;
+  if (/@(example|domain|email|yourdomain|yourcompany|company|test|sentry|wixpress)\.|@.*\.sentry\.|^(no-?reply|donotreply|your-?(name|email)|name|user|email|someone)@/.test(email)) return null;
+  return email;
+}
+
+export function emailsIn(text: string): string[] {
+  return [...new Set([...text.matchAll(EMAIL)].map((m) => goodEmail(m[0])).filter((e): e is string => e !== null))];
+}
+
+/** "info@", "sales@"…: the company's, not a person's. */
+export const isGenericEmail = (email: string) =>
+  /^(info|hello|hi|hey|contact|contacts|contactus|support|help|sales|team|admin|office|mail|email|enquir(y|ies)|inquir(y|ies)|careers?|jobs?|hr|hiring|recruiting|press|media|marketing|billing|accounts?|accounting|legal|privacy|security|service|services|customerservice|customercare|partners?|partnerships|webmaster|feedback|orders?|shop|general|connect|business)@/.test(
+    email,
+  );
+
+/** A phone number from a `tel:` link or structured data: kept as written, or null when it is not one. */
+export function goodPhone(value: string): string | null {
+  let text = value;
+  try {
+    text = decodeURIComponent(value);
+  } catch {
+    // Kept as it is.
+  }
+  text = text.replace(/^tel:/i, '').split(/[;,?]/)[0]!.trim();
+  const digits = text.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15 || /^(\d)\1+$/.test(digits) || /[a-z]{3}/i.test(text)) return null;
+  return text.replace(/\s+/g, ' ');
+}
+
+/** A LinkedIn profile or company link, without tracking; null for anything else. */
+export function linkedinUrl(value: string, kind?: 'in' | 'company'): string | null {
+  const m = /^(?:https?:\/\/)?(?:[a-z]+\.)?linkedin\.com\/(in|company)\/([^/?#\s]+)/i.exec(value.trim());
+  if (!m || (kind && m[1]!.toLowerCase() !== kind)) return null;
+  return `https://www.linkedin.com/${m[1]!.toLowerCase()}/${m[2]}`;
+}
+
+/** Who to write to, by job title: 3 CEO / founder / owner, 2 other chiefs and partners, 1 recruiting. 0: nobody asked for. */
+export function titleRank(title: string | null | undefined): number {
+  const t = title ?? '';
+  if (/\b(founder|co-?founder|ceo|chief executive|owner|proprietor|managing director|president)\b/i.test(t) && !/\bvice[- ]president\b/i.test(t)) return 3;
+  if (/\b(c[tomf]o|chief \w+ officer|(managing|founding|general) partner)\b/i.test(t)) return 2;
+  if (/\b(recruit\w*|talent|hiring|human resources|hr)\b/i.test(t)) return 1;
+  return 0;
+}
+
+const looksLikeName = (text: string) =>
+  /^\p{Lu}[\p{L}'’.-]*(\s+\p{Lu}[\p{L}'’.-]*){1,3}$/u.test(text) &&
+  text.length <= 50 &&
+  titleRank(text) === 0 &&
+  !/\b(team|about|contact|our|the|read|more|learn|linkedin|profile|view|connect|meet|company|services?|marketing|sales|engineer(ing)?|design(er)?|develop(er|ment)|product|operations|manager|director|head|support|customer|lead|senior|vice|software|finance)\b/i.test(
+    text,
+  );
+
+export interface PageFacts {
+  emails: string[];
+  phones: string[];
+  companyLinkedin: string | null;
+  companyName: string | null;
+  people: Array<{ name: string; title: string | null; linkedin: string | null; email: string | null }>;
+  /** Same-site pages worth reading next: contact, about, team. */
+  next: string[];
+}
+
+/** What one page of the company's website says. */
+export function readPage(html: string, pageUrl: string): PageFacts {
+  const $ = cheerio.load(html);
+  const emails = new Set<string>();
+  const phones = new Set<string>();
+  const people: PageFacts['people'] = [];
+  const next = new Set<string>();
+  let companyLinkedin: string | null = null;
+  let companyName: string | null = null;
+  const site = domainOf(pageUrl);
+
+  // Structured data (schema.org): the company, its phone and its founder.
+  const visit = (node: unknown, depth = 0): void => {
+    if (depth > 6 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) return node.forEach((item) => visit(item, depth + 1));
+    const item = node as Record<string, unknown>;
+    const type = [item['@type']].flat().join(' ');
+    if (/Organization|Business|Corporation|Store|Service|ContactPoint/i.test(type)) {
+      if (typeof item['telephone'] === 'string') {
+        const phone = goodPhone(item['telephone']);
+        if (phone) phones.add(phone);
+      }
+      if (typeof item['email'] === 'string') {
+        const email = goodEmail(item['email'].replace(/^mailto:/i, ''));
+        if (email) emails.add(email);
+      }
+      if (/Organization|Corporation|Business/i.test(type)) {
+        if (!companyName && typeof item['name'] === 'string') companyName = item['name'].trim().slice(0, 100) || null;
+        for (const link of [item['sameAs']].flat()) {
+          if (typeof link === 'string') companyLinkedin ??= linkedinUrl(link, 'company');
+        }
+        for (const founder of [item['founder'], item['founders']].flat()) {
+          const person = founder as { name?: unknown; jobTitle?: unknown; sameAs?: unknown } | undefined;
+          const name = typeof founder === 'string' ? founder : person?.name;
+          if (typeof name !== 'string' || !looksLikeName(name.trim())) continue;
+          const profile = [person?.sameAs].flat().find((l): l is string => typeof l === 'string' && linkedinUrl(l, 'in') !== null);
+          people.push({
+            name: name.trim(),
+            title: typeof person?.jobTitle === 'string' ? person.jobTitle : 'Founder',
+            linkedin: profile ? linkedinUrl(profile, 'in') : null,
+            email: null,
+          });
+        }
+      }
+    }
+    Object.values(item).forEach((value) => visit(value, depth + 1));
+  };
+  $('script[type="application/ld+json"]').each((_, el) => {
+    try {
+      visit(JSON.parse($(el).text()));
+    } catch {
+      // Not valid JSON: the page itself is still read.
+    }
+  });
+
+  $('script, style, noscript, svg').remove();
+  // One line per element, so two blocks' texts do not run together.
+  const lines = (el: Parameters<typeof $>[0]) =>
+    $(el)
+      .find('*')
+      .addBack()
+      .contents()
+      .toArray()
+      .filter((node) => node.type === 'text')
+      .map((node) => ('data' in node ? String(node.data) : '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+
+  $('a[href]').each((_, el) => {
+    const href = ($(el).attr('href') ?? '').trim();
+    if (/^mailto:/i.test(href)) {
+      let address = href.slice(7).split('?')[0]!;
+      try {
+        address = decodeURIComponent(address);
+      } catch {
+        // Kept as it is.
+      }
+      const email = goodEmail(address);
+      if (email) emails.add(email);
+      return;
+    }
+    if (/^tel:/i.test(href)) {
+      const phone = goodPhone(href);
+      if (phone) phones.add(phone);
+      return;
+    }
+    companyLinkedin ??= linkedinUrl(href, 'company');
+    const profile = linkedinUrl(href, 'in');
+    if (profile) {
+      // The card around the link: the smallest block that names a person and little else.
+      let box = $(el).parent();
+      for (let up = 0; up < 4 && box.length > 0; up += 1, box = box.parent()) {
+        const texts = lines(box[0]!);
+        if (texts.join(' ').length > 600) break;
+        const names = texts.filter(looksLikeName);
+        if (names.length === 0) continue;
+        if (names.length === 1) {
+          const title = texts.find((t) => titleRank(t) > 0 && t.length <= 80) ?? null;
+          const email = emailsIn(texts.join(' ')).find((e) => !isGenericEmail(e)) ?? null;
+          people.push({ name: names[0]!, title, linkedin: profile, email });
+        }
+        break;
+      }
+      return;
+    }
+    const label = `${$(el).text()} ${href}`;
+    if (/\b(contact|about|team|impressum|imprint|founder|leadership|people|company)\b/i.test(label.replace(/[-_/]/g, ' '))) {
+      try {
+        const url = new URL(href, pageUrl);
+        url.hash = '';
+        if (/^https?:$/.test(url.protocol) && domainOf(url.href) === site && url.href !== pageUrl) next.add(url.href);
+      } catch {
+        // Not a link.
+      }
+    }
+  });
+  for (const email of emailsIn(lines('body').join('\n'))) emails.add(email);
+  if (!companyName) companyName = $('meta[property="og:site_name"]').attr('content')?.trim().slice(0, 100) || null;
+
+  const rank = (url: string) => {
+    const path = new URL(url).pathname;
+    if (/\/(contact|contact-us|get-in-touch|impressum|imprint)(\.\w+)?\/?$/i.test(path)) return 0;
+    return /\/(our-|the-)?(about|about-us|company|team|people|leadership|founders?|story)(\.\w+)?\/?$/i.test(path) ? 1 : 2;
+  };
+  return {
+    emails: [...emails],
+    phones: [...phones],
+    companyLinkedin,
+    companyName,
+    people,
+    next: [...next].sort((a, b) => rank(a) - rank(b)),
+  };
+}

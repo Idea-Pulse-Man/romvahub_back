@@ -12,8 +12,11 @@ import { Prisma } from '../generated/prisma/client.js';
 import { NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
+import { contactView, saveContact, startFind } from './contact.service.js';
 import type {
+  FindContactInput,
   ListUpworkJobsQuery,
+  SaveContactInput,
   SaveUpworkJobsInput,
   UpdateUpworkJobInput,
   UpworkDashboardQuery,
@@ -128,6 +131,8 @@ function toJob(row: JobRow, { full }: { full: boolean }) {
       avgHourly: row.clientAvgHourly,
       hours: row.clientHours,
     },
+    /** Find contact: where it stands, and what was found. */
+    contact: contactView(row),
     status: row.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
     notes: row.notes,
     source: row.source,
@@ -309,6 +314,19 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
     include,
   });
   return toJob(row, { full: true });
+}
+
+/** Starts Find contact and answers with the job, its `contact.status` now `finding`. */
+export async function findJobContact(actor: UpworkActor, id: string, input: FindContactInput) {
+  await findOwned(actor, id);
+  await startFind(id, input);
+  return getJob(actor, id);
+}
+
+export async function saveJobContact(actor: UpworkActor, id: string, input: SaveContactInput) {
+  await findOwned(actor, id);
+  await saveContact(id, input);
+  return getJob(actor, id);
 }
 
 const owned = (actor: UpworkActor, ids: string[]): Prisma.UpworkJobWhereInput => ({

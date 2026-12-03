@@ -1578,6 +1578,9 @@ keyed by Upwork's `~01…` id. A user sees only theirs; the Upwork Admin sees ev
 | `GET` | `/api/upwork/jobs/ids` | The Upwork ids this user has (the Trash too), so the extension skips them |
 | `GET` / `PATCH` | `/api/upwork/jobs/:id` | One job in full (with `deletedAt`, `purgeAt` when in the Trash) / `{ status?, notes? }` |
 | `DELETE` | `/api/upwork/jobs/:id` | Moves it to the Trash |
+| `POST` | `/api/upwork/jobs/:id/contact/find` | Find contact, in the background. `{}` is Easy find; `{ name?, company?, website?, city?, country? }` is the user's own details. 202 with the job; 409 while it is already looking |
+| `PUT` | `/api/upwork/jobs/:id/contact` | The contact typed in by hand: `name`, `title`, `email`, `phone`, `linkedin`, `company`, `website`, `companyEmail`, `companyPhone`, `companyLinkedin`. All empty removes it |
+| `GET` | `/api/upwork/contact-services` | Which sources have a key: `{ website, hunter, tavily, prospeo }` |
 | `POST` | `/api/upwork/jobs/delete` | `{ ids }`, moves several to the Trash |
 | `POST` | `/api/upwork/jobs/restore` | `{ ids }`, puts them back from the Trash |
 | `POST` | `/api/upwork/jobs/purge` | `{ ids }`, deletes jobs in the Trash for good, now |
@@ -1591,6 +1594,20 @@ keyed by Upwork's `~01…` id. A user sees only theirs; the Upwork Admin sees ev
 never with an email and password. A token belongs to one Upwork user, and the jobs it saves are theirs. It opens only
 `POST /api/upwork/jobs`, `GET /api/upwork/jobs/ids` and `GET /api/upwork/token`, even when its user is an admin. It
 stops when it expires or is revoked, or when its user is suspended or loses Upwork access. Only its digest is stored.
+
+**Find contact** (`src/upwork/contact*.ts`). A job's `contact` is `{ status, message, at, info }`, with `status` `none`,
+`finding`, `found`, `not_found`, `need_info` or `failed`. The search looks for the job poster, or the CEO, founder or
+owner. In order:
+
+1. The client's own website, when the description says which it is (`ownWebsite`): up to 4 pages, no key needed.
+2. Tavily (`TAVILY_API_KEY`): the company's website by its name, and public LinkedIn links from search results.
+3. Hunter (`HUNTER_API_KEY`): the email.
+4. Prospeo (`PROSPEO_API_KEY`): the mobile number. 10 credits each, so only when no number was found.
+
+It uses text rules, no AI. A first name and a city alone are never searched (`need_info`). `info.sure: false` means the
+company was matched by its name only. What was typed in by hand is kept when a search runs again. The same client in
+another job uses the contact already found, for 90 days. Upwork's terms restrict contact outside Upwork before a
+contract; the website says so next to the buttons.
 
 **The Trash.** A delete sets `deletedAt`. Every hour `src/upwork/trash.ts` removes the jobs
 that have been in the Trash for 5 days (`TRASH_DAYS`) for good. Nothing is archived. Postgres

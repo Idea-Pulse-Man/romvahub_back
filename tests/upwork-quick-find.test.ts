@@ -112,6 +112,13 @@ describe('the quick find', () => {
     expect(seen.reach).toMatchObject({ person: 'Maria Lopez', linkedin: 'https://www.linkedin.com/in/marialopez', email: 'hello@appsbuiltwithai.com', phone: null });
   });
 
+  it('two people on one account ("Jorge and Carlos"): each is a poster', async () => {
+    const jobId = await save(user, { clientName: 'Jorge and Carlos' });
+    await findWithoutAi(jobId);
+    const posters = (await viewOf(jobId)).people.filter((p: { role: string }) => p.role === 'poster');
+    expect(posters.map((p: { name: string }) => p.name)).toEqual(['Jorge', 'Carlos']);
+  });
+
   it('asks Gemini at the light level with the user’s key (the default), and keeps what it found', async () => {
     await giveGeminiKey();
     const jobId = await save(user);
@@ -176,6 +183,8 @@ describe('the study log', () => {
     expect(missedFacts({ ...text, clientName: 'Justin R.', clientCompany: 'Apps Built With AI' }, { people, client }).missed).toEqual([]);
     // Not in the job's text (the AI found it on the web): nothing to learn.
     expect(missedFacts({ title: 'React developer', description: 'Build an app.', clientName: null, clientCompany: null }, { people, client }).missed).toEqual([]);
+    // Two people on one account: the AI naming either one is what the rules found.
+    expect(missedFacts({ ...text, clientName: 'Maria and Justin', clientCompany: 'Apps Built With AI' }, { people, client }).missed).toEqual([]);
   });
 
   it('is saved when the AI found what the rules missed, and only admins download it (new cases once)', async () => {

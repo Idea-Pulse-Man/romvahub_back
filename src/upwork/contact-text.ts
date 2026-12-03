@@ -49,6 +49,16 @@ export const squash = (text: string | null | undefined) =>
     .replace(/[^a-z0-9]/gi, '')
     .toLowerCase();
 
+/**
+ * The people in a client name: betaU gives two people on one account as
+ * "Jorge and Carlos" (or "Jorge & Carlos"); each is a person of their own.
+ */
+export const clientNames = (name: string | null | undefined): string[] =>
+  (name ?? '')
+    .split(/\s+(?:and|&)\s+/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
 /** A company's name without "Inc", "LLC"…, squashed. */
 export const squashCompany = (text: string | null | undefined) =>
   squash((text ?? '').replace(/[,.]?\s+(inc|llc|ltd|limited|corp|corporation|co|gmbh|pty|plc|bv|sarl|srl|llp|ag)\b\.?/gi, ' '));

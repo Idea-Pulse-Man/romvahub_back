@@ -13,7 +13,7 @@
 import type { Prisma } from '../generated/prisma/client.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
-import { domainOf, ownWebsite, squash, squashCompany } from './contact-text.js';
+import { clientNames, domainOf, ownWebsite, squash, squashCompany } from './contact-text.js';
 import type { PeopleAnswer } from './questions.js';
 
 type JobRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkJob.findUnique>>>;
@@ -51,14 +51,16 @@ export function missedFacts(job: Pick<JobRow, 'title' | 'description' | 'clientN
   // The client's name: the AI's, else its poster's. Only a first name written in the job counts.
   const poster = answer.people.find((person) => person.role === 'poster');
   const name = firstName(answer.client.name ?? poster?.name);
-  if (name && hasWord(text, name) && firstName(rules.clientName) !== name) missed.push('name');
+  // Two people on one account ("Jorge and Carlos"): either one is the rules' answer.
+  const ruleNames = clientNames(rules.clientName).map(firstName);
+  if (name && hasWord(text, name) && !ruleNames.includes(name)) missed.push('name');
 
   const website = domainOf(answer.client.website);
   if (website && text.toLowerCase().includes(website) && rules.website !== website) missed.push('website');
 
   // A CEO or founder named in the job's text, that the rules do not give as the client.
   const leader = answer.people.find((person) => person.role && person.role !== 'poster' && person.role !== 'other' && hasWord(text, firstName(person.name)));
-  if (leader && !missed.includes('name') && firstName(rules.clientName) !== firstName(leader.name)) missed.push('leader');
+  if (leader && !missed.includes('name') && !ruleNames.includes(firstName(leader.name))) missed.push('leader');
 
   return { missed, rules };
 }

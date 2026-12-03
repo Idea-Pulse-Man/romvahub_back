@@ -28,7 +28,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { clientKey } from './client-key.js';
 import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Started } from './contact.service.js';
-import { EMPTY_CONTACT, type UpworkContact } from './contact-text.js';
+import { clientNames, EMPTY_CONTACT, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
 import { addPeople, byText, isRunning, peopleJson, peopleOf, searchView, withJobLock, type SearchStatus } from './people.js';
 import { problemOfAiError, reportProblem, reportWorks } from './problems.js';
@@ -155,8 +155,8 @@ export async function findWithoutAi(jobId: string): Promise<void> {
   const job = await prisma.upworkJob.findUnique({ where: { id: jobId } });
   if (!job) return;
   const found: FoundProfile[] = [];
-  const poster = job.clientName?.trim();
-  if (poster) {
+  // "Jorge and Carlos": two people on one account, both posters.
+  for (const poster of clientNames(job.clientName)) {
     found.push({
       name: poster,
       title: null,

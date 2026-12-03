@@ -1,0 +1,148 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { Request } from 'express';
+import { accessOf } from '../auth/access.js';
+import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../http/errors.js';
+import { prisma } from '../prisma.js';
+import type { CreateUpworkTokenInput } from './upwork.schemas.js';
+
+/**
+ * Upwork tokens: how the betaU extension signs in, with no email or password.
+ *
+ * An Upwork Admin makes one for an Upwork user (Upwork → Tokens). It is sent
+ * as `Authorization: Bearer rmu_…`. The jobs it saves are that user's, and it
+ * may call only the routes betaU uses (`TOKEN_ROUTES`), whatever the user's own
+ * level is. It works until it expires or is revoked, and only while the user is
+ * active and has Upwork access. Only its SHA-256 digest is stored.
+ */
+export const UPWORK_TOKEN_PREFIX = 'rmu_';
+
+/** How often a token's "last used" time is written (not on every request). */
+const TOUCH_EVERY_MS = 5 * 60_000;
+
+const TOKEN_ROUTES = [
+  { method: 'GET', path: '/api/upwork/token' },
+  { method: 'GET', path: '/api/upwork/jobs/ids' },
+  { method: 'POST', path: '/api/upwork/jobs' },
+];
+
+export const isUpworkToken = (token: string): boolean => token.startsWith(UPWORK_TOKEN_PREFIX);
+
+const hash = (token: string) => createHash('sha256').update(token).digest('hex');
+
+export function assertUpworkTokenRoute(req: Request): void {
+  const path = req.originalUrl.split('?')[0]?.replace(/\/+$/, '') ?? '';
+  if (!TOKEN_ROUTES.some((route) => route.method === req.method && route.path === path)) {
+    throw new ForbiddenError('An Upwork token may only be used to save Upwork jobs.');
+  }
+}
+
+/** The token's user; 401 when it is unknown, revoked or expired, or its user may not use Upwork now. */
+export async function resolveUpworkToken(token: string): Promise<{ userId: string; email: string; tokenId: string }> {
+  const row = await prisma.upworkToken.findUnique({
+    where: { tokenHash: hash(token) },
+    select: {
+      id: true,
+      revokedAt: true,
+      expiresAt: true,
+      lastUsedAt: true,
+      user: {
+        select: { id: true, email: true, status: true, role: true, remoteAccess: true, upworkRole: true, superAdmin: true },
+      },
+    },
+  });
+  if (!row || row.revokedAt) {
+    throw new UnauthorizedError('This Upwork token was revoked or does not exist. Ask an Upwork Admin for a new one.');
+  }
+  if (row.expiresAt <= new Date()) {
+    throw new UnauthorizedError(
+      `This Upwork token expired on ${row.expiresAt.toISOString().slice(0, 10)}. Ask an Upwork Admin for a new one.`,
+    );
+  }
+  if (row.user.status !== 'ACTIVE' || accessOf(row.user).upwork === 'none') {
+    throw new UnauthorizedError('This Upwork token’s account has no Upwork access now. Ask an Upwork Admin.');
+  }
+  if (!row.lastUsedAt || Date.now() - row.lastUsedAt.getTime() > TOUCH_EVERY_MS) {
+    void prisma.upworkToken.update({ where: { id: row.id }, data: { lastUsedAt: new Date() } }).catch(() => undefined);
+  }
+  return { userId: row.user.id, email: row.user.email, tokenId: row.id };
+}
+
+// ------------------------------------------------------------------ the Tokens page
+
+const select = {
+  id: true,
+  label: true,
+  prefix: true,
+  createdAt: true,
+  lastUsedAt: true,
+  expiresAt: true,
+  revokedAt: true,
+  user: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
+  createdBy: { select: { email: true } },
+} as const;
+
+async function rows(where: { id?: string }) {
+  const found = await prisma.upworkToken.findMany({
+    where,
+    orderBy: [{ revokedAt: { sort: 'desc', nulls: 'first' } }, { createdAt: 'desc' }],
+    select,
+  });
+  return found.map((row) => ({
+    id: row.id,
+    label: row.label,
+    prefix: row.prefix,
+    user: {
+      id: row.user.id,
+      email: row.user.email,
+      name: [row.user.profile?.firstName, row.user.profile?.lastName].filter(Boolean).join(' ') || row.user.email,
+    },
+    createdBy: row.createdBy?.email ?? null,
+    createdAt: row.createdAt.toISOString(),
+    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+    expiresAt: row.expiresAt.toISOString(),
+    revokedAt: row.revokedAt?.toISOString() ?? null,
+  }));
+}
+
+export const listTokens = () => rows({});
+
+/** For betaU: whose token it is and until when it works. */
+export async function describeToken(id: string) {
+  const [item] = await rows({ id });
+  if (!item) throw new UnauthorizedError('This Upwork token was revoked or does not exist.');
+  return { label: item.label, expiresAt: item.expiresAt, user: item.user };
+}
+
+/** A new token for an Upwork user. The token itself is in this answer only. */
+export async function createToken(createdById: string, input: CreateUpworkTokenInput) {
+  const user = await prisma.user.findUnique({
+    where: { id: input.userId },
+    select: { status: true, role: true, remoteAccess: true, upworkRole: true, superAdmin: true },
+  });
+  if (!user) throw new NotFoundError('No such user.');
+  if (user.status !== 'ACTIVE' || accessOf(user).upwork === 'none') {
+    throw new BadRequestError('This account has no Upwork access. Give it access on the Users page first.');
+  }
+  const token = `${UPWORK_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
+  const { id } = await prisma.upworkToken.create({
+    data: {
+      userId: input.userId,
+      label: input.label,
+      tokenHash: hash(token),
+      prefix: token.slice(0, 10),
+      createdById,
+      expiresAt: new Date(Date.now() + input.expiresInDays * 86_400_000),
+    },
+    select: { id: true },
+  });
+  const [item] = await rows({ id });
+  return { token, item };
+}
+
+/** Stops working at once. */
+export async function revokeToken(id: string): Promise<void> {
+  const { count } = await prisma.upworkToken.updateMany({ where: { id, revokedAt: null }, data: { revokedAt: new Date() } });
+  if (count === 0 && !(await prisma.upworkToken.findUnique({ where: { id }, select: { id: true } }))) {
+    throw new NotFoundError('No such token.');
+  }
+}

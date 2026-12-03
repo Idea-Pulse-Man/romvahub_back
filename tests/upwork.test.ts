@@ -250,3 +250,74 @@ describe('weekly backup setting', () => {
     await prisma.serverSettings.deleteMany({});
   });
 });
+
+describe('Upwork tokens (betaU)', () => {
+  const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+  it('an Upwork Admin makes one for a user; it saves that user’s jobs and opens nothing else', async () => {
+    const admin = await upworkUser('ADMIN');
+    const bidder = await upworkUser();
+    const made = await admin.agent
+      .post('/api/upwork/tokens')
+      .send({ userId: bidder.id, label: 'Office PC', expiresInDays: 30 })
+      .expect(201);
+    const token = made.body.token as string;
+    expect(token).toMatch(/^rmu_/);
+    expect(made.body.item).toMatchObject({ label: 'Office PC', user: { id: bidder.id }, createdBy: admin.email });
+
+    const who = await request().get('/api/upwork/token').set(bearer(token)).expect(200);
+    expect(who.body).toMatchObject({ label: 'Office PC', user: { email: bidder.email } });
+
+    await request().post('/api/upwork/jobs').set(bearer(token)).send({ jobs: [job('71')] }).expect(200);
+    const ids = await request().get('/api/upwork/jobs/ids').set(bearer(token)).expect(200);
+    expect(ids.body.ids).toHaveLength(1);
+    const own = await bidder.agent.get('/api/upwork/jobs').expect(200);
+    expect(own.body.items).toHaveLength(1);
+
+    for (const path of ['/api/upwork/jobs', '/api/upwork/tokens', '/api/upwork/users', '/api/auth/me', '/api/bids', '/api/admin/users']) {
+      await request().get(path).set(bearer(token)).expect(403);
+    }
+
+    const list = await admin.agent.get('/api/upwork/tokens').expect(200);
+    expect(list.body).toHaveLength(1);
+    expect(JSON.stringify(list.body)).not.toContain(token);
+
+    await admin.agent.delete(`/api/upwork/tokens/${made.body.item.id}`).expect(204);
+    await request().get('/api/upwork/jobs/ids').set(bearer(token)).expect(401);
+  });
+
+  it('an admin’s own token is still only for saving jobs', async () => {
+    const admin = await upworkUser('ADMIN');
+    const { body } = await admin.agent.post('/api/upwork/tokens').send({ userId: admin.id }).expect(201);
+    await request().get('/api/upwork/jobs/ids').set(bearer(body.token)).expect(200);
+    await request().post('/api/upwork/tokens').set(bearer(body.token)).send({ userId: admin.id }).expect(403);
+  });
+
+  it('only Upwork Admins manage tokens, and only accounts with Upwork access get one', async () => {
+    const admin = await upworkUser('ADMIN');
+    const bidder = await upworkUser();
+    const remoteAdmin = await createAdmin();
+    for (const user of [bidder, remoteAdmin]) {
+      await user.agent.get('/api/upwork/tokens').expect(403);
+      await user.agent.post('/api/upwork/tokens').send({ userId: bidder.id }).expect(403);
+    }
+    await admin.agent.post('/api/upwork/tokens').send({ userId: remoteAdmin.id }).expect(400);
+    await bidder.agent.get('/api/upwork/token').expect(400);
+  });
+
+  it('stops when it expires, or when its user loses Upwork access or is suspended', async () => {
+    const admin = await upworkUser('ADMIN');
+    const bidder = await upworkUser();
+    const { body } = await admin.agent.post('/api/upwork/tokens').send({ userId: bidder.id }).expect(201);
+    const check = (status: number) => request().get('/api/upwork/token').set(bearer(body.token)).expect(status);
+    await check(200);
+    await prisma.user.update({ where: { id: bidder.id }, data: { upworkRole: 'NONE' } });
+    await check(401);
+    await prisma.user.update({ where: { id: bidder.id }, data: { upworkRole: 'USER', status: 'SUSPENDED' } });
+    await check(401);
+    await prisma.user.update({ where: { id: bidder.id }, data: { status: 'ACTIVE' } });
+    await check(200);
+    await prisma.upworkToken.update({ where: { id: body.item.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    await check(401);
+  });
+});

@@ -3,12 +3,15 @@ import { requireArea, requireAuth } from '../auth/require-auth.js';
 import { BadRequestError, NotFoundError, UnauthorizedError } from '../http/errors.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import {
+  CreateUpworkTokenSchema,
   DeleteUpworkJobsSchema,
   ListUpworkJobsQuerySchema,
   SaveUpworkJobsSchema,
   UpdateUpworkJobSchema,
   UpworkDashboardQuerySchema,
   UpworkJobIdParamsSchema,
+  UpworkTokenIdParamsSchema,
+  type CreateUpworkTokenInput,
   type DeleteUpworkJobsInput,
   type ListUpworkJobsQuery,
   type SaveUpworkJobsInput,
@@ -16,6 +19,7 @@ import {
   type UpworkDashboardQuery,
 } from './upwork.schemas.js';
 import * as upwork from './upwork.service.js';
+import * as tokens from './upwork-tokens.js';
 
 /**
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
@@ -31,6 +35,12 @@ import * as upwork from './upwork.service.js';
  *   POST   /jobs/purge     { ids } deletes jobs in the Trash for good, now
  *   GET    /dashboard      the Upwork Dashboard's numbers
  *   GET    /users          (Upwork Admin) the users to filter by
+ *   GET    /token          with an Upwork token (betaU): whose it is, until when it works
+ *   GET    /tokens         (Upwork Admin) every Upwork token
+ *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
+ *   DELETE /tokens/:id     (Upwork Admin) revoked: it stops working at once
+ *
+ * An Upwork token opens only POST /jobs, GET /jobs/ids and GET /token (`upwork-tokens.ts`).
  */
 export const upworkRouter: Router = Router();
 upworkRouter.use(requireAuth, requireArea('upwork'));
@@ -104,3 +114,33 @@ upworkRouter.get('/dashboard', validate({ query: UpworkDashboardQuerySchema }), 
 upworkRouter.get('/users', requireArea('upwork', 'admin'), async (_req, res) => {
   res.json(await upwork.listUpworkUsers());
 });
+
+upworkRouter.get('/token', async (req, res) => {
+  if (!req.user?.upworkTokenId) throw new BadRequestError('Send an Upwork token.');
+  res.json(await tokens.describeToken(req.user.upworkTokenId));
+});
+
+upworkRouter.get('/tokens', requireArea('upwork', 'admin'), async (_req, res) => {
+  res.json(await tokens.listTokens());
+});
+
+upworkRouter.post(
+  '/tokens',
+  requireArea('upwork', 'admin'),
+  validate({ body: CreateUpworkTokenSchema }),
+  async (req, res) => {
+    const body = (req as ValidatedRequest<CreateUpworkTokenInput>).valid.body;
+    res.status(201).json(await tokens.createToken(actor(req).id, body));
+  },
+);
+
+upworkRouter.delete(
+  '/tokens/:id',
+  requireArea('upwork', 'admin'),
+  validate({ params: UpworkTokenIdParamsSchema }),
+  async (req, res) => {
+    const { id } = (req as ValidatedRequest<unknown, { id: string }>).valid.params;
+    await tokens.revokeToken(id);
+    res.status(204).end();
+  },
+);

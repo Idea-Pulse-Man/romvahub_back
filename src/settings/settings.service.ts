@@ -4,7 +4,7 @@ import { fromDbTheme, toDbTheme } from '../domain/status.js';
 import type { AppSettings } from '../domain/types.js';
 import type { AppSettingsInput } from './settings.schemas.js';
 
-const DEFAULTS: AppSettings = { dailyBidGoal: 100, theme: 'light' };
+const DEFAULTS: AppSettings = { dailyBidGoal: 100, theme: 'dark' };
 
 export async function getSettings(userId: string): Promise<AppSettings> {
   const row = await prisma.settings.findUnique({ where: { userId } });

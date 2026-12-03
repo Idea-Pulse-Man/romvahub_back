@@ -1582,7 +1582,15 @@ keyed by Upwork's `~01…` id. A user sees only theirs; the Upwork Admin sees ev
 | `POST` | `/api/upwork/jobs/restore` | `{ ids }`, puts them back from the Trash |
 | `POST` | `/api/upwork/jobs/purge` | `{ ids }`, deletes jobs in the Trash for good, now |
 | `GET` | `/api/upwork/dashboard` | `days`, `tz`, `userId` (admin): totals, per day, pay, clients, skills, statuses, per user (admin). The Trash does not count |
-| `GET` | `/api/upwork/users` | Upwork Admin: the users to filter by |
+| `GET` | `/api/upwork/users` | Upwork Admin: the users to filter by (`active`: may use Upwork now) |
+| `GET` / `POST` | `/api/upwork/tokens` | Upwork Admin: every Upwork token / `{ userId, label?, expiresInDays }` makes one (1–365 days, 90 by default). The token is in that answer only |
+| `DELETE` | `/api/upwork/tokens/:id` | Upwork Admin: revokes it at once |
+| `GET` | `/api/upwork/token` | With an Upwork token: its user, label and expiry |
+
+**Upwork tokens** (`src/upwork/upwork-tokens.ts`). betaU signs in with one, sent as `Authorization: Bearer rmu_…`, and
+never with an email and password. A token belongs to one Upwork user, and the jobs it saves are theirs. It opens only
+`POST /api/upwork/jobs`, `GET /api/upwork/jobs/ids` and `GET /api/upwork/token`, even when its user is an admin. It
+stops when it expires or is revoked, or when its user is suspended or loses Upwork access. Only its digest is stored.
 
 **The Trash.** A delete sets `deletedAt`. Every hour `src/upwork/trash.ts` removes the jobs
 that have been in the Trash for 5 days (`TRASH_DAYS`) for good. Nothing is archived. Postgres

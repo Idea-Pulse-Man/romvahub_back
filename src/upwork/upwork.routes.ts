@@ -1,30 +1,53 @@
 import { Router, type Request } from 'express';
+import { z } from 'zod';
 import { requireArea, requireAuth } from '../auth/require-auth.js';
-import { BadRequestError, NotFoundError, UnauthorizedError } from '../http/errors.js';
+import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../http/errors.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import {
+  AiTaskAnswerSchema,
+  AiTaskFailedSchema,
+  AiTaskParamsSchema,
   CreateUpworkTokenSchema,
   DeleteUpworkJobsSchema,
   FindContactSchema,
+  FindLinkedinSchema,
+  KeyParamsSchema,
   ListUpworkJobsQuerySchema,
+  MarkPersonSchema,
+  MyUpworkSchema,
+  PersonContactSchema,
+  PersonParamsSchema,
   SaveContactSchema,
+  SaveKeySchema,
   SaveUpworkJobsSchema,
   UpdateUpworkJobSchema,
   UpworkDashboardQuerySchema,
   UpworkJobIdParamsSchema,
   UpworkTokenIdParamsSchema,
+  WatchBeatSchema,
   type CreateUpworkTokenInput,
   type DeleteUpworkJobsInput,
   type FindContactInput,
+  type FindLinkedinInput,
   type ListUpworkJobsQuery,
+  type MyUpworkInput,
+  type PersonContactInput,
   type SaveContactInput,
+  type SaveKeyInput,
   type SaveUpworkJobsInput,
   type UpdateUpworkJobInput,
   type UpworkDashboardQuery,
+  type WatchBeatInput,
 } from './upwork.schemas.js';
 import * as upwork from './upwork.service.js';
 import * as tokens from './upwork-tokens.js';
-import { contactServices } from './contact-sources.js';
+import * as keys from './service-keys.js';
+import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
+import { answerTask, failTask, taskForBetaU } from './ai-tasks.js';
+import { watchBeat } from './watch.js';
+import { hasKey } from '../keys/key-access.js';
+import { openStream } from './live.js';
+import * as telegram from '../telegram/upwork-alerts.js';
 
 /**
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
@@ -32,13 +55,31 @@ import { contactServices } from './contact-sources.js';
  *   POST   /jobs           { jobs: [...] } from the betaU extension: added, or updated when the user has it
  *   GET    /jobs           the list (own jobs; the Upwork Admin: everyone's, or `userId`); `trash=true`: the Trash
  *   GET    /jobs/ids       the Upwork ids this user already has, the Trash too (the extension skips them)
+ *   GET    /jobs/live      (the website's sign-in, the Qt app) a live stream (Server-Sent Events): `event: jobs`
+ *                          `{ events: [{ kind: new|updated|trashed|restored|deleted, id, userId }] }` when a job
+ *                          of this user (the Upwork Admin: anyone's) changes; the page reads the rows itself
  *   GET    /jobs/:id       one job, in full
  *   PATCH  /jobs/:id       { status?, notes? }
  *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
- *   POST   /jobs/:id/contact/find  { name?, company?, website?, city?, country? } looks for the client's
- *                          contact, in the background
- *   PUT    /jobs/:id/contact  the contact typed in by hand (all empty: removed)
- *   GET    /contact-services  the sources Find contact can use
+ *   POST   /jobs/:id/linkedin/find  { ai?, via?, again? } Find LinkedIn, in the background (`task`: for betaU)
+ *   POST   /jobs/:id/contact/find   { service?, personId?, via?, again? } Find contact info, in the background
+ *   PUT    /jobs/:id/contact  the job's contact typed in by hand (all empty: removed)
+ *   PATCH  /jobs/:id/people/:personId          { right } "Right person"
+ *   DELETE /jobs/:id/people/:personId          removes a suggested person
+ *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
+ *   GET    /me             My profile: preferred AI, default service, keys (last 4 characters and credits)
+ *   PUT    /me             { preferredAi?, defaultService? }
+ *   PUT    /me/keys/:service         { key, accountEmail? } saved after its service accepts it
+ *   DELETE /me/keys/:service
+ *   POST   /me/keys/:service/refresh reads its credits again
+ *   GET    /contact-services  which contact services this user has a key for
+ *   GET    /me/telegram    My profile → Telegram: the user's own bot, chat and alerts (all on at first)
+ *   PUT    /me/telegram/bot { token }   DELETE /me/telegram/bot   POST /me/telegram/connect
+ *   POST   /me/telegram/test            DELETE /me/telegram       PUT /me/telegram/alerts
+ *   GET    /ai-tasks/:id          (betaU) the question for the AI in a new tab
+ *   POST   /ai-tasks/:id/answer   (betaU) its answer: { done } or { again, question }
+ *   POST   /ai-tasks/:id/failed   (betaU, or the page without betaU) { reason }
+ *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
  *   POST   /jobs/purge     { ids } deletes jobs in the Trash for good, now
@@ -49,7 +90,8 @@ import { contactServices } from './contact-sources.js';
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
  *   DELETE /tokens/:id     (Upwork Admin) revoked: it stops working at once
  *
- * An Upwork token opens only POST /jobs, GET /jobs/ids and GET /token (`upwork-tokens.ts`).
+ * An Upwork token opens only POST /jobs, GET /jobs/ids, GET /token, the AI task routes and /watch
+ * (`upwork-tokens.ts`). The keys (/me) are for the website's sign-in only.
  */
 export const upworkRouter: Router = Router();
 upworkRouter.use(requireAuth, requireArea('upwork'));
@@ -76,6 +118,13 @@ upworkRouter.get('/jobs', validate({ query: ListUpworkJobsQuerySchema }), async 
 
 upworkRouter.get('/jobs/ids', async (req, res) => {
   res.json(await upwork.ownIds(actor(req)));
+});
+
+upworkRouter.get('/jobs/live', (req, res) => {
+  // Open pages only: betaU's token saves jobs, it does not watch them.
+  if (req.user?.upworkTokenId) throw new ForbiddenError('The live list is for the website and the app.');
+  const who = actor(req);
+  openStream(res, { userId: who.id, admin: who.upwork === 'admin' });
 });
 
 upworkRouter.post('/jobs/delete', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
@@ -112,7 +161,41 @@ upworkRouter.post(
   validate({ params: UpworkJobIdParamsSchema, body: FindContactSchema }),
   async (req, res) => {
     const { valid } = req as ValidatedRequest<FindContactInput, { id: string }>;
-    res.status(202).json(await upwork.findJobContact(actor(req), valid.params.id, valid.body));
+    const { done: _done, ...job } = await upwork.findJobContact(actor(req), valid.params.id, valid.body);
+    res.status(202).json(job);
+  },
+);
+
+upworkRouter.post(
+  '/jobs/:id/linkedin/find',
+  validate({ params: UpworkJobIdParamsSchema, body: FindLinkedinSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<FindLinkedinInput, { id: string }>;
+    const { done: _done, ...job } = await upwork.findJobLinkedin(actor(req), valid.params.id, valid.body);
+    res.status(202).json(job);
+  },
+);
+
+upworkRouter.patch(
+  '/jobs/:id/people/:personId',
+  validate({ params: PersonParamsSchema, body: MarkPersonSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<{ right: boolean }, { id: string; personId: string }>;
+    res.json(await upwork.markJobPerson(actor(req), valid.params.id, valid.params.personId, valid.body.right));
+  },
+);
+
+upworkRouter.delete('/jobs/:id/people/:personId', validate({ params: PersonParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string; personId: string }>;
+  res.json(await upwork.removeJobPerson(actor(req), valid.params.id, valid.params.personId));
+});
+
+upworkRouter.put(
+  '/jobs/:id/people/:personId/contact',
+  validate({ params: PersonParamsSchema, body: PersonContactSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<PersonContactInput, { id: string; personId: string }>;
+    res.json(await upwork.saveJobPersonContact(actor(req), valid.params.id, valid.params.personId, valid.body));
   },
 );
 
@@ -125,8 +208,102 @@ upworkRouter.put(
   },
 );
 
-upworkRouter.get('/contact-services', (_req, res) => {
-  res.json(contactServices());
+upworkRouter.get('/contact-services', async (req, res) => {
+  // Own, provided by an admin, or chosen: any key a search would use.
+  const id = actor(req).id;
+  const has = (service: keys.KeyService) => hasKey(id, 'upwork', service);
+  const [hunter, tavily, prospeo, icypeas] = await Promise.all([has('hunter'), has('tavily'), has('prospeo'), has('icypeas')]);
+  res.json({ website: true, hunter, tavily, prospeo, icypeas });
+});
+
+// ------------------------------------------------------------------ My profile (the website's sign-in only)
+
+upworkRouter.get('/me', async (req, res) => {
+  const id = actor(req).id;
+  res.json({ ...(await upworkChoices(id)), keys: await keys.keysView(id) });
+});
+
+upworkRouter.put('/me', validate({ body: MyUpworkSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<MyUpworkInput>).valid.body;
+  res.json(await saveUpworkChoices(actor(req).id, body));
+});
+
+upworkRouter.put('/me/keys/:service', validate({ params: KeyParamsSchema, body: SaveKeySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<SaveKeyInput, { service: keys.KeyService }>;
+  res.json(await keys.saveKey(actor(req).id, valid.params.service, valid.body));
+});
+
+upworkRouter.delete('/me/keys/:service', validate({ params: KeyParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { service: keys.KeyService }>;
+  await keys.removeKey(actor(req).id, valid.params.service);
+  res.status(204).end();
+});
+
+upworkRouter.post('/me/keys/:service/refresh', validate({ params: KeyParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { service: keys.KeyService }>;
+  res.json(await keys.refreshKey(actor(req).id, valid.params.service));
+});
+
+const BotTokenSchema = z.object({ token: z.string().trim().min(20, 'This is not a bot token.').max(200) });
+const UpworkAlertsSchema = z
+  .object({ newJobs: z.boolean(), found: z.boolean(), credits: z.boolean(), betaU: z.boolean() })
+  .partial();
+
+upworkRouter.get('/me/telegram', async (req, res) => {
+  res.json(await telegram.upworkTelegram(actor(req).id));
+});
+
+upworkRouter.put('/me/telegram/bot', validate({ body: BotTokenSchema }), async (req, res) => {
+  const { token } = (req as ValidatedRequest<{ token: string }>).valid.body;
+  res.json(await telegram.saveUpworkBot(actor(req).id, token));
+});
+
+upworkRouter.delete('/me/telegram/bot', async (req, res) => {
+  res.json(await telegram.removeUpworkBot(actor(req).id));
+});
+
+upworkRouter.post('/me/telegram/connect', async (req, res) => {
+  res.json(await telegram.connectUpwork(actor(req).id));
+});
+
+upworkRouter.post('/me/telegram/test', async (req, res) => {
+  await telegram.testUpwork(actor(req).id);
+  res.json({ sent: true });
+});
+
+upworkRouter.delete('/me/telegram', async (req, res) => {
+  await telegram.disconnectUpwork(actor(req).id);
+  res.status(204).end();
+});
+
+upworkRouter.put('/me/telegram/alerts', validate({ body: UpworkAlertsSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<z.infer<typeof UpworkAlertsSchema>>).valid.body;
+  res.json(await telegram.saveUpworkSwitches(actor(req).id, body));
+});
+
+// ------------------------------------------------------------------ betaU: AI tasks and the watch
+
+upworkRouter.get('/ai-tasks/:id', validate({ params: AiTaskParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await taskForBetaU(actor(req).id, valid.params.id));
+});
+
+upworkRouter.post('/ai-tasks/:id/answer', validate({ params: AiTaskParamsSchema, body: AiTaskAnswerSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ answer: string }, { id: string }>;
+  res.json(await answerTask(actor(req).id, valid.params.id, valid.body.answer));
+});
+
+upworkRouter.post('/ai-tasks/:id/failed', validate({ params: AiTaskParamsSchema, body: AiTaskFailedSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ reason: string }, { id: string }>;
+  await failTask(actor(req).id, valid.params.id, valid.body.reason);
+  res.status(204).end();
+});
+
+upworkRouter.post('/watch', validate({ body: WatchBeatSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<WatchBeatInput>).valid.body;
+  if (!req.user?.upworkTokenId) throw new BadRequestError('Only betaU (with an Upwork token) reports a watch.');
+  await watchBeat({ id: req.user.id, tokenId: req.user.upworkTokenId }, body);
+  res.status(204).end();
 });
 
 upworkRouter.delete('/jobs/:id', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {

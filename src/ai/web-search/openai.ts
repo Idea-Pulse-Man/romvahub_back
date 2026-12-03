@@ -1,0 +1,47 @@
+/**
+ * ChatGPT's models with their web search tool (the Responses API), through the
+ * OpenAI SDK and the user's own key. The answer is asked for as JSON text in the
+ * question; `output_text` is all of the answer's text.
+ */
+import OpenAI from 'openai';
+import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type Turn, type WebSearchAi } from './index.js';
+
+function translate(error: unknown): Error {
+  if (error instanceof OpenAI.AuthenticationError) return new AiKeyError('OpenAI refused the API key.');
+  if (error instanceof OpenAI.PermissionDeniedError) return new AiKeyError('This OpenAI API key may not be used for this.');
+  if (error instanceof OpenAI.NotFoundError) return new AiKeyError(`This OpenAI API key cannot use ${WEB_SEARCH_MODELS.chatgpt}.`);
+  if (error instanceof OpenAI.RateLimitError) {
+    return /quota|billing|insufficient/i.test(`${error.code ?? ''} ${error.message}`)
+      ? new AiKeyError('The OpenAI API account has no credit left.')
+      : new AiError('OpenAI: too many requests now. Try again in a minute.');
+  }
+  if (error instanceof OpenAI.APIConnectionTimeoutError) return new AiError('OpenAI did not answer in time.');
+  if (error instanceof OpenAI.APIError) return new AiError(`OpenAI could not answer (${error.status ?? 'no answer'}).`);
+  return new AiError('OpenAI could not be reached.');
+}
+
+const client = (apiKey: string) => new OpenAI({ apiKey, timeout: WEB_SEARCH_TIMEOUT_MS, maxRetries: 1 });
+
+export const openAiSearch: WebSearchAi = {
+  async ask(apiKey: string, turns: Turn[]): Promise<string> {
+    try {
+      const response = await client(apiKey).responses.create({
+        model: WEB_SEARCH_MODELS.chatgpt,
+        tools: [{ type: 'web_search' }],
+        input: turns.map((turn) => ({ role: turn.role, content: turn.text })),
+      });
+      return response.output_text ?? '';
+    } catch (error) {
+      throw translate(error);
+    }
+  },
+
+  async check(apiKey: string) {
+    try {
+      await client(apiKey).models.list();
+      return {};
+    } catch (error) {
+      throw translate(error);
+    }
+  },
+};

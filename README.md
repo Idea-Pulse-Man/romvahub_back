@@ -1498,8 +1498,9 @@ Graph permissions `User.Read`, `Mail.ReadWrite`, `offline_access`; and a client 
 
 ### 6.12 Telegram alerts
 
-Each Profile can connect one Telegram person (Edit Profile → Telegram). That person gets one short
-line when something needs them, with the time in Eastern (`src/telegram`):
+Each Profile has its own bot and one Telegram person (Edit Profile → Telegram). That person gets one
+short line from the Profile's bot when something needs them, with the time in Eastern (`src/telegram`).
+Upwork users have their own bot and alerts too (§6.13).
 
 | Line | When |
 | --- | --- |
@@ -1515,17 +1516,30 @@ line when something needs them, with the time in Eastern (`src/telegram`):
 An AI problem is sent once per computer (`telegram_alerts`), not at every retry. It is sent again
 only after that AI has answered on that computer, or when nothing has been heard of it for 12
 hours. Nothing else is sent: no "back" line and no buttons. Emailed codes and links are hidden.
-Which lines are sent is up to the Profile (switches on the tab).
+Which lines are sent is up to the Profile (switches on the tab), except those the Super Admin turned
+off for everybody.
 
-Setup: make a bot in Telegram with @BotFather (`/newbot`), put its token in `TELEGRAM_BOT_TOKEN`,
-and restart. The server reads the bot's messages by long polling (`getUpdates`), not with a
-webhook, so Connect works without a public callback. It does this only where the token is set,
-never in tests or the desktop app's local server. A bot's messages can be read by one server
-only.
+**Bots** (`telegram_bots`, `src/telegram/bots.ts`). A Profile adds its own: make it in Telegram with
+@BotFather (`/newbot`) and paste its token on the tab. A Profile without a bot gets no alerts. The token is
+checked with Telegram (`getMe`), stored encrypted, and never sent back (its last 4 characters are). A bot is
+saved once (its Telegram id is unique). A new token for the same bot keeps its chat; another bot needs
+Connect again. The server reads each enabled bot's messages by long polling (`getUpdates`, one reader per
+bot), not with a webhook, never in tests or the desktop app's local server. A bot that another program
+uses (a webhook, or another reader) is left alone and says so: romva never removes another program's webhook.
+
+`TELEGRAM_BOT_TOKEN` is read once: at the first start of this version its bot moves into `telegram_bots`
+and stays with the Profiles connected to it (owned by that Profile when there is only one;
+`server_settings.telegramEnvImportedAt`). After that the variable is not read again.
+
+**Super Admin → Telegram bots** (`src/telegram/super-admin.ts`): every bot with whose it is and who uses
+it, Test, replace its token, turn it on or off, remove it; any bot for any Profile or Upwork user; and the
+alerts turned off for everybody, Remote and Upwork (`server_settings.telegramRemoteAlerts`,
+`telegramUpworkAlerts`). The Super Admin gets no copies of anyone's alerts.
 
 | Method | Path | |
 | --- | --- | --- |
-| `GET` | `/api/telegram/profiles/:profileId` | `{ bot, connected, name, alerts }` |
+| `GET` | `/api/telegram/profiles/:profileId` | `{ bot, connected, name, alerts, off }` (`off`: turned off for everybody) |
+| `PUT` / `DELETE` | `/api/telegram/profiles/:profileId/bot` | `{ token }`: the Profile's own bot, or a new token for it / no bot |
 | `POST` | `/api/telegram/profiles/:profileId/connect` | `{ url, until }`: `t.me/<bot>?start=<code>`, good for 10 minutes; Start in the bot connects that chat |
 | `POST` | `/api/telegram/profiles/:profileId/test` | A test line |
 | `PUT` | `/api/telegram/profiles/:profileId/alerts` | Which lines are sent |
@@ -1533,6 +1547,11 @@ only.
 | `POST` | `/api/telegram/need-you` | betaR (Profile token): `{ bidId, reason, why? }`, auto apply left this application |
 | `POST` | `/api/telegram/ai` | betaR and the app's sign-in bot: `{ worker, site, problem, profileId? }`, an AI cannot be used on that computer (`problem`) or works again (`null`) |
 | `POST` | `/api/telegram/sign-in` | The app's sign-in bot: `{ worker, site, stopped, profileId? }`, it stopped signing in |
+| `GET` | `/api/telegram/bots` | Super Admin: every bot, the Profiles and Upwork users with their bots, the switches |
+| `POST` | `/api/telegram/bots/:id/test` | Super Admin: asks Telegram whose the bot is |
+| `PUT` / `PATCH` / `DELETE` | `/api/telegram/bots/:id(/token)` | Super Admin: `{ token }` a new token / `{ enabled }` / remove it |
+| `PUT` | `/api/telegram/assign` | Super Admin: `{ kind: "profile" \| "user", id, botId \| null }` |
+| `PUT` | `/api/telegram/switches` | Super Admin: `{ remote?, upwork? }`, `false` turns an alert off for everybody |
 
 `profileId` is read only from an account's sign-in, which is the app's Account mode. A Profile token always means its own Profile. An account call that names no Profile gets that computer's Profile, taken from its Start window.
 
@@ -1568,8 +1587,12 @@ the account is in can change its email, password or status, or delete it. Profil
 the Resume profile and photo, and AI prompts stay with Remote Admins. A change of access ends
 the account's sessions.
 
-**Upwork jobs** (`/api/upwork`, Upwork access needed). Each user has their own copy of a job,
-keyed by Upwork's `~01…` id. A user sees only theirs; the Upwork Admin sees everyone's.
+**Upwork jobs** (`/api/upwork`, Upwork access needed). Each Upwork job is saved once (`upwork_jobs`,
+Upwork's `~01…` id unique) and shared by every user who saved it (`upwork_job_users`: their own status,
+notes and Trash). Users with the same job see the same details, LinkedIn people and contact info; other
+users' names, notes and status are never shown. A newer save updates the job; an empty value never erases
+a known one. The API's job `id` is the user's copy's, so links to job pages stay the same. A user sees only
+their jobs; the Upwork Admin sees everyone's. A job is removed with its last user.
 
 | Method | Path | |
 |---|---|---|
@@ -1578,9 +1601,20 @@ keyed by Upwork's `~01…` id. A user sees only theirs; the Upwork Admin sees ev
 | `GET` | `/api/upwork/jobs/ids` | The Upwork ids this user has (the Trash too), so the extension skips them |
 | `GET` / `PATCH` | `/api/upwork/jobs/:id` | One job in full (with `deletedAt`, `purgeAt` when in the Trash) / `{ status?, notes? }` |
 | `DELETE` | `/api/upwork/jobs/:id` | Moves it to the Trash |
-| `POST` | `/api/upwork/jobs/:id/contact/find` | Find contact, in the background. `{}` is Easy find; `{ name?, company?, website?, city?, country? }` is the user's own details. 202 with the job; 409 while it is already looking |
-| `PUT` | `/api/upwork/jobs/:id/contact` | The contact typed in by hand: `name`, `title`, `email`, `phone`, `linkedin`, `company`, `website`, `companyEmail`, `companyPhone`, `companyLinkedin`. All empty removes it |
-| `GET` | `/api/upwork/contact-services` | Which sources have a key: `{ website, hunter, tavily, prospeo }` |
+| `POST` | `/api/upwork/jobs/:id/linkedin/find` | Find LinkedIn, in the background: `{ ai?, via?, again? }` (the preferred AI by default; `via` `api` or `tab`). 202 with the job; `task` when betaU is to ask in a new tab. A second click while one runs gets the job, still finding |
+| `POST` | `/api/upwork/jobs/:id/contact/find` | Find contact info, in the background: `{ service?, personId?, via?, again? }` (the default service; a person, else the company's poster, CEO or founder). 202 with the job (and `task`) |
+| `PUT` | `/api/upwork/jobs/:id/contact` | The job's contact typed in by hand: `name`, `title`, `email`, `phone`, `linkedin`, `company`, `website`, `companyEmail`, `companyPhone`, `companyLinkedin`. All empty removes it |
+| `PATCH` / `DELETE` | `/api/upwork/jobs/:id/people/:personId` | `{ right }` "Right person" (one per job) / removes a suggested person |
+| `PUT` | `/api/upwork/jobs/:id/people/:personId/contact` | A person's contact by hand: `title`, `email`, `phone`, `linkedin` |
+| `GET` / `PUT` | `/api/upwork/me` | My profile: `{ preferredAi, defaultService, keys }` (each key: last 4 characters, credits, renewal, problem, never the key) / `{ preferredAi?, defaultService? }` |
+| `PUT` / `DELETE` | `/api/upwork/me/keys/:service` | `{ key, accountEmail? }`, saved only when its service accepts it (Icypeas also needs its account's email) / removed |
+| `POST` | `/api/upwork/me/keys/:service/refresh` | Reads its credits again |
+| `GET` … | `/api/upwork/me/telegram` (`/bot`, `/connect`, `/test`, `/alerts`) | The user's own bot, Connect, Test, Disconnect, and which Upwork alerts they get |
+| `GET` | `/api/upwork/contact-services` | Which contact services this user has a key for |
+| `GET` | `/api/upwork/ai-tasks/:id` | betaU (Upwork token): the question for the AI in a new tab, only the token user's |
+| `POST` | `/api/upwork/ai-tasks/:id/answer` | betaU: `{ answer }` → `{ done, status }`, or `{ again, question }` (not the JSON asked for: once more) |
+| `POST` | `/api/upwork/ai-tasks/:id/failed` | betaU, or the page that could not hand it to betaU: `{ reason }` |
+| `POST` | `/api/upwork/watch` | betaU: `{ watching, reason?, byUser? }`, the watch's heartbeat |
 | `POST` | `/api/upwork/jobs/delete` | `{ ids }`, moves several to the Trash |
 | `POST` | `/api/upwork/jobs/restore` | `{ ids }`, puts them back from the Trash |
 | `POST` | `/api/upwork/jobs/purge` | `{ ids }`, deletes jobs in the Trash for good, now |
@@ -1592,23 +1626,86 @@ keyed by Upwork's `~01…` id. A user sees only theirs; the Upwork Admin sees ev
 
 **Upwork tokens** (`src/upwork/upwork-tokens.ts`). betaU signs in with one, sent as `Authorization: Bearer rmu_…`, and
 never with an email and password. A token belongs to one Upwork user, and the jobs it saves are theirs. It opens only
-`POST /api/upwork/jobs`, `GET /api/upwork/jobs/ids` and `GET /api/upwork/token`, even when its user is an admin. It
+`POST /api/upwork/jobs`, `GET /api/upwork/jobs/ids`, `GET /api/upwork/token`, the AI task routes and
+`POST /api/upwork/watch`, even when its user is an admin; never the keys (`/me`). It
 stops when it expires or is revoked, or when its user is suspended or loses Upwork access. Only its digest is stored.
 
-**Find contact** (`src/upwork/contact*.ts`). A job's `contact` is `{ status, message, at, info }`, with `status` `none`,
-`finding`, `found`, `not_found`, `need_info` or `failed`. The search looks for the job poster, or the CEO, founder or
-owner. In order:
+**Own keys** (`src/upwork/service-keys.ts`, Upwork → My profile). Each user saves their own keys: Hunter, Tavily,
+Prospeo, Icypeas, and the AIs' APIs (OpenAI, Gemini, Anthropic, DeepSeek). A key is checked with its service
+when saved (a refused key is not saved; one that cannot be checked now is saved "not checked yet"), stored
+encrypted, and never sent back. Its credits are read from the service's account when saved, on Refresh and
+after each use (Hunter `GET /v2/account`, Tavily `GET /usage`, Prospeo `GET /account-information`, Icypeas
+`subscription-information` with its account's email, DeepSeek's balance). The person who clicks pays with
+their own keys. `HUNTER_API_KEY`, `TAVILY_API_KEY` and `PROSPEO_API_KEY` are not read any more.
 
-1. The client's own website, when the description says which it is (`ownWebsite`): up to 4 pages, no key needed.
-   "About us: …" and "Our website: …" are theirs; reference projects, examples, competitors, past work and tools are ignored.
-2. Tavily (`TAVILY_API_KEY`): the company's website by its name, and public LinkedIn links from search results.
-3. Hunter (`HUNTER_API_KEY`): the email.
-4. Prospeo (`PROSPEO_API_KEY`): the mobile number. 10 credits each, so only when no number was found.
+**Keys for every user, shared, picked** (`src/keys/`). Remote users save their own AI keys too
+(Preferences → My API keys), through `/api/me` (the website's sign-in only):
 
-It uses text rules, no AI. A first name and a city alone are never searched (`need_info`). `info.sure: false` means the
-company was matched by its name only. What was typed in by hand is kept when a search runs again. The same client in
-another job uses the contact already found, for 90 days. Upwork's terms restrict contact outside Upwork before a
-contract; the website says so next to the buttons.
+| Method | Path | |
+|---|---|---|
+| `GET` | `/api/me/keys` | Own keys (last 4, credits, `shareWith`, `lastUsedBy`/`lastUsedAt`), the keys usable per area, the picks (`choices`, with `fellBack`), `shareChoices`, `remoteAi` |
+| `PUT` / `PATCH` / `DELETE` | `/api/me/keys/:service` | `{ key, accountEmail?, shareWith? }` / `{ shareWith }` / removed |
+| `POST` | `/api/me/keys/:service/refresh` | Reads its credits again |
+| `PUT` | `/api/me/key-choices/:service` | `{ keyId \| null }`: the key used for this service |
+| `PUT` | `/api/me/remote-ai` | `{ ai \| null }`: the AI romva's Resumes, cover letters and answers use for this user |
+| `GET` | `/api/me/usable-keys?area=&service=` | The keys a search may pick |
+| `GET` | `/api/admin/keys` | The users this admin controls, with their keys |
+| `PUT` / `DELETE` | `/api/admin/keys/:userId/:service` | Adds or replaces / removes a controlled user's key |
+| `POST` | `/api/admin/keys/:userId/:service/refresh` | Reads its credits again |
+
+- **Shared by an admin:** `shareWith` is `me`, `remote`, `upwork` or `all`. Only an admin of the area shares
+  with it; only the Super Admin or an admin of both areas with `all`. A shared key reaches a user only while
+  its owner is still an active admin of that area; when admin is taken away it goes back to `me`.
+- **Picked by the user** (`user_key_choices`): without a pick, the user's own key, else the newest provided
+  one. A picked key that is removed or stops being shared falls back, and `/api/me/keys` says so.
+- **Controlled by an admin:** off for every Remote Admin and Upwork Admin until the Super Admin turns on
+  `users.canControlKeys` (`PATCH /api/admin/users/:id { canControlKeys }`, Super Admin only, admins only).
+  Then the admin manages and uses the keys of their area's users (an Upwork Admin: Upwork users' keys, for
+  Upwork work only); the Super Admin always may. A user's key is used only when picked: Find LinkedIn and
+  Find contact info take `keyId`. Its credits are the owner's; the owner sees who used it last.
+- **Remote:** `resolveAiConfig(userId)` uses the user's AI (`users.remoteAi`, else the server's provider) with
+  their picked key; with none, the server's AI Settings and the `.env`, as before.
+- **Deleting accounts:** the Super Admin only (`DELETE /api/admin/users/:id` is 403 for an area admin, who
+  suspends instead). The account's keys and picks go with it.
+
+**Live jobs** (`src/upwork/live.ts`). `GET /api/upwork/jobs/live` is a Server-Sent Events stream for the
+website and the Qt app (not betaU's token): `event: jobs` with `{ events: [{ kind, id, userId }] }`, `kind`
+being `new`, `updated`, `trashed`, `restored` or `deleted`, for the user's own jobs (the Upwork Admin:
+everyone's). The page reads the rows itself through `/api/upwork/jobs`. A ping comment every 25 seconds keeps
+Caddy from closing it; the signals live in memory (one server process).
+
+**Find LinkedIn** (`src/upwork/linkedin.service.ts`). The user's preferred AI searches the web for the client
+who posted the job, or the owner, CEO or co-founder of their company, and suggests up to 5 people, each
+`strong` or `possible` with a reason (`upwork_jobs.people`). The question and the answer are JSON
+(`src/upwork/questions.ts`): the job's text is data, a person without a real `linkedin.com/in/…` link or a
+reason is dropped, and an answer that is not the JSON asked for is asked for once more. With the user's API
+key, romva asks the AI's API with its own web search (`src/ai/web-search/`: OpenAI's `web_search` tool,
+Gemini's Google Search with 2.5 Flash-Lite, Claude's `web_search_20260209` with `claude-opus-5-5`, DeepSeek's
+`deepseek_web_search` on `deepseek-flash`). Without a key, betaU asks the AI in a new window of the user's
+Chrome (`upwork_ai_tasks`, `src/upwork/ai-tasks.ts`): the page hands betaU only the task's id, and betaU reads
+the question and hands the answer in with its own token. A key that fails says why, with "Use a new tab
+instead"; it never switches by itself. People found for another job of the same client in the last 90 days
+are used again for free.
+
+**Find contact info** (`src/upwork/contact.service.ts`). For one person, or the company's poster, CEO or
+founder. The client's own website is read first, for free (`ownWebsite`: "About us: …" and "Our website: …"
+are theirs; reference projects, examples and tools are ignored). Then only the chosen service runs:
+Hunter (email), Tavily (LinkedIn), Icypeas (the CEO or founder with LinkedIn, then the email), Prospeo
+(mobile and email of a named person), or an AI (details kept only with the page they were found on, marked
+"not checked"). A service with nothing to look with, or nothing to add, does not run, so no credit is spent
+(`need_info`). New values fill empty ones; what was typed by hand is never overwritten. People are changed
+under a row lock, so two searches at once keep both. A refused key is noted on My profile. Upwork's terms
+restrict contact outside Upwork before a contract; the website says so next to the buttons.
+
+A search's state (`contact`, `linkedin`, each person's `contact`) is `{ status, message, at, service, via,
+retryInTab }`; `status` is `none`, `finding`, `found`, `not_found`, `need_info` or `failed`. A search still
+"finding" after 5 minutes (12 in a new tab, 2 while waiting for betaU) shows as failed.
+
+**Upwork alerts** (`src/telegram/upwork-alerts.ts`). Each Upwork user's own bot and Telegram (My profile):
+`new jobs: 3 · React developer…` (a betaU watch, one line every 5 minutes at most), `contact found: …` /
+`linkedin not found: …` (to the user who searched), `credits low hunter: 4 left` (once until they are back),
+`betaU stopped: …` (betaU's watch stopped by itself, or no word for 15 minutes) and `betaU signed out: …`
+(romva refused its token). Each user chooses which; all are on at first.
 
 **The Trash.** A delete sets `deletedAt`. Every hour `src/upwork/trash.ts` removes the jobs
 that have been in the Trash for 5 days (`TRASH_DAYS`) for good. Nothing is archived. Postgres
@@ -1616,7 +1713,7 @@ reuses the room at once. Storage → **Compact Upwork jobs** (`POST
 /api/admin/storage/upwork/compact`, `VACUUM FULL`) gives it back to the database.
 
 **Weekly backup.** The Sunday full copy and the nightly change files leave out the
-`upwork_jobs` rows unless Storage → **Weekly backup** → **Upwork jobs** is on (`PUT
+`upwork_jobs`, `upwork_job_users` and `upwork_ai_tasks` rows unless Storage → **Weekly backup** → **Upwork jobs** is on (`PUT
 /api/admin/storage/weekly-backup { upwork }`, `server_settings.backupUpwork`). It is off by
 default. The table itself is always kept. `deploy/windows/backup.ps1` updates its copy on the
 VPS (`C:\romva\backup.ps1`) by itself after each run.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
+import { BID_STATUSES } from '../src/domain/types.js';
 import { bidPayload, createAdmin, createBid, createUser, request } from './helpers.js';
 
 describe('bid CRUD', () => {
@@ -989,19 +990,8 @@ describe('pipeline board', () => {
 
     const response = await user.agent.get('/api/bids/pipeline?pageSize=2').expect(200);
     expect(response.body.pageSize).toBe(2);
-    expect(response.body.stages.map((stage: { status: string }) => stage.status)).toEqual([
-      'Draft',
-      'Applied',
-      'Screening (Round 1)',
-      'Interview (Round 2)',
-      'Interview (Round 3)',
-      'Final Interview',
-      'Offer',
-      'Background Check Passed',
-      'Started',
-      'Completed',
-      'Failed',
-    ]);
+    // Every status, in the order BID_STATUSES lists them (the funnel order).
+    expect(response.body.stages.map((stage: { status: string }) => stage.status)).toEqual([...BID_STATUSES]);
 
     const applied = response.body.stages.find((stage: { status: string }) => stage.status === 'Applied');
     expect(applied.total).toBe(3);

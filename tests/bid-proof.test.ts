@@ -147,15 +147,20 @@ describe('POST /api/bids/:id/proof', () => {
     expect(response.body.proofUrl).toBeDefined();
   });
 
-  it('answers 503 when no bucket is configured', async () => {
-    // No fake bucket: the test environment has no storage variables set.
+  it('keeps the screenshot in the database, with no bucket configured', async () => {
+    // Files are stored as rows (stored_files) now, so no bucket is needed.
     const user = await createUser();
     const bid = await createBid(user);
 
-    await user.agent
+    const response = await user.agent
       .post(`/api/bids/${bid.id}/proof`)
       .attach('proof', PNG, { filename: 'a.png', contentType: 'image/png' })
-      .expect(503);
+      .expect(200);
+    expect(response.body.proofUrl).toBeDefined();
+
+    const files = await prisma.storedFile.findMany({ where: { key: { startsWith: `proofs/${bid.id}/` } } });
+    expect(files).toHaveLength(1);
+    expect(files[0]?.size).toBe(PNG.length);
   });
 });
 

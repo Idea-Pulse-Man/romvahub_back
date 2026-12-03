@@ -72,7 +72,7 @@ questionsRouter.post(
     // user as a 503 rather than as a sentence in the conversation saying it.
     let reply: AsyncIterable<string>;
     try {
-      reply = await questionsService.startChat(input);
+      reply = await questionsService.startChat(input, req.user?.id);
     } catch (error) {
       next(error);
       return;

@@ -1,10 +1,11 @@
 /**
  * Find contact, the part that asks others: the client's own website, and the
- * services whose key is set (Hunter, Tavily, Prospeo). Each call answers with
- * plain facts, or throws a SourceError worded for the person who pressed the
- * button. `contact.service.ts` decides what to ask and what to keep.
+ * contact services with the user's own key (Hunter, Tavily, Prospeo, Icypeas;
+ * `service-keys.ts`). Each call answers with plain facts, or throws a
+ * SourceError worded for the person who pressed the button (`keyProblem`: the
+ * key was refused or its credits are gone). `contact.service.ts` decides what
+ * to ask and what to keep.
  */
-import { env } from '../env.js';
 import { fetchJobPage } from '../jobs/fetch-page.js';
 import { readViaReader } from '../jobs/reader.js';
 import { goodEmail, goodPhone, linkedinUrl, readPage, type PageFacts } from './contact-text.js';
@@ -13,14 +14,15 @@ const TIMEOUT_MS = 15_000;
 /** Pages of the client's website read for one search, the first page included. */
 const MAX_PAGES = 4;
 
-export class SourceError extends Error {}
-
-export const contactServices = () => ({
-  website: true,
-  hunter: Boolean(env.HUNTER_API_KEY),
-  tavily: Boolean(env.TAVILY_API_KEY),
-  prospeo: Boolean(env.PROSPEO_API_KEY),
-});
+export class SourceError extends Error {
+  /** The key was refused, or its credits are gone: noted on the key (My profile). */
+  constructor(
+    message: string,
+    readonly keyProblem = false,
+  ) {
+    super(message);
+  }
+}
 
 type Json = Record<string, unknown>;
 const obj = (value: unknown): Json => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {});
@@ -37,9 +39,9 @@ async function call(service: string, url: string, init: RequestInit): Promise<{ 
     throw new SourceError(`${service} did not answer.`);
   }
   const body = obj(await response.json().catch(() => null));
-  if (response.status === 401 || response.status === 403) throw new SourceError(`${service} refused the API key.`);
-  if (response.status === 402) throw new SourceError(`${service} has no credits left.`);
-  if (response.status === 429) throw new SourceError(`${service}: too many requests, or no credits left.`);
+  if (response.status === 401 || response.status === 403) throw new SourceError(`${service} refused the API key.`, true);
+  if (response.status === 402) throw new SourceError(`${service} has no credits left.`, true);
+  if (response.status === 429) throw new SourceError(`${service}: too many requests, or no credits left.`, true);
   if (response.status >= 500) throw new SourceError(`${service} has a problem (${response.status}).`);
   return { status: response.status, body };
 }
@@ -115,7 +117,7 @@ export interface FoundPerson {
   linkedin: string | null;
 }
 
-const hunterHeaders = () => ({ 'X-API-KEY': env.HUNTER_API_KEY ?? '' });
+const hunterHeaders = (key: string) => ({ 'X-API-KEY': key });
 
 function hunterPerson(row: Json, email: unknown): FoundPerson | null {
   const name = [str(row['first_name']), str(row['last_name'])].filter(Boolean).join(' ');
@@ -131,11 +133,11 @@ function hunterPerson(row: Json, email: unknown): FoundPerson | null {
 }
 
 /** The people at the top of a company. At most 5, as each email found costs a credit. */
-export async function hunterCompany(where: { domain: string | null; company: string | null }) {
+export async function hunterCompany(key: string, where: { domain: string | null; company: string | null }) {
   const params = new URLSearchParams({ limit: '5', type: 'personal', seniority: 'executive' });
   if (where.domain) params.set('domain', where.domain);
   else params.set('company', where.company ?? '');
-  const { body } = await call('Hunter', `https://api.hunter.io/v2/domain-search?${params}`, { headers: hunterHeaders() });
+  const { body } = await call('Hunter', `https://api.hunter.io/v2/domain-search?${params}`, { headers: hunterHeaders(key) });
   const data = obj(body['data']);
   return {
     domain: str(data['domain']),
@@ -147,11 +149,11 @@ export async function hunterCompany(where: { domain: string | null; company: str
 }
 
 /** One person's email at a company. */
-export async function hunterEmail(name: string, where: { domain: string | null; company: string | null }) {
+export async function hunterEmail(key: string, name: string, where: { domain: string | null; company: string | null }) {
   const params = new URLSearchParams({ full_name: name });
   if (where.domain) params.set('domain', where.domain);
   else params.set('company', where.company ?? '');
-  const { body } = await call('Hunter', `https://api.hunter.io/v2/email-finder?${params}`, { headers: hunterHeaders() });
+  const { body } = await call('Hunter', `https://api.hunter.io/v2/email-finder?${params}`, { headers: hunterHeaders(key) });
   const data = obj(body['data']);
   return hunterPerson(data, data['email']);
 }
@@ -164,17 +166,17 @@ export interface SearchResult {
   text: string;
 }
 
-export async function webSearch(query: string, domains?: string[]): Promise<SearchResult[]> {
+export async function webSearch(key: string, query: string, domains?: string[]): Promise<SearchResult[]> {
   const { status, body } = await call(
     'Tavily',
     'https://api.tavily.com/search',
     post(
-      { authorization: `Bearer ${env.TAVILY_API_KEY ?? ''}` },
+      { authorization: `Bearer ${key}` },
       { query: query.slice(0, 390), max_results: 10, search_depth: 'basic', ...(domains ? { include_domains: domains } : {}) },
     ),
   );
   // 432 / 433: the plan's credits are used up.
-  if (status === 432 || status === 433) throw new SourceError('Tavily has no credits left.');
+  if (status === 432 || status === 433) throw new SourceError('Tavily has no credits left.', true);
   return list(body['results'])
     .map((row) => ({ title: str(row['title'], 300) ?? '', url: str(row['url'], 1000) ?? '', text: str(row['content'], 3000) ?? '' }))
     .filter((row) => row.url);
@@ -183,7 +185,7 @@ export async function webSearch(query: string, domains?: string[]): Promise<Sear
 // ------------------------------------------------------------------ Prospeo
 
 /** One person's mobile number and email: 10 credits with a mobile, 1 with an email only, 0 when not found. */
-export async function prospeoPerson(who: {
+export async function prospeoPerson(key: string, who: {
   name: string;
   domain: string | null;
   company: string | null;
@@ -193,7 +195,7 @@ export async function prospeoPerson(who: {
     'Prospeo',
     'https://api.prospeo.io/enrich-person',
     post(
-      { 'X-KEY': env.PROSPEO_API_KEY ?? '' },
+      { 'X-KEY': key },
       {
         enrich_mobile: true,
         data: {
@@ -208,8 +210,8 @@ export async function prospeoPerson(who: {
   if (body['error'] === true) {
     const code = str(body['error_code']);
     if (code === 'NO_MATCH') return null;
-    if (code === 'INSUFFICIENT_CREDITS') throw new SourceError('Prospeo has no credits left.');
-    if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.');
+    if (code === 'INSUFFICIENT_CREDITS') throw new SourceError('Prospeo has no credits left.', true);
+    if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
     throw new SourceError('Prospeo could not look this person up.');
   }
   const person = obj(body['person']);
@@ -232,4 +234,72 @@ export async function prospeoPerson(who: {
     email: address ? goodEmail(address) : null,
     linkedin: linkedin ? linkedinUrl(linkedin, 'in') : null,
   };
+}
+
+// ------------------------------------------------------------------ Icypeas
+
+/** The titles at the top of a company, for Icypeas' people search. */
+const TOP_TITLES = ['CEO', 'Chief Executive Officer', 'Founder', 'Co-Founder', 'Cofounder', 'Owner', 'President', 'Managing Director'];
+
+const icypeasHeaders = (key: string) => ({ authorization: key });
+
+/** How often and how long an Icypeas email search is waited for. An object so the tests can shorten it. */
+export const icypeasWait = { everyMs: 3_000, maxMs: 60_000 };
+
+function icypeasFailure(body: Json, what: string): never {
+  const errors = list(body['validationErrors']).map((row) => str(row['message'])).filter(Boolean);
+  throw new SourceError(`Icypeas could not ${what}${errors.length ? `: ${errors.join('; ')}` : '.'}`);
+}
+
+/** The people at the top of a company, with their LinkedIn: 0.02 credit each, at most 5. */
+export async function icypeasPeople(key: string, where: { domain: string | null; company: string | null }): Promise<FoundPerson[]> {
+  const company = where.domain
+    ? { currentCompanyWebsite: { include: [where.domain] } }
+    : { currentCompanyName: { include: [where.company ?? ''] } };
+  const { body } = await call(
+    'Icypeas',
+    'https://app.icypeas.com/api/find-people',
+    post(icypeasHeaders(key), { query: { currentJobTitle: { include: TOP_TITLES }, ...company }, pagination: { size: 5 } }),
+  );
+  if (body['success'] === false) icypeasFailure(body, 'look for the company’s people');
+  return list(body['leads'])
+    .map((lead): FoundPerson | null => {
+      const name = [str(lead['firstname']), str(lead['lastname'])].filter(Boolean).join(' ');
+      const profile = str(lead['profileUrl'], 300);
+      return name
+        ? {
+            name,
+            title: str(lead['lastJobTitle'], 100) ?? str(lead['headline'], 100),
+            email: null,
+            phone: null,
+            linkedin: profile ? linkedinUrl(profile, 'in') : null,
+          }
+        : null;
+    })
+    .filter((person): person is FoundPerson => person !== null);
+}
+
+/** One person's email: 1 credit when found. Icypeas answers later: its result is read every few seconds. */
+export async function icypeasEmail(key: string, name: string, domainOrCompany: string): Promise<string | null> {
+  const [first = '', ...rest] = name.trim().split(/\s+/);
+  const { body } = await call(
+    'Icypeas',
+    'https://app.icypeas.com/api/email-search',
+    post(icypeasHeaders(key), { firstname: first, lastname: rest.join(' '), domainOrCompany }),
+  );
+  if (body['success'] === false) icypeasFailure(body, 'look for the email');
+  const id = str(obj(body['item'])['_id']);
+  if (!id) throw new SourceError('Icypeas did not start the search.');
+  const end = Date.now() + icypeasWait.maxMs;
+  while (Date.now() < end) {
+    await new Promise((resolve) => setTimeout(resolve, icypeasWait.everyMs));
+    const read = await call('Icypeas', 'https://app.icypeas.com/api/bulk-single-searchs/read', post(icypeasHeaders(key), { id }));
+    const item = list(read.body['items'])[0];
+    const status = str(item?.['status']);
+    if (!status || ['NONE', 'SCHEDULED', 'IN_PROGRESS'].includes(status)) continue;
+    const found = list(obj(item?.['results'])['emails']).find((row) => !['undeliverable', 'not_found'].includes(str(row['certainty']) ?? ''));
+    const email = str(found?.['email']);
+    return email ? goodEmail(email) : null;
+  }
+  throw new SourceError('Icypeas took too long. Try again in a minute.');
 }

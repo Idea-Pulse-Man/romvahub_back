@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createAdmin, createBid, createUser } from './helpers.js';
+import { BID_STATUSES } from '../src/domain/types.js';
 
 /** Today in UTC, which is the frame the dashboard uses with tzOffset=0. */
 function isoDay(daysAgo = 0): string {
@@ -18,7 +19,7 @@ describe('GET /api/dashboard', () => {
     const response = await user.agent.get('/api/dashboard').expect(200);
 
     expect(response.body.totalApplications).toBe(3);
-    expect(response.body.statusBreakdown).toHaveLength(11);
+    expect(response.body.statusBreakdown).toHaveLength(BID_STATUSES.length);
 
     const counts = Object.fromEntries(
       response.body.statusBreakdown.map((entry: { status: string; count: number }) => [

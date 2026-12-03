@@ -92,7 +92,7 @@ describe('POST /api/auth/refresh', () => {
     await user.agent.get('/api/auth/me').expect(200);
   });
 
-  it('revokes the whole family when an already-used token is replayed', async () => {
+  it('refuses an already-used token on its own, without signing out the newer session', async () => {
     const user = await createUser();
     const login = await request()
       .post('/api/auth/login')
@@ -121,22 +121,22 @@ describe('POST /api/auth/refresh', () => {
     expect(race.body.error.code).toBe('REFRESH_RACE');
     expect(readCookie(race, 'ge_refresh')).toBeNull();
 
-    // Later than that, replaying the spent token is the signature of a stolen cookie.
+    // Later than the grace window (2 minutes), the spent token is refused (401)...
     await prisma.refreshToken.updateMany({
       where: { userId: user.id, rotatedAt: { not: null } },
-      data: { rotatedAt: new Date(Date.now() - 60_000) },
+      data: { rotatedAt: new Date(Date.now() - 3 * 60_000) },
     });
     await request()
       .post('/api/auth/refresh')
       .set('Cookie', [`ge_refresh=${first}`])
       .expect(401);
 
-    // ...so the token issued by the legitimate rotation is revoked too, ending
-    // the session for both the thief and the victim.
+    // ...but on its own: the browser that sent it may already hold the newer
+    // cookie, so the token from the legitimate rotation still works.
     await request()
       .post('/api/auth/refresh')
       .set('Cookie', [`ge_refresh=${second}`])
-      .expect(401);
+      .expect(200);
   });
 
   it('401s on a refresh token that was never issued', async () => {

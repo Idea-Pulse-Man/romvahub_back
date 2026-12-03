@@ -64,6 +64,9 @@ const OPEN_WITHOUT_REMOTE = [
   '/api/admin/users',
   // The account's own name and photo (the account menu), not a Profile's.
   '/api/profile',
+  // The account's own API keys, and (an admin the Super Admin allowed) the keys of their users.
+  '/api/me',
+  '/api/admin/keys',
 ];
 
 export function openWithoutRemote(path: string): boolean {

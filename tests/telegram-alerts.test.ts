@@ -1,25 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../src/auth/actor.js';
-import { env } from '../src/env.js';
+import { encryptSecret } from '../src/crypto/secret-box.js';
 import { failTask } from '../src/maker/engine.js';
 import { prisma } from '../src/prisma.js';
 import { aiWorks, classifyAiProblem, easternTime, needYouResume, settled, shortReason } from '../src/telegram/alerts.js';
 import { handleUpdate } from '../src/telegram/link.js';
 import { createBid, createUser } from './helpers.js';
 
-/** What went to Telegram: sendMessage's bodies. */
-const sent: Array<{ chat_id: string; text: string }> = [];
+/** What went to Telegram: sendMessage's bodies, with the bot's token. */
+const sent: Array<{ chat_id: string; text: string; token: string }> = [];
 const TIME = /· [A-Z][a-z]{2} \d{1,2} \d\d:\d\d E[SD]T$/;
+const TOKEN = '123456789:AAtest-token-for-the-profiles-own-bot';
 
 beforeEach(() => {
   sent.length = 0;
-  (env as { TELEGRAM_BOT_TOKEN?: string }).TELEGRAM_BOT_TOKEN = 'test-token';
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string | URL, init?: RequestInit) => {
-      const method = String(url).split('/').pop();
-      if (method === 'sendMessage') sent.push(JSON.parse(String(init?.body ?? '{}')));
-      const result = method === 'getMe' ? { username: 'romva_test_bot' } : true;
+      const [, token = '', method] = /\/bot([^/]+)\/(\w+)$/.exec(String(url)) ?? [];
+      if (method === 'sendMessage') sent.push({ ...JSON.parse(String(init?.body ?? '{}')), token });
+      const result = method === 'getMe' ? { id: Number(token.split(':')[0]), username: 'romva_test_bot' } : true;
       return new Response(JSON.stringify({ ok: true, result }), { status: 200, headers: { 'content-type': 'application/json' } });
     }),
   );
@@ -27,8 +27,18 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  (env as { TELEGRAM_BOT_TOKEN?: string }).TELEGRAM_BOT_TOKEN = undefined;
 });
+
+let bots = 0;
+/** The Profile's own bot (each its own Telegram id). */
+async function giveBot(profileId: string) {
+  bots += 1;
+  const bot = await prisma.telegramBot.create({
+    data: { botId: String(100000 + bots), username: 'romva_test_bot', tokenEncrypted: encryptSecret(TOKEN), last4: TOKEN.slice(-4), ownerProfileId: profileId },
+  });
+  await prisma.profile.update({ where: { id: profileId }, data: { telegramBotId: bot.id } });
+  return { id: bot.id, token: TOKEN };
+}
 
 describe('Telegram alerts: the words', () => {
   it('writes the time in Eastern, EST in winter and EDT in summer', () => {
@@ -75,10 +85,11 @@ describe('Telegram alerts: the words', () => {
 });
 
 describe('Telegram alerts: sending', () => {
-  async function setup({ chat = '555', alerts }: { chat?: string | null; alerts?: Record<string, boolean> } = {}) {
+  async function setup({ chat = '555', alerts, bot = true }: { chat?: string | null; alerts?: Record<string, boolean>; bot?: boolean } = {}) {
     const user = await createUser();
     const actor: Actor = { id: user.id, role: 'user' as Actor['role'] };
     const profile = await prisma.profile.findUniqueOrThrow({ where: { userId: user.id } });
+    if (bot) await giveBot(profile.id);
     await prisma.profile.update({
       where: { id: profile.id },
       data: { telegramChatId: chat, ...(alerts ? { telegramAlerts: alerts } : {}) },
@@ -114,6 +125,7 @@ describe('Telegram alerts: sending', () => {
     await fail('chatgpt', 'ChatGPT is not signed in. Sign in in this Chrome window.');
     expect(sent).toHaveLength(1);
     expect(sent[0]?.chat_id).toBe('555');
+    expect(sent[0]?.token).toBe(TOKEN);
     expect(sent[0]?.text).toMatch(/^signout chatgpt · /);
     expect(sent[0]?.text).toMatch(TIME);
 
@@ -140,13 +152,24 @@ describe('Telegram alerts: sending', () => {
     expect(sent.map((m) => m.text)).toEqual([expect.stringMatching(/^busy claude · /)]);
   });
 
-  it('sends nothing for a Profile without Telegram, or with that alert switched off', async () => {
+  it('sends nothing for a Profile without Telegram or its own bot, or with that alert switched off', async () => {
     const none = await setup({ chat: null });
     await none.fail('chatgpt', 'ChatGPT is not signed in.');
+    const noBot = await setup({ bot: false });
+    await noBot.fail('chatgpt', 'ChatGPT is not signed in.');
     const off = await setup({ alerts: { signout: false } });
     await off.fail('chatgpt', 'ChatGPT is not signed in.');
     expect(sent).toHaveLength(0);
     expect(await prisma.telegramAlert.count()).toBe(0);
+  });
+
+  it('sends nothing the Super Admin turned off for everybody', async () => {
+    const { fail } = await setup();
+    await prisma.serverSettings.create({ data: { id: 1, telegramRemoteAlerts: { signout: false } } });
+    await fail('chatgpt', 'ChatGPT is not signed in.');
+    expect(sent).toHaveLength(0);
+    await fail('deepseek', "DeepSeek did not answer: You've reached the daily usage limit.");
+    expect(sent.map((m) => m.text)).toEqual([expect.stringMatching(/^limited deepseek · /)]);
   });
 
   it('sends auto apply\'s "need you" with the application, Dry run only when switched on', async () => {
@@ -221,32 +244,38 @@ describe('Telegram alerts: connecting a Profile', () => {
     const user = await createUser();
     const profile = await prisma.profile.findUniqueOrThrow({ where: { userId: user.id } });
 
-    const before = await user.agent.get(`/api/telegram/profiles/${profile.id}`).expect(200);
-    expect(before.body).toMatchObject({ bot: { ready: true, username: 'romva_test_bot' }, connected: false });
+    const none = await user.agent.get(`/api/telegram/profiles/${profile.id}`).expect(200);
+    expect(none.body).toMatchObject({ bot: { saved: false, ready: false }, connected: false });
+    await user.agent.post(`/api/telegram/profiles/${profile.id}/connect`).expect(503);
+    await user.agent.put(`/api/telegram/profiles/${profile.id}/bot`).send({ token: 'not a token at all, no' }).expect(400);
+    const before = await user.agent.put(`/api/telegram/profiles/${profile.id}/bot`).send({ token: TOKEN }).expect(200);
+    expect(before.body).toMatchObject({ bot: { saved: true, ready: true, username: 'romva_test_bot', last4: TOKEN.slice(-4), own: true }, connected: false });
+    expect(JSON.stringify(before.body)).not.toContain(TOKEN);
+    const bot = { id: (await prisma.telegramBot.findFirstOrThrow()).id, token: TOKEN };
 
     const link = await user.agent.post(`/api/telegram/profiles/${profile.id}/connect`).expect(200);
     const code = /^https:\/\/t\.me\/romva_test_bot\?start=([A-Za-z0-9_-]+)$/.exec(link.body.url)?.[1];
     expect(code).toBeTruthy();
 
-    await handleUpdate({ update_id: 1, message: { text: `/start ${code}`, chat: { id: 777, type: 'private' }, from: { username: 'jane' } } });
+    await handleUpdate(bot, { update_id: 1, message: { text: `/start ${code}`, chat: { id: 777, type: 'private' }, from: { username: 'jane' } } });
     const after = await user.agent.get(`/api/telegram/profiles/${profile.id}`).expect(200);
     expect(after.body).toMatchObject({ connected: true, name: '@jane' });
     expect(sent.at(-1)).toMatchObject({ chat_id: '777', text: expect.stringContaining('Connected') });
 
     // The link works once.
-    await handleUpdate({ update_id: 2, message: { text: `/start ${code}`, chat: { id: 888, type: 'private' } } });
+    await handleUpdate(bot, { update_id: 2, message: { text: `/start ${code}`, chat: { id: 888, type: 'private' } } });
     expect(sent.at(-1)).toMatchObject({ chat_id: '888', text: expect.stringContaining('old or was used') });
     expect((await prisma.profile.findUniqueOrThrow({ where: { id: profile.id } })).telegramChatId).toBe('777');
 
     await user.agent.post(`/api/telegram/profiles/${profile.id}/test`).expect(200);
     expect(sent.at(-1)).toMatchObject({ chat_id: '777', text: expect.stringMatching(/^test alert · Test User · /) });
 
-    await handleUpdate({ update_id: 3, message: { text: '/stop', chat: { id: 777, type: 'private' } } });
+    await handleUpdate(bot, { update_id: 3, message: { text: '/stop', chat: { id: 777, type: 'private' } } });
     expect((await user.agent.get(`/api/telegram/profiles/${profile.id}`).expect(200)).body.connected).toBe(false);
   });
 
   it('does not connect a group', async () => {
-    await handleUpdate({ update_id: 1, message: { text: '/start abc', chat: { id: -100, type: 'group' } } });
+    await handleUpdate({ id: 'none', token: TOKEN }, { update_id: 1, message: { text: '/start abc', chat: { id: -100, type: 'group' } } });
     expect(sent.at(-1)?.text).toContain('one person');
   });
 });

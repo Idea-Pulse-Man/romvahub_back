@@ -1,15 +1,22 @@
 /**
- * Telegram's Bot API, as romva.space's alerts use it: a line to a chat, and the
- * bot's own messages (Start with a Profile's code, /stop) — see alerts.ts and
- * link.ts. The bot's token is TELEGRAM_BOT_TOKEN (from @BotFather); unset,
- * nothing here runs. The token is part of every URL, so a URL is never logged
- * or put in an error.
+ * Telegram's Bot API, as romva.space's alerts use it: a line to a chat, and a
+ * bot's own messages (Start with a code, /stop). Each call takes the bot's
+ * token: every Profile (Remote) and every Upwork user has their own bot
+ * (`bots.ts`). A token is part of every URL, so a URL is never logged or put
+ * in an error.
  */
 import { env } from '../env.js';
 
 const API = 'https://api.telegram.org';
 
-export const botToken = (): string => (env.TELEGRAM_BOT_TOKEN ?? '').trim();
+/** TELEGRAM_BOT_TOKEN: only read once, to move romva's bot into the database (`bots.ts`). */
+export const envBotToken = (): string => (env.TELEGRAM_BOT_TOKEN ?? '').trim();
+
+/** "123456789:AA…" → "123456789", Telegram's id for the bot; null when it is not a bot token. */
+export function botIdOf(token: string): string | null {
+  const m = /^(\d{5,15}):[A-Za-z0-9_-]{30,}$/.exec(token.trim());
+  return m ? m[1]! : null;
+}
 
 export class TelegramError extends Error {
   constructor(
@@ -30,9 +37,8 @@ interface Reply<T> {
   parameters?: { retry_after?: number };
 }
 
-async function call<T>(method: string, body: Record<string, unknown>, timeoutMs = 15_000): Promise<T> {
-  const token = botToken();
-  if (!token) throw new TelegramError('No Telegram bot: TELEGRAM_BOT_TOKEN is not set on the server.', 503);
+async function call<T>(token: string, method: string, body: Record<string, unknown>, timeoutMs = 15_000): Promise<T> {
+  if (!token) throw new TelegramError('No Telegram bot.', 503);
   let response: Response;
   try {
     response = await fetch(`${API}/bot${token}/${method}`, {
@@ -48,7 +54,7 @@ async function call<T>(method: string, body: Record<string, unknown>, timeoutMs 
   const data = (await response.json().catch(() => null)) as Reply<T> | null;
   if (!response.ok || !data?.ok) {
     throw new TelegramError(
-      data?.description || `Telegram answered ${response.status}.`,
+      (data?.description || `Telegram answered ${response.status}.`).replaceAll(token, '…'),
       response.status,
       data?.parameters?.retry_after,
     );
@@ -57,27 +63,20 @@ async function call<T>(method: string, body: Record<string, unknown>, timeoutMs 
 }
 
 /** A plain-text line to a chat (no formatting: company names are sent as they are). Waits out one "too many". */
-export async function sendMessage(chatId: string, text: string): Promise<void> {
+export async function sendMessage(token: string, chatId: string, text: string): Promise<void> {
   const body = { chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true };
   try {
-    await call('sendMessage', body);
+    await call(token, 'sendMessage', body);
   } catch (error) {
     if (!(error instanceof TelegramError) || error.status !== 429) throw error;
     await new Promise((resolve) => setTimeout(resolve, Math.min(error.retryAfter ?? 3, 30) * 1000));
-    await call('sendMessage', body);
+    await call(token, 'sendMessage', body);
   }
 }
 
-let username: { token: string; name: string } | null = null;
-
-/** The bot's @name, for the t.me link (asked once per token). */
-export async function botUsername(): Promise<string> {
-  const token = botToken();
-  if (username?.token === token) return username.name;
-  const me = await call<{ username?: string }>('getMe', {});
-  if (!me.username) throw new TelegramError('Telegram did not say the bot\'s name.', 502);
-  username = { token, name: me.username };
-  return me.username;
+/** The bot itself: its id and @name. A wrong token is a 401. */
+export function getMe(token: string): Promise<{ id: number; username?: string }> {
+  return call(token, 'getMe', {});
 }
 
 export interface TelegramUpdate {
@@ -90,15 +89,11 @@ export interface TelegramUpdate {
 }
 
 /** The bot's new messages, waiting up to `waitSeconds` for one; `offset` confirms the ones before it. */
-export function getUpdates(offset: number, waitSeconds: number): Promise<TelegramUpdate[]> {
+export function getUpdates(token: string, offset: number, waitSeconds: number): Promise<TelegramUpdate[]> {
   return call<TelegramUpdate[]>(
+    token,
     'getUpdates',
     { offset, timeout: waitSeconds, allowed_updates: ['message'] },
     (waitSeconds + 15) * 1000,
   );
-}
-
-/** getUpdates does not work while a webhook is set (someone set one before): it is removed. */
-export function deleteWebhook(): Promise<unknown> {
-  return call('deleteWebhook', { drop_pending_updates: false });
 }

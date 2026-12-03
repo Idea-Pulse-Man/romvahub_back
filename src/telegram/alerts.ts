@@ -1,6 +1,7 @@
 /**
  * Telegram alerts: one short line to the Profile's Telegram person (Edit Profile
- * → Telegram) when something needs them, with the time (Eastern):
+ * → Telegram), from the Profile's own bot, when something needs them, with the
+ * time (Eastern). An alert the Super Admin turned off is sent to nobody.
  *
  *   signout chatgpt · Dec 1 15:42 EST          an AI is signed out
  *   limited deepseek · Dec 1 15:42 EST         an AI is at its limit
@@ -21,7 +22,8 @@ import { assertBidAccess } from '../bids/bids.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
-import { botToken, sendMessage, TelegramError } from './telegram.js';
+import { tokenOf } from './bots.js';
+import { sendMessage, TelegramError } from './telegram.js';
 
 // ---------------------------------------------------------------------------- the switches
 
@@ -44,6 +46,20 @@ export const ALERT_DEFAULTS = {
 };
 export type AlertSwitches = typeof ALERT_DEFAULTS;
 export type AlertSwitch = keyof AlertSwitches;
+
+/**
+ * The Super Admin's switches (Super Admin → Telegram bots): what is turned off
+ * for everybody, as { switch: false }. Missing: allowed.
+ */
+export async function remoteAllowed(): Promise<AlertSwitches> {
+  const row = await prisma.serverSettings.findUnique({ where: { id: 1 }, select: { telegramRemoteAlerts: true } });
+  const stored = (row?.telegramRemoteAlerts && typeof row.telegramRemoteAlerts === 'object' ? row.telegramRemoteAlerts : {}) as Record<string, unknown>;
+  return Object.fromEntries(Object.keys(ALERT_DEFAULTS).map((key) => [key, stored[key] !== false])) as AlertSwitches;
+}
+
+/** The switches turned off for everybody. */
+export const offSwitches = <T extends Record<string, boolean>>(allowed: T) =>
+  (Object.keys(allowed) as Array<keyof T>).filter((key) => !allowed[key]);
 
 export function switchesOf(saved: unknown): AlertSwitches {
   const stored = (saved && typeof saved === 'object' ? saved : {}) as Record<string, unknown>;
@@ -151,27 +167,34 @@ function aiLine(problem: AiProblem): string {
 
 // ---------------------------------------------------------------------------- sending
 
-interface Recipient {
+export interface Recipient {
   profileId: string;
   chatId: string;
+  /** The Profile's bot's token. */
+  token: string;
   switches: AlertSwitches;
 }
 
 /** The Profile's Telegram person, when connected (and the server has a bot). */
 async function recipient(profileId: string | null | undefined): Promise<Recipient | null> {
-  if (!profileId || !botToken()) return null;
+  if (!profileId) return null;
   const row = await prisma.profile.findUnique({
     where: { id: profileId },
-    select: { telegramChatId: true, telegramAlerts: true },
+    select: { telegramChatId: true, telegramAlerts: true, telegramBot: true },
   });
-  if (!row?.telegramChatId) return null;
-  return { profileId, chatId: row.telegramChatId, switches: switchesOf(row.telegramAlerts) };
+  if (!row?.telegramChatId || !row.telegramBot?.enabled) return null;
+  const token = tokenOf(row.telegramBot);
+  if (!token) return null;
+  const own = switchesOf(row.telegramAlerts);
+  const allowed = await remoteAllowed();
+  const switches = Object.fromEntries((Object.keys(own) as AlertSwitch[]).map((key) => [key, own[key] && allowed[key]])) as AlertSwitches;
+  return { profileId, chatId: row.telegramChatId, token, switches };
 }
 
 /** The line, with the time, to the person. A chat that blocked the bot is disconnected. */
 export async function deliver(to: Recipient, line: string): Promise<void> {
   try {
-    await sendMessage(to.chatId, `${line} · ${easternTime()}`);
+    await sendMessage(to.token, to.chatId, `${line} · ${easternTime()}`);
   } catch (error) {
     if (error instanceof TelegramError && (error.status === 403 || /chat not found/i.test(error.message))) {
       await prisma.profile

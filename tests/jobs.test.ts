@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import dnsPromises from 'node:dns/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { createUser, request } from './helpers.js';
 import { extractJobPosting } from '../src/jobs/extract.js';
 import { stripPageFurniture, tidyMarkdown, toMarkdown } from '../src/jobs/markdown.js';
@@ -19,9 +21,21 @@ import { env } from '../src/env.js';
  * by hostname — so every name resolves to a public address here, and the fetch
  * behind it is stubbed like the rest.
  */
-vi.mock('node:dns/promises', () => ({
-  lookup: async () => [{ address: '93.184.216.34', family: 4 }],
-}));
+//
+// Not `vi.mock('node:dns/promises')`: tests/setup.ts imports the app (through
+// helpers.js) before this file's mocks are hoisted, so `fetch-page.ts` has
+// already bound the real `lookup`, and a name like newsmatics.bamboohr.com
+// was resolved by this computer's DNS (a private address on some networks).
+// Node's own module is patched instead, and its named exports synced, which
+// reaches a binding taken before this file ran.
+const realLookup = dnsPromises.lookup;
+dnsPromises.lookup = (async () => [{ address: '93.184.216.34', family: 4 }]) as unknown as typeof dnsPromises.lookup;
+syncBuiltinESMExports();
+// The module is shared by the files that run after this one in the same worker.
+afterAll(() => {
+  dnsPromises.lookup = realLookup;
+  syncBuiltinESMExports();
+});
 
 /**
  * The fetch itself is stubbed: these assert what we do with a page, not that

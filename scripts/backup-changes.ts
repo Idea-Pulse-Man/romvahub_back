@@ -49,7 +49,7 @@ export async function tablesOf(client: pg.Client): Promise<TableInfo[]> {
 const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 /** The tables of the Upwork area, left out of the backups unless the Storage page includes them. */
-export const UPWORK_TABLES = ['upwork_jobs'];
+export const UPWORK_TABLES = ['upwork_jobs', 'upwork_job_users', 'upwork_ai_tasks'];
 
 /** Storage page → Weekly backup → "Upwork jobs" (`server_settings.backupUpwork`, off by default). */
 export async function includeUpwork(client: pg.Client): Promise<boolean> {

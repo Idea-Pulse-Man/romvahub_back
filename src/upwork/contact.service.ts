@@ -1,21 +1,35 @@
 /**
- * Find contact: the job poster's phone, email and LinkedIn, or the CEO's,
- * founder's or owner's of their company.
+ * Find contact info: the phone, email and LinkedIn of one person Find LinkedIn
+ * suggested, or — with no person chosen — of the client who posted the job, or
+ * the CEO, co-founder or owner of their company (the job's own contact).
  *
- * - Easy find (`startFind` with nothing filled in) uses what the job says: the
- *   client's website, company, name and place.
- * - Manual find: the same search with the person's own details (`startFind`
- *   with input), or the contact typed in by hand (`saveContact`).
+ * 1. The client's own website is read first: it is free. (For a person, only
+ *    when it was not read for the job before; what it says about the company
+ *    goes to the job's contact.)
+ * 2. Then only the service the user chose runs, with the user's own key:
+ *    Hunter (email), Tavily (LinkedIn), Icypeas (CEO or founder, then email),
+ *    Prospeo (mobile and email), or an AI (`ai-tasks.ts` when in a new tab). A
+ *    service that has nothing to look with, or nothing to add, does not run, so
+ *    no credit is spent.
+ * 3. New values fill empty ones and say where they came from. What was typed
+ *    by hand is never overwritten.
  *
- * A search runs in the background; the job's `contactStatus` says where it is.
- * Free sources come first: the client's website, then web search, then the
- * services with few credits. Nothing is guessed from a first name and a city:
- * without a company, a website or a full name there is nothing to look for.
+ * A job is shared by its users: what is found shows for all of them. A contact
+ * found for another job of the same client in the last 90 days is used again
+ * at no cost. Searches run in the background; the job says where they stand.
  */
 import { Prisma } from '../generated/prisma/client.js';
-import { ConflictError } from '../http/errors.js';
+import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
+import {
+  AI_KEY_SERVICE,
+  AI_NAMES,
+  AiError,
+  AiKeyError,
+  askWithWebSearch,
+  type AiSite,
+} from '../ai/web-search/index.js';
 import {
   EMPTY_CONTACT,
   companyByDomain,
@@ -33,20 +47,33 @@ import {
 } from './contact-text.js';
 import {
   SourceError,
-  contactServices,
   hunterCompany,
   hunterEmail,
+  icypeasEmail,
+  icypeasPeople,
   prospeoPerson,
   readWebsite,
   webSearch,
   type FoundPerson,
 } from './contact-sources.js';
-import type { FindContactInput, SaveContactInput } from './upwork.schemas.js';
+import { clientKey } from './client-key.js';
+import {
+  NO_CONTACT,
+  byText,
+  isRunning,
+  peopleJson,
+  peopleOf,
+  searchView,
+  withJobLock,
+  type SearchStatus,
+  type UpworkPerson,
+} from './people.js';
+import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts } from './questions.js';
+import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
+import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
+import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
+import type { SaveContactInput } from './upwork.schemas.js';
 
-export type ContactStatus = 'finding' | 'found' | 'not_found' | 'need_info' | 'failed';
-
-/** A search still "finding" after this was cut off (the server restarted). */
-const STALE_MS = 5 * 60_000;
 /** The same client's contact, found for another job, is used again for this long. */
 const REUSE_MS = 90 * 86_400_000;
 
@@ -55,30 +82,28 @@ interface ContactRow {
   contact: Prisma.JsonValue;
   contactMessage: string | null;
   contactAt: Date | null;
+  contactBy: string | null;
 }
 
-const isStale = (at: Date | null) => !at || at.getTime() < Date.now() - STALE_MS;
-
-const savedContact = (value: Prisma.JsonValue): UpworkContact | null =>
+export const savedContact = (value: Prisma.JsonValue | UpworkContact | null | undefined): UpworkContact | null =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? { ...EMPTY_CONTACT, ...(value as unknown as Partial<UpworkContact>) }
     : null;
 
-/** The job's contact as the API sends it. `none`: never looked for. */
+/** The job's own contact as the API sends it. `none`: never looked for. */
 export function contactView(row: ContactRow) {
-  const cutOff = row.contactStatus === 'finding' && isStale(row.contactAt);
   return {
-    status: (cutOff ? 'failed' : (row.contactStatus ?? 'none')) as ContactStatus | 'none',
-    message: cutOff ? 'The search was cut off. Try again.' : row.contactMessage,
-    at: row.contactAt?.toISOString() ?? null,
+    ...searchView({ status: row.contactStatus, message: row.contactMessage, at: row.contactAt, by: row.contactBy }),
     info: savedContact(row.contact),
   };
 }
 
-const reachable = (c: UpworkContact) =>
-  Boolean(c.email || c.phone || c.linkedin || c.companyEmail || c.companyPhone || c.companyLinkedin);
+export const reachable = (c: UpworkContact | null) =>
+  Boolean(c && (c.email || c.phone || c.linkedin || c.companyEmail || c.companyPhone || c.companyLinkedin));
 
-// ------------------------------------------------------------------ the search
+const asJson = (contact: UpworkContact) => contact as unknown as Prisma.InputJsonObject;
+
+// ------------------------------------------------------------------ what is looked for
 
 export interface Lookup {
   name: string | null;
@@ -90,9 +115,9 @@ export interface Lookup {
 }
 
 const words = (name: string | null) => (name ?? '').trim().split(/\s+/).map(squash).filter(Boolean);
-const isFullName = (name: string | null): name is string => words(name).length >= 2;
+export const isFullName = (name: string | null): name is string => words(name).length >= 2;
 /** The same first and last name; a middle name or initial does not matter. */
-const sameName = (a: string, b: string) => {
+export const sameName = (a: string, b: string) => {
   const [x, y] = [words(a), words(b)];
   return x.length > 0 && y.length > 0 && x[0] === y[0] && x.at(-1) === y.at(-1);
 };
@@ -105,10 +130,38 @@ export function resolveLookup(input: Lookup) {
   return { domain, company };
 }
 
-function lookupKey(input: Lookup): string | null {
-  const { domain, company } = resolveLookup(input);
-  const where = domain ?? (company ? `${squashCompany(company)}/${squash(input.country)}` : null);
-  return where ? `${where}|${squash(input.name)}` : null;
+type JobRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkJob.findUnique>>>;
+
+/** The job, with a company or website typed in by hand on its contact. */
+export function lookupOf(job: JobRow): Lookup {
+  const typed = savedContact(job.contact);
+  const manual = typed?.mode === 'manual' ? typed : null;
+  return {
+    name: manual?.name ?? job.clientName,
+    company: manual?.company ?? job.clientCompany,
+    website: manual?.website ?? null,
+    city: job.clientCity,
+    country: job.clientCountry,
+    description: job.description,
+  };
+}
+
+/** What a question to an AI says about the job (`questions.ts`). */
+export function factsOf(job: JobRow): JobFacts {
+  const lookup = lookupOf(job);
+  const { domain, company } = resolveLookup(lookup);
+  return {
+    title: job.title,
+    description: job.description,
+    name: lookup.name,
+    city: job.clientCity,
+    country: job.clientCountry,
+    company,
+    website: domain,
+    industry: job.clientIndustry,
+    companySize: job.clientCompanySize,
+    memberSince: job.clientMemberSince,
+  };
 }
 
 /** "Jane Doe - Founder & CEO - Acme | LinkedIn" → the name, and the rest. */
@@ -117,160 +170,203 @@ function linkedinTitle(title: string) {
   return { name: name.replace(/,.*$/, '').trim(), rest: rest.join(' - ').trim() };
 }
 
-export async function findContact(
-  input: Lookup,
-): Promise<{ status: ContactStatus; contact: UpworkContact; message: string | null }> {
-  const on = contactServices();
-  const contact: UpworkContact = { ...EMPTY_CONTACT, sources: [] };
-  const problems: string[] = [];
-  const add = (source: string) => {
-    if (!contact.sources.includes(source)) contact.sources.push(source);
-  };
-  /** A source that fails is noted, and the others still run. */
-  const attempt = async <T>(work: () => Promise<T>): Promise<T | null> => {
-    try {
-      return await work();
-    } catch (err) {
-      if (!(err instanceof SourceError)) throw err;
-      if (!problems.includes(err.message)) problems.push(err.message);
-      return null;
-    }
-  };
-
-  let { domain, company } = resolveLookup(input);
-  const wanted = input.name;
-  if (!domain && !company && !isFullName(wanted)) {
-    return {
-      status: 'need_info',
-      contact,
-      message: 'The job does not say the client’s company or website. Add one with Manual find.',
-    };
-  }
-  const place = [input.city, input.country].filter(Boolean).join(' ');
-
-  // The company's website, when only its name is known. Another company may have that name.
-  if (!domain && company && on.tavily) {
-    const results = await attempt(() => webSearch(`${company} ${place} official website`));
-    const match = results
-      ?.map((r) => domainOf(r.url))
-      .find((d) => d && !isSharedHost(d) && domainName(d) === squashCompany(company));
-    if (match) {
-      domain = match;
-      contact.sure = false;
-    }
-  }
-
-  /** Takes a person found, or (the same person) what is still missing. */
-  const take = (person: Partial<FoundPerson> & { name: string }, source: string) => {
-    if (contact.name && !sameName(contact.name, person.name)) return;
-    contact.name ??= person.name;
-    contact.title ??= person.title ?? null;
-    contact.email ??= person.email ?? null;
-    contact.phone ??= person.phone ?? null;
-    contact.linkedin ??= person.linkedin ?? null;
-    add(source);
-  };
-  /** The job poster (by their name), else whoever is nearest the top. With a full name, only that person will do. */
-  const best = <T extends { name: string; title: string | null }>(people: T[]): T | undefined => {
-    const isWanted = (p: T) =>
-      isFullName(wanted) ? sameName(p.name, wanted) : Boolean(wanted) && words(p.name)[0] === words(wanted)[0];
-    return people
-      .map((p) => ({ p, score: (isWanted(p) ? 10 : 0) + titleRank(p.title) }))
-      .filter((r) => r.score >= (isFullName(wanted) ? 10 : 1))
-      .sort((a, b) => b.score - a.score)[0]?.p;
-  };
-
-  // 1. The client's own website: free.
-  const site = domain ? await attempt(() => readWebsite(domain!)) : null;
-  if (site && domain) {
-    company ??= site.companyName;
-    const person = best(site.people);
-    if (person) take(person, 'Website');
-    const own = [...new Set([...emailsIn(input.description), ...site.emails])].filter((address) => {
-      const at = address.split('@')[1]!;
-      return at === domain || at.endsWith(`.${domain}`) || isSharedHost(at);
-    });
-    contact.companyEmail = own.find(isGenericEmail) ?? own.find((address) => address !== contact.email) ?? null;
-    contact.companyPhone = site.phones[0] ?? null;
-    contact.companyLinkedin = site.companyLinkedin;
-    if (reachable(contact)) add('Website');
-  }
-  if (isFullName(wanted)) contact.name ??= wanted;
-
-  // 2. LinkedIn, by web search: only what the search results say.
-  const searchLinkedin = async () => {
-    if (!on.tavily || contact.linkedin || (!company && !contact.name)) return;
-    const query = contact.name
-      ? `${contact.name} ${company ?? place}`
-      : `${company} ${wanted ?? ''} founder CEO owner ${place}`;
-    const results = (await attempt(() => webSearch(query, ['linkedin.com']))) ?? [];
-    const at = squashCompany(company);
-    const near = squash(input.city || input.country);
-    const people = results.flatMap((r) => {
-      const linkedin = linkedinUrl(r.url, 'in');
-      const { name, rest } = linkedinTitle(r.title);
-      if (!linkedin || !isFullName(name)) return [];
-      // The profile has to name the company; without one, the place.
-      const needed = at.length >= 3 ? at : near;
-      if (!needed || !squash(`${r.title} ${r.text}`).includes(needed)) return [];
-      return [{ name, title: titleRank(rest) > 0 ? rest.slice(0, 100) : null, linkedin }];
-    });
-    const person = contact.name ? people.find((p) => sameName(p.name, contact.name!)) : best(people);
-    if (person) {
-      take(person, 'Web search');
-      if (!domain) contact.sure = false;
-    }
-    if (!contact.companyLinkedin && at.length >= 3) {
-      const page = results.find((r) => linkedinUrl(r.url, 'company') && squashCompany(linkedinTitle(r.title).name) === at);
-      if (page) {
-        contact.companyLinkedin = linkedinUrl(page.url, 'company');
-        add('Web search');
-      }
-    }
-  };
-  await searchLinkedin();
-
-  // 3. The email, from Hunter.
-  if (on.hunter && !contact.email && (domain || company)) {
-    if (contact.name) {
-      const name = contact.name;
-      const person = await attempt(() => hunterEmail(name, { domain, company }));
-      if (person?.email) take({ ...person, name }, 'Hunter');
-    } else {
-      const found = await attempt(() => hunterCompany({ domain, company }));
-      const person = found ? best(found.people) : undefined;
-      if (found && person) {
-        if (!domain) contact.sure = false;
-        domain ??= found.domain;
-        company ??= found.company;
-        take(person, 'Hunter');
-        await searchLinkedin();
-      }
-    }
-  }
-
-  // 4. The mobile number, from Prospeo: its credits are the scarcest, so last.
-  if (on.prospeo && !contact.phone && isFullName(contact.name) && (domain || company || contact.linkedin)) {
-    const name = contact.name;
-    const person = await attempt(() => prospeoPerson({ name, domain, company, linkedin: contact.linkedin }));
-    if (person && (person.phone || person.email || person.linkedin)) take(person, 'Prospeo');
-  }
-
-  contact.company = company;
-  contact.website = domain ? `https://${domain}` : null;
-  const status: ContactStatus = reachable(contact) ? 'found' : problems.length > 0 ? 'failed' : 'not_found';
-  return { status, contact, message: problems.join(' ') || null };
+/** The job poster (by their name), else whoever is nearest the top. With a full name, only that person will do. */
+function best<T extends { name: string; title: string | null }>(people: T[], wanted: string | null): T | undefined {
+  const isWanted = (p: T) => (isFullName(wanted) ? sameName(p.name, wanted) : Boolean(wanted) && words(p.name)[0] === words(wanted)[0]);
+  return people
+    .map((p) => ({ p, score: (isWanted(p) ? 10 : 0) + titleRank(p.title) }))
+    .filter((r) => r.score >= (isFullName(wanted) ? 10 : 1))
+    .sort((a, b) => b.score - a.score)[0]?.p;
 }
 
-// ------------------------------------------------------------------ the job
+// ------------------------------------------------------------------ one search
+
+interface Search {
+  /** Who is looked for: a person Find LinkedIn suggested, or (null) the job's poster, CEO or founder. */
+  person: UpworkPerson | null;
+  lookup: Lookup;
+  /** What was found before (the job's own contact, or the person's). */
+  contact: UpworkContact;
+  problems: string[];
+  /** A service ran (its credits are read again after). */
+  used: boolean;
+  /** The key the chosen service uses (its owner's credits are spent). */
+  key: UsedKey | null;
+}
+
+function add(contact: UpworkContact, source: string) {
+  if (!contact.sources.includes(source)) contact.sources.push(source);
+}
+
+/** A person found, or (the same person) what is still missing. Another person's details are not taken. */
+function take(search: Search, person: Partial<FoundPerson> & { name: string }, source: string) {
+  const c = search.contact;
+  if (c.name && !sameName(c.name, person.name)) return false;
+  c.name ??= person.name;
+  c.title ??= person.title ?? null;
+  c.email ??= person.email ?? null;
+  c.phone ??= person.phone ?? null;
+  c.linkedin ??= person.linkedin ?? null;
+  add(c, source);
+  return true;
+}
+
+async function attempt<T>(search: Search, userId: string, service: ContactService | null, work: () => Promise<T>): Promise<T | null> {
+  try {
+    if (service) search.used = true;
+    return await work();
+  } catch (error) {
+    if (!(error instanceof SourceError)) throw error;
+    if (!search.problems.includes(error.message)) search.problems.push(error.message);
+    if (error.keyProblem && service && search.key) await keyProblem(search.key, error.message);
+    return null;
+  }
+}
+
+/** The client's website: the company's own email, phone and LinkedIn page, and a person at the top. */
+async function websiteStep(search: Search, userId: string, domain: string) {
+  const site = await attempt(search, userId, null, () => readWebsite(domain));
+  if (!site) return null;
+  const c = search.contact;
+  if (!search.person) {
+    const person = best(site.people, search.lookup.name);
+    if (person) take(search, person, 'Website');
+  }
+  const own = [...new Set([...emailsIn(search.lookup.description), ...site.emails])].filter((address) => {
+    const at = address.split('@')[1]!;
+    return at === domain || at.endsWith(`.${domain}`) || isSharedHost(at);
+  });
+  c.companyEmail ??= own.find(isGenericEmail) ?? own.find((address) => address !== c.email) ?? null;
+  c.companyPhone ??= site.phones[0] ?? null;
+  c.companyLinkedin ??= site.companyLinkedin;
+  if (!search.person && (c.companyEmail || c.companyPhone || c.companyLinkedin)) add(c, 'Website');
+  return site;
+}
+
+/** Tavily: LinkedIn, from what the search results say. */
+async function tavilyStep(search: Search, userId: string, key: string, where: { domain: string | null; company: string | null }) {
+  const c = search.contact;
+  const place = [search.lookup.city, search.lookup.country].filter(Boolean).join(' ');
+  const query = c.name ? `${c.name} ${where.company ?? place}` : `${where.company} ${search.lookup.name ?? ''} founder CEO owner ${place}`;
+  const results = (await attempt(search, userId, 'tavily', () => webSearch(key, query, ['linkedin.com']))) ?? [];
+  const at = squashCompany(where.company);
+  const near = squash(search.lookup.city || search.lookup.country);
+  const people = results.flatMap((r) => {
+    const linkedin = linkedinUrl(r.url, 'in');
+    const { name, rest } = linkedinTitle(r.title);
+    if (!linkedin || !isFullName(name)) return [];
+    // The profile has to name the company; without one, the place.
+    const needed = at.length >= 3 ? at : near;
+    if (!needed || !squash(`${r.title} ${r.text}`).includes(needed)) return [];
+    return [{ name, title: titleRank(rest) > 0 ? rest.slice(0, 100) : null, linkedin }];
+  });
+  const person = c.name ? people.find((p) => sameName(p.name, c.name!)) : best(people, search.lookup.name);
+  if (person) {
+    take(search, person, 'Tavily');
+    if (!where.domain) c.sure = false;
+  }
+  if (!search.person && !c.companyLinkedin && at.length >= 3) {
+    const page = results.find((r) => linkedinUrl(r.url, 'company') && squashCompany(linkedinTitle(r.title).name) === at);
+    if (page) {
+      c.companyLinkedin = linkedinUrl(page.url, 'company');
+      add(c, 'Tavily');
+    }
+  }
+}
+
+/** Why a service has nothing to look with (no credit is spent then), or null. */
+function missing(service: ContactService, search: Search, where: { domain: string | null; company: string | null }): string | null {
+  const c = search.contact;
+  const name = search.person?.name ?? c.name ?? search.lookup.name;
+  if (service === 'prospeo') {
+    if (!isFullName(name)) return 'Prospeo needs a person’s full name. Find LinkedIn first, or use Icypeas or Hunter.';
+    if (!where.domain && !where.company && !c.linkedin) return 'Prospeo needs the person’s company or LinkedIn.';
+    return null;
+  }
+  if (service === 'tavily') return where.company || isFullName(name) ? null : 'Tavily needs the client’s company or a full name.';
+  return where.domain || where.company ? null : `${SERVICE_NAMES[service]} needs the client’s company or website. Add it with the pencil.`;
+}
+
+/** Nothing for the service to add: it is not paid for. */
+function nothingToAdd(service: ContactService, c: UpworkContact): boolean {
+  if (service === 'hunter') return Boolean(c.email);
+  if (service === 'tavily') return Boolean(c.linkedin);
+  if (service === 'prospeo') return Boolean(c.phone);
+  return Boolean(c.email && c.linkedin);
+}
+
+async function serviceStep(search: Search, userId: string, service: ContactService, key: string, where: { domain: string | null; company: string | null }) {
+  const c = search.contact;
+  const name = search.person?.name ?? (isFullName(c.name) ? c.name : null);
+  switch (service) {
+    case 'hunter': {
+      if (name) {
+        const found = await attempt(search, userId, 'hunter', () => hunterEmail(key, name, where));
+        if (found?.email) take(search, { ...found, name }, 'Hunter');
+      } else {
+        const found = await attempt(search, userId, 'hunter', () => hunterCompany(key, where));
+        const person = found ? best(found.people, search.lookup.name) : undefined;
+        if (found && person) {
+          if (!where.domain) c.sure = false;
+          take(search, person, 'Hunter');
+        }
+      }
+      return;
+    }
+    case 'tavily':
+      return tavilyStep(search, userId, key, where);
+    case 'icypeas': {
+      let who = name;
+      if (!who) {
+        const people = (await attempt(search, userId, 'icypeas', () => icypeasPeople(key, where))) ?? [];
+        const person = best(people, search.lookup.name);
+        if (person && take(search, person, 'Icypeas')) who = person.name;
+        if (person && !where.domain) c.sure = false;
+      }
+      const domainOrCompany = where.domain ?? where.company;
+      if (who && domainOrCompany && !c.email) {
+        const email = await attempt(search, userId, 'icypeas', () => icypeasEmail(key, who!, domainOrCompany));
+        if (email) take(search, { name: who, email }, 'Icypeas');
+      }
+      return;
+    }
+    case 'prospeo': {
+      const person = await attempt(search, userId, 'prospeo', () =>
+        prospeoPerson(key, { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin: c.linkedin }),
+      );
+      if (person && (person.phone || person.email || person.linkedin)) take(search, person, 'Prospeo');
+      return;
+    }
+  }
+}
+
+/** What an AI found, kept as "not checked": it fills only what is empty. */
+export function takeDetails(contact: UpworkContact, details: FoundDetails, site: AiSite, forPerson: boolean): boolean {
+  const before = JSON.stringify(contact);
+  if (!forPerson) {
+    if (details.name && (!contact.name || sameName(contact.name, details.name))) contact.name ??= details.name;
+    contact.title ??= details.title;
+  }
+  contact.email ??= details.email;
+  contact.phone ??= details.phone;
+  contact.linkedin ??= details.linkedin;
+  if (!forPerson) {
+    contact.companyEmail ??= details.companyEmail;
+    contact.companyPhone ??= details.companyPhone;
+    contact.companyLinkedin ??= details.companyLinkedin;
+  }
+  const changed = JSON.stringify(contact) !== before;
+  if (changed) add(contact, `${AI_NAMES[site]} (not checked)`);
+  return changed;
+}
+
+// ------------------------------------------------------------------ keeping what was typed
 
 /** What was typed in by hand stays; the search fills in the rest, for the same person only. */
 export function keepManual(before: UpworkContact | null, found: UpworkContact): UpworkContact {
   if (!before || before.mode !== 'manual') return found;
   const same = !before.name || !found.name || sameName(before.name, found.name);
-  const base: UpworkContact = same
-    ? found
-    : { ...found, name: null, title: null, email: null, phone: null, linkedin: null };
+  const base: UpworkContact = same ? found : { ...found, name: null, title: null, email: null, phone: null, linkedin: null };
   const kept = Object.fromEntries(Object.entries(before).filter(([, value]) => value !== null)) as Partial<UpworkContact>;
   return {
     ...base,
@@ -280,105 +376,378 @@ export function keepManual(before: UpworkContact | null, found: UpworkContact): 
   };
 }
 
-const asJson = (contact: UpworkContact) => contact as unknown as Prisma.InputJsonObject;
+// ------------------------------------------------------------------ starting, and ending
 
-/** Marks the job as being searched and returns at once; `done` settles when the search has ended. */
-export async function startFind(id: string, input: FindContactInput): Promise<{ done: Promise<void> }> {
-  const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id } });
-  const before = savedContact(job.contact);
-  const typed = before?.mode === 'manual' ? before : null;
-  const lookup: Lookup = {
-    name: input.name ?? typed?.name ?? job.clientName,
-    company: input.company ?? typed?.company ?? job.clientCompany,
-    website: input.website ?? typed?.website ?? null,
-    city: input.city ?? job.clientCity,
-    country: input.country ?? job.clientCountry,
-    description: job.description,
-  };
-  const startedAt = new Date();
-  const { count } = await prisma.upworkJob.updateMany({
-    where: {
-      id,
-      OR: [
-        { contactStatus: null },
-        { contactStatus: { not: 'finding' } },
-        { contactAt: null },
-        { contactAt: { lt: new Date(startedAt.getTime() - STALE_MS) } },
-      ],
-    },
-    data: { contactStatus: 'finding', contactMessage: null, contactAt: startedAt },
-  });
-  if (count === 0) throw new ConflictError('This job’s contact is being looked for already.');
+export interface StartContactInput {
+  service?: SearchService | null;
+  personId?: string | null;
+  via?: 'api' | 'tab' | null;
+  /** Search again, though a contact of this client was found for another job. */
+  again?: boolean;
+  /** The key to use this one time (`keys/key-access.ts`); left out: the user's choice. */
+  keyId?: string | null;
+}
 
-  // Only while it is still this search's turn: a contact saved by hand meanwhile wins.
-  const finish = (data: Prisma.UpworkJobUpdateManyMutationInput) =>
-    prisma.upworkJob.updateMany({
-      where: { id, contactStatus: 'finding', contactAt: startedAt },
-      data: { ...data, contactAt: new Date() },
+export interface Started {
+  /** A question for the AI in a new tab: the website hands its id to betaU. */
+  task: { id: string; site: AiSite } | null;
+  /** Settles when a search run here has ended (the tests wait on it). */
+  done: Promise<void>;
+}
+
+const NOTHING_RUNS: Started = { task: null, done: Promise.resolve() };
+
+/** Called when a search ends, for the user who started it (Telegram); set by `telegram/upwork-alerts.ts`. */
+export const searchHooks: {
+  ended?: (event: { userId: string; jobId: string; kind: 'contact' | 'linkedin'; status: SearchStatus; title: string }) => Promise<void>;
+} = {};
+
+export async function searchEnded(userId: string, jobId: string, kind: 'contact' | 'linkedin', status: SearchStatus) {
+  if (!searchHooks.ended || (status !== 'found' && status !== 'not_found')) return;
+  const job = await prisma.upworkJob.findUnique({ where: { id: jobId }, select: { title: true } });
+  await searchHooks.ended({ userId, jobId, kind, status, title: job?.title ?? '' }).catch((error: unknown) =>
+    logger.warn({ why: error instanceof Error ? error.message : String(error) }, 'Upwork: a search alert was not sent'),
+  );
+}
+
+/** Where a search is kept: the job's own contact, or one person's. */
+interface Target {
+  jobId: string;
+  personId: string | null;
+  /** When it started: only that search may end it (a newer one wins). */
+  at: string;
+}
+
+/** Ends a search: what was found, and where it stands. A contact typed in meanwhile, or a newer search, wins. */
+export async function endContact(
+  target: Target,
+  outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null },
+): Promise<boolean> {
+  if (!target.personId) {
+    const data: Prisma.UpworkJobUpdateManyMutationInput = {
+      contactStatus: outcome.status,
+      contactMessage: outcome.message,
+      contactBy: outcome.by,
+      contactAt: new Date(),
+      ...(outcome.contact ? { contact: asJson(outcome.contact) } : {}),
+    };
+    const { count } = await prisma.upworkJob.updateMany({
+      where: { id: target.jobId, contactStatus: 'finding', contactAt: new Date(target.at) },
+      data,
     });
+    return count === 1;
+  }
+  return withJobLock(target.jobId, async (tx, job) => {
+    const people = peopleOf(job.people);
+    const person = people.find((p) => p.id === target.personId);
+    if (!person || person.contact.status !== 'finding' || person.contact.at !== target.at) return false;
+    person.contact = {
+      status: outcome.status,
+      message: outcome.message,
+      at: new Date().toISOString(),
+      by: outcome.by,
+      info: outcome.contact ?? person.contact.info,
+    };
+    await tx.upworkJob.update({ where: { id: target.jobId }, data: { people: peopleJson(people) } });
+    return true;
+  });
+}
 
-  const run = async () => {
-    try {
-      const key = lookupKey(lookup);
-      // Found for another job of this client: used again, at no cost. Asking again for the same job searches anew.
-      if (key && !job.contactStatus) {
-        const other = await prisma.upworkJob.findFirst({
-          where: { contactKey: key, contactStatus: 'found', contactAt: { gt: new Date(Date.now() - REUSE_MS) }, id: { not: id } },
-          orderBy: { contactAt: 'desc' },
-          select: { contact: true },
-        });
-        const known = other ? savedContact(other.contact) : null;
-        if (known?.mode === 'easy') {
-          await finish({
-            contactStatus: 'found',
-            contact: asJson(known),
-            contactMessage: 'Already found for another job of this client.',
+/** The website's company details, from a person's search, onto the job's own contact (never over what is there). */
+async function companyDetails(jobId: string, found: UpworkContact) {
+  if (!found.companyEmail && !found.companyPhone && !found.companyLinkedin) return;
+  await withJobLock(jobId, async (tx, job) => {
+    if (job.contactStatus === 'finding') return;
+    const contact = savedContact(job.contact) ?? { ...EMPTY_CONTACT, sources: [] };
+    contact.companyEmail ??= found.companyEmail;
+    contact.companyPhone ??= found.companyPhone;
+    contact.companyLinkedin ??= found.companyLinkedin;
+    add(contact, 'Website');
+    await tx.upworkJob.update({
+      where: { id: jobId },
+      data: {
+        contact: asJson(contact),
+        ...(job.contactStatus ? {} : { contactStatus: 'found', contactAt: new Date(), contactBy: 'website' }),
+      },
+    });
+  });
+}
+
+/** Marks the search started (the job's own contact, or one person's), unless one runs already. */
+export async function claimContact(jobId: string, personId: string | null, by: string): Promise<{ target: Target; person: UpworkPerson | null; before: UpworkContact | null } | null> {
+  const at = new Date();
+  if (!personId) {
+    const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
+    if (isRunning({ status: job.contactStatus, message: job.contactMessage, at: job.contactAt, by: job.contactBy })) return null;
+    const { count } = await prisma.upworkJob.updateMany({
+      where: { id: jobId, contactStatus: job.contactStatus, contactAt: job.contactAt },
+      data: { contactStatus: 'finding', contactMessage: null, contactAt: at, contactBy: by },
+    });
+    return count === 1 ? { target: { jobId, personId: null, at: at.toISOString() }, person: null, before: savedContact(job.contact) } : null;
+  }
+  return withJobLock(jobId, async (tx, job) => {
+    const people = peopleOf(job.people);
+    const person = people.find((p) => p.id === personId);
+    if (!person) throw new NotFoundError('No such person on this job.');
+    if (isRunning(person.contact)) return null;
+    person.contact = { ...person.contact, status: 'finding', message: null, at: at.toISOString(), by };
+    await tx.upworkJob.update({ where: { id: jobId }, data: { people: peopleJson(people) } });
+    return { target: { jobId, personId, at: at.toISOString() }, person, before: person.contact.info };
+  });
+}
+
+/**
+ * Starts Find contact info for the job (`jobId`: the shared job) by `userId`,
+ * with their chosen service or AI. Returns at once; a second click while one
+ * runs waits for that one.
+ */
+export async function startContact(userId: string, jobId: string, input: StartContactInput): Promise<Started> {
+  const choices = await upworkChoices(userId);
+  const service = input.service ?? choices.defaultService;
+  if (!service) throw new BadRequestError('Choose a service for Find contact info first.');
+  const personId = input.personId ?? null;
+
+  if (isAiSite(service)) {
+    const key = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[service], input.keyId);
+    const via = input.via ?? (key ? 'api' : 'tab');
+    if (via === 'tab') {
+      const { startTabSearch } = await import('./ai-tasks.js');
+      return startTabSearch(userId, jobId, { kind: 'contact', site: service, personId });
+    }
+    const claimed = await claimContact(jobId, personId, byText(service, 'api'));
+    if (!claimed) return NOTHING_RUNS;
+    const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
+    const question = contactQuestion(factsOf(job), claimed.person ? personFacts(claimed.person, job) : null);
+    const done = (async () => {
+      if (!key) {
+        await endContact(claimed.target, { status: 'failed', message: `No ${AI_NAMES[service]} API key on My profile.`, by: byText(service, 'key') });
+        return;
+      }
+      try {
+        let answer = await askWithWebSearch(service, key.key, [{ role: 'user', text: question }]);
+        let details = parseContactAnswer(answer);
+        if (!details) {
+          answer = await askWithWebSearch(service, key.key, [
+            { role: 'user', text: question },
+            { role: 'assistant', text: answer },
+            { role: 'user', text: FIX_QUESTION },
+          ]);
+          details = parseContactAnswer(answer);
+        }
+        afterUse(key, AI_KEY_SERVICE[service], userId);
+        const status = await applyDetails(claimed.target, claimed.before, details, service, byText(service, 'api'));
+        await searchEnded(userId, jobId, 'contact', status);
+      } catch (error) {
+        const keyFailed = error instanceof AiKeyError;
+        if (keyFailed) await keyProblem(key, error.message);
+        const message = error instanceof AiKeyError || error instanceof AiError ? error.message : 'The search failed. Try again.';
+        if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, jobId }, 'Find contact info with an AI failed');
+        await endContact(claimed.target, { status: 'failed', message, by: byText(service, keyFailed ? 'key' : 'api') });
+      }
+    })().catch((error: unknown) => logger.error({ err: error, jobId }, 'Find contact info could not be saved'));
+    return { task: null, done };
+  }
+
+  // Picked or chosen before the search is claimed: a key that cannot be used is a 400, not a failed search.
+  const owned = await keyToUse(userId, 'upwork', service, input.keyId);
+  const claimed = await claimContact(jobId, personId, service);
+  if (!claimed) return NOTHING_RUNS;
+  const done = runService(userId, claimed, service, input.again === true, owned).catch((error: unknown) =>
+    logger.error({ err: error, jobId }, 'Find contact info could not be saved'),
+  );
+  return { task: null, done };
+}
+
+export function personFacts(person: UpworkPerson, job: JobRow): PersonFacts {
+  return { name: person.name, title: person.title, company: person.company ?? factsOf(job).company, linkedin: person.linkedin };
+}
+
+/** An AI's answer onto the job's contact or the person's. Returns where it stands. */
+export async function applyDetails(
+  target: Target,
+  before: UpworkContact | null,
+  details: FoundDetails | null,
+  site: AiSite,
+  by: string,
+): Promise<SearchStatus> {
+  if (!details) {
+    await endContact(target, { status: 'failed', message: `${AI_NAMES[site]}’s answer was not the JSON asked for. Try again.`, by });
+    return 'failed';
+  }
+  const contact: UpworkContact = { ...EMPTY_CONTACT, ...(before ?? {}), sources: [...(before?.sources ?? [])], mode: before?.mode ?? 'easy' };
+  const changed = takeDetails(contact, details, site, Boolean(target.personId));
+  const status: SearchStatus = reachable(contact) ? 'found' : 'not_found';
+  await endContact(target, {
+    status,
+    message: changed ? `From ${AI_NAMES[site]}: check the details before using them.` : `${AI_NAMES[site]} found nothing new.`,
+    by,
+    contact,
+  });
+  return status;
+}
+
+async function runService(
+  userId: string,
+  claimed: { target: Target; person: UpworkPerson | null; before: UpworkContact | null },
+  service: ContactService,
+  again: boolean,
+  owned: ResolvedKey | null,
+) {
+  const { target, person, before } = claimed;
+  try {
+    const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: target.jobId } });
+    const lookup = lookupOf(job);
+    let { domain, company } = resolveLookup(lookup);
+    if (person?.company && !company) company = person.company;
+    const search: Search = {
+      person,
+      lookup,
+      contact: { ...EMPTY_CONTACT, ...(before ?? {}), sources: [...(before?.sources ?? [])], mode: 'easy', sure: before?.sure ?? true },
+      problems: [],
+      used: false,
+      key: owned,
+    };
+    if (person) {
+      search.contact.name = person.name;
+      search.contact.title ??= person.title;
+      search.contact.linkedin ??= person.linkedin;
+    }
+
+    // Another job of this client: what was found there, at no cost (the job's own contact only).
+    const key = job.clientKey || clientKey(job);
+    if (!person && !again && key && !reachable(before)) {
+      const other = await prisma.upworkJob.findFirst({
+        where: {
+          clientKey: key,
+          contactStatus: 'found',
+          contactAt: { gt: new Date(Date.now() - REUSE_MS) },
+          id: { not: target.jobId },
+          contact: { path: ['mode'], equals: 'easy' },
+        },
+        orderBy: { contactAt: 'desc' },
+        select: { contact: true },
+      });
+      const known = savedContact(other?.contact ?? null);
+      if (known) {
+        search.contact = { ...known, sources: [...known.sources], mode: 'easy' };
+        if (nothingToAdd(service, search.contact)) {
+          await endContact(target, {
+            status: 'found',
+            message: 'Already found for another job of this client.',
+            by: service,
+            contact: keepManual(before, search.contact),
           });
+          await prisma.upworkJob.update({ where: { id: target.jobId }, data: { clientKey: key } });
+          await searchEnded(userId, target.jobId, 'contact', 'found');
           return;
         }
       }
-      const result = await findContact(lookup);
-      if (result.status !== 'found' && before && reachable(before)) {
-        await finish({
-          contactStatus: 'found',
-          contactMessage: ['Nothing new was found.', result.message].filter(Boolean).join(' '),
-        });
-        return;
-      }
-      const contact = keepManual(before, result.contact);
-      await finish({
-        contactStatus: result.status,
-        contact: asJson(contact),
-        contactMessage: result.message,
-        // A contact kept by hand is this job's own: never used for another.
-        contactKey: contact.mode === 'easy' ? key : null,
-      });
-    } catch (err) {
-      logger.error({ err, jobId: id }, 'Find contact failed');
-      await finish({ contactStatus: 'failed', contactMessage: 'The search failed. Try again.' });
     }
-  };
-  return { done: run().catch((err: unknown) => logger.error({ err, jobId: id }, 'Find contact could not be saved')) };
+
+    // 1. The client's website: free. For a person, only when the job's own contact never read it.
+    const jobContact = savedContact(job.contact);
+    if (domain && (!person || !jobContact?.sources.includes('Website'))) {
+      const site = await websiteStep(search, userId, domain);
+      company ??= site?.companyName ?? null;
+      if (person && site) await companyDetails(target.jobId, search.contact);
+    }
+
+    // 2. The chosen service, with the key chosen (own, provided by an admin, or a user's) — when it has something to look with and to add.
+    const why = missing(service, search, { domain, company });
+    let message: string | null = null;
+    let status: SearchStatus | null = null;
+    if (!owned) {
+      message = `Add your ${SERVICE_NAMES[service]} key on My profile.`;
+      status = 'need_info';
+    } else if (why) {
+      message = why;
+      status = 'need_info';
+    } else if (!nothingToAdd(service, search.contact)) {
+      if (!domain && company && service === 'tavily') {
+        // The company's website, when only its name is known. Another company may have that name.
+        const results = await attempt(search, userId, 'tavily', () => webSearch(owned.key, `${company} official website`));
+        const match = results?.map((r) => domainOf(r.url)).find((d) => d && !isSharedHost(d) && domainName(d) === squashCompany(company));
+        if (match) {
+          domain = match;
+          search.contact.sure = false;
+        }
+      }
+      await serviceStep(search, userId, service, owned.key, { domain, company });
+    }
+    if (search.used && owned) afterUse(owned, service, userId);
+
+    search.contact.company = person ? null : company;
+    search.contact.website = person ? null : domain ? `https://${domain}` : null;
+    if (person) {
+      search.contact.companyEmail = null;
+      search.contact.companyPhone = null;
+      search.contact.companyLinkedin = null;
+    }
+    const found = reachable(search.contact);
+    const problems = search.problems.join(' ') || null;
+    status ??= found ? 'found' : problems ? 'failed' : 'not_found';
+    if (status !== 'found' && found) status = 'found';
+    if (status !== 'found' && reachable(before)) {
+      await endContact(target, { status: 'found', message: ['Nothing new was found.', message ?? problems].filter(Boolean).join(' '), by: service });
+      await searchEnded(userId, target.jobId, 'contact', 'found');
+      return;
+    }
+    await endContact(target, {
+      status,
+      message: message ?? problems,
+      by: service,
+      contact: keepManual(before, search.contact),
+    });
+    if (!person && key) await prisma.upworkJob.update({ where: { id: target.jobId }, data: { clientKey: key } });
+    await searchEnded(userId, target.jobId, 'contact', status);
+  } catch (error) {
+    logger.error({ err: error, jobId: target.jobId }, 'Find contact info failed');
+    await endContact(target, { status: 'failed', message: 'The search failed. Try again.', by: service });
+  }
 }
 
-/** The contact typed in by hand. All empty: the contact is removed. */
-export async function saveContact(id: string, input: SaveContactInput): Promise<void> {
-  const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id }, select: { contact: true } });
-  const contact: UpworkContact = {
-    ...EMPTY_CONTACT,
-    ...input,
-    sources: [...new Set([...(savedContact(job.contact)?.sources ?? []), 'By hand'])],
-    mode: 'manual',
-  };
+// ------------------------------------------------------------------ typed in by hand
+
+const typedContact = (before: UpworkContact | null, input: Partial<UpworkContact>): UpworkContact => ({
+  ...EMPTY_CONTACT,
+  ...input,
+  sources: [...new Set([...(before?.sources ?? []), 'By hand'])],
+  mode: 'manual',
+});
+
+/** The job's own contact, typed in by hand. All empty: the contact is removed. */
+export async function saveContact(jobId: string, input: SaveContactInput): Promise<void> {
+  const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId }, select: { contact: true } });
+  const contact = typedContact(savedContact(job.contact), input);
   const empty = Object.values(input).every((value) => !value);
   await prisma.upworkJob.update({
-    where: { id },
+    where: { id: jobId },
     data: {
       contact: empty ? Prisma.DbNull : asJson(contact),
       contactStatus: empty ? null : reachable(contact) ? 'found' : 'not_found',
       contactMessage: null,
-      contactKey: null,
+      contactBy: empty ? null : 'manual',
       contactAt: empty ? null : new Date(),
     },
+  });
+}
+
+/** One person's contact, typed in by hand (email, phone, LinkedIn, title). */
+export async function savePersonContact(
+  jobId: string,
+  personId: string,
+  input: Pick<SaveContactInput, 'title' | 'email' | 'phone' | 'linkedin'>,
+): Promise<void> {
+  await withJobLock(jobId, async (tx, job) => {
+    const people = peopleOf(job.people);
+    const person = people.find((p) => p.id === personId);
+    if (!person) throw new NotFoundError('No such person on this job.');
+    const empty = Object.values(input).every((value) => !value);
+    const contact = typedContact(person.contact.info, { name: person.name, ...input });
+    person.contact = empty
+      ? { ...NO_CONTACT }
+      : { status: reachable(contact) ? 'found' : 'not_found', message: null, at: new Date().toISOString(), by: 'manual', info: contact };
+    if (input.title) person.title = input.title;
+    await tx.upworkJob.update({ where: { id: jobId }, data: { people: peopleJson(people) } });
   });
 }

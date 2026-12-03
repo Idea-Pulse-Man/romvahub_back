@@ -28,6 +28,7 @@ describe('reading the description', () => {
   it('finds the client’s own website and company', () => {
     expect(ownWebsite(REAL)).toBe('appsbuiltwithai.com');
     expect(companyByDomain(REAL, 'appsbuiltwithai.com')).toBe('Apps Built With AI');
+    expect(ownWebsite('Apps Built With AI (https://appsbuiltwithai.com/) builds apps.')).toBe('appsbuiltwithai.com');
     expect(ownWebsite('Our website is https://www.acme.co.uk/shop and it is slow.')).toBe('acme.co.uk');
     expect(ownWebsite('Please fix https://acme.com/cart today', 'Acme, Inc.')).toBe('acme.com');
   });
@@ -40,6 +41,33 @@ describe('reading the description', () => {
     expect(ownWebsite('About us: https://www.linkedin.com/company/acme and https://docs.google.com/d/1')).toBeNull();
     expect(ownWebsite('Our platform integrates with https://hubspot.com.')).toBeNull();
   });
+
+  it.each([
+    'About us: https://acme.com/',
+    'About us: acme.com',
+    'Our website:\nhttps://acme.com',
+    'About Us\nA small studio. Learn more at https://acme.com',
+    'Similar to our current website: https://acme.com',
+    'For reference, our website is https://acme.com',
+    'Here are two reference projects:\n1. https://x1.com\n2. https://x2.com\n\nAbout us: https://acme.com/',
+    'Our website (https://acme.com) needs a checkout. Reference: https://x1.com',
+  ])('the client’s own: %j', (text) => expect(ownWebsite(text)).toBe('acme.com'));
+
+  it.each([
+    'Reference project: https://x1.com',
+    'References:\nhttps://x1.com\nhttps://x2.com',
+    'Reference sites\n\nWebsite: https://x1.com',
+    'Example website: https://x1.com',
+    'Sites we like\n- https://x1.com',
+    'Our website should look like https://x1.com',
+    'Our app needs the same design as https://x1.com',
+    'Our previous project: https://x1.com',
+    'Our client’s website: https://x1.com',
+    'We are working with https://x1.com',
+    'About us: we build apps.\nReference project: https://x1.com',
+    'Our platform: ASP.NET, Node.js and socket.io',
+    'Write to our company: jobs@acme.com',
+  ])('a reference or someone else’s, ignored: %j', (text) => expect(ownWebsite(text)).toBeNull());
 
   it('checks emails, phones and LinkedIn links', () => {
     expect(goodEmail('Jane@Acme.com')).toBe('jane@acme.com');

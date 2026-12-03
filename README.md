@@ -1600,6 +1600,7 @@ stops when it expires or is revoked, or when its user is suspended or loses Upwo
 owner. In order:
 
 1. The client's own website, when the description says which it is (`ownWebsite`): up to 4 pages, no key needed.
+   "About us: …" and "Our website: …" are theirs; reference projects, examples, competitors, past work and tools are ignored.
 2. Tavily (`TAVILY_API_KEY`): the company's website by its name, and public LinkedIn links from search results.
 3. Hunter (`HUNTER_API_KEY`): the email.
 4. Prospeo (`PROSPEO_API_KEY`): the mobile number. 10 credits each, so only when no number was found.

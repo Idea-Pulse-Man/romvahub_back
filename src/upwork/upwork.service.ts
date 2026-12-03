@@ -352,13 +352,22 @@ export async function ownIds(actor: UpworkActor) {
 export async function listUpworkUsers() {
   const rows = await prisma.user.findMany({
     where: { OR: [{ upworkRole: { not: 'NONE' } }, { superAdmin: true }, { upworkJobs: { some: {} } }] },
-    select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } },
+    select: {
+      id: true,
+      email: true,
+      status: true,
+      upworkRole: true,
+      superAdmin: true,
+      profile: { select: { firstName: true, lastName: true } },
+    },
     orderBy: { email: 'asc' },
   });
   return rows.map((row) => ({
     id: row.id,
     email: row.email,
     name: [row.profile?.firstName, row.profile?.lastName].filter(Boolean).join(' ') || row.email,
+    /** May use Upwork now (and so have a token); off: only its saved jobs are left. */
+    active: row.status === 'ACTIVE' && (row.superAdmin || row.upworkRole !== 'NONE'),
   }));
 }
 

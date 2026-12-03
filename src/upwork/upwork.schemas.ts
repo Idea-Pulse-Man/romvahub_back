@@ -99,6 +99,15 @@ export const DeleteUpworkJobsSchema = z.object({
 
 export const UpworkJobIdParamsSchema = z.object({ id: z.uuid('Not a valid job id.') });
 
+export const CreateUpworkTokenSchema = z.object({
+  /** The Upwork user whose jobs the token saves. */
+  userId: z.uuid(),
+  label: z.string().trim().max(100).default(''),
+  expiresInDays: z.coerce.number().int().min(1).max(365).default(90),
+});
+
+export const UpworkTokenIdParamsSchema = z.object({ id: z.uuid('Not a valid token id.') });
+
 export const UpworkDashboardQuerySchema = z.object({
   /** How many days the per-day chart covers. */
   days: z.coerce.number().int().min(7).max(90).default(30),
@@ -111,4 +120,5 @@ export type SaveUpworkJobsInput = z.infer<typeof SaveUpworkJobsSchema>;
 export type ListUpworkJobsQuery = z.infer<typeof ListUpworkJobsQuerySchema>;
 export type UpdateUpworkJobInput = z.infer<typeof UpdateUpworkJobSchema>;
 export type DeleteUpworkJobsInput = z.infer<typeof DeleteUpworkJobsSchema>;
+export type CreateUpworkTokenInput = z.infer<typeof CreateUpworkTokenSchema>;
 export type UpworkDashboardQuery = z.infer<typeof UpworkDashboardQuerySchema>;

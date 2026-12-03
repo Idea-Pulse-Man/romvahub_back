@@ -4,6 +4,7 @@ import type { UserRole } from './auth.schemas.js';
 import { ACCESS_COOKIE } from './cookies.js';
 import { verifyAccessToken } from './tokens.js';
 import { assertTokenRoute, isProfileToken, resolveProfileToken } from './profile-tokens.js';
+import { assertUpworkTokenRoute, isUpworkToken, resolveUpworkToken } from '../upwork/upwork-tokens.js';
 import { prisma } from '../prisma.js';
 import { atLeast, openWithoutRemote, type Area, type AreaLevel } from './access.js';
 
@@ -22,6 +23,8 @@ declare global {
         /** Signed in with a Profile token (the extension, the agent): it acts as this Profile only. */
         profileId?: string;
         tokenId?: string;
+        /** Signed in with an Upwork token (betaU): it saves this user's Upwork jobs only. */
+        upworkTokenId?: string;
       };
     }
   }
@@ -58,6 +61,25 @@ export const requireAuth: RequestHandler = (req: Request, _res: Response, next: 
           upwork: 'none',
           profileId: identity.profileId,
           tokenId: identity.tokenId,
+        };
+        next();
+      })
+      .catch(next);
+    return;
+  }
+
+  // An Upwork token (betaU), before any cookie too: User level in Upwork, whatever its account is.
+  if (bearer && isUpworkToken(bearer)) {
+    resolveUpworkToken(bearer)
+      .then((identity) => {
+        assertUpworkTokenRoute(req);
+        req.user = {
+          id: identity.userId,
+          email: identity.email,
+          role: 'user',
+          remote: 'none',
+          upwork: 'user',
+          upworkTokenId: identity.tokenId,
         };
         next();
       })

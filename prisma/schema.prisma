@@ -152,6 +152,8 @@ model User {
   notificationsReceived Notification[] @relation("NotificationRecipient")
   notificationsSent     Notification[] @relation("NotificationSender")
   upworkJobs            UpworkJob[]
+  upworkTokens          UpworkToken[] @relation("UpworkTokenUser")
+  upworkTokensCreated   UpworkToken[] @relation("UpworkTokenCreator")
 
   @@map("users")
 }
@@ -214,6 +216,28 @@ model UpworkJob {
   @@index([createdAt])
   @@index([deletedAt])
   @@map("upwork_jobs")
+}
+
+/// What the betaU extension signs in with: made by an Upwork Admin for one
+/// Upwork user, whose jobs it saves and nothing else (`upwork/upwork-tokens.ts`).
+/// Only the SHA-256 digest is stored; the token is shown once.
+model UpworkToken {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @db.Uuid
+  user        User      @relation("UpworkTokenUser", fields: [userId], references: [id], onDelete: Cascade)
+  label       String    @default("")
+  tokenHash   String    @unique
+  /// The token's first characters ("rmu_AbC1…"), to tell tokens apart in the list.
+  prefix      String
+  createdById String?   @db.Uuid
+  createdBy   User?     @relation("UpworkTokenCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
+  lastUsedAt  DateTime?
+  expiresAt   DateTime
+  revokedAt   DateTime?
+
+  @@index([userId])
+  @@map("upwork_tokens")
 }
 
 /// Refresh tokens are stored hashed and rotated on every use. A token that is

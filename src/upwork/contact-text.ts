@@ -79,37 +79,79 @@ const SHARED_HOSTS =
 
 export const isSharedHost = (domain: string) => SHARED_HOSTS.test(domain);
 
-/** Written before a link: it is the client's own website. */
+/** Written before a link: it is the client's own website. What follows it, up to the link, has to agree. */
 const OWN_BEFORE =
-  /\b(about (us|the company|our company)|our (current |existing |main |live )?(web ?site|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|my (current |existing )?(web ?site|site|company|business|store|shop|app|startup|agency)|we are|we're|who we are|(company|client) ?(web ?site|site|url|name)?\s*[:–-]|web ?site\s*[:–-]|visit us)[^.!?\n]{0,40}$/i;
-/** Written before a link: someone else's. */
-const OTHER_BEFORE =
-  /\b(like|similar|examples?|inspir\w*|competitors?|references?|clone|such as|e\.?g|using|use|integrat\w*|api|scrap\w*|crawl\w*|extract\w*|data from|see|check out|from|via|migrat\w*|docs?|documentation|tools?|templates?|themes?|plugins?|demo)\b[^.!?\n]{0,40}$/i;
+  /\b(about (?:us|the company|our company|the client)|(?:our|my) (?:own |current |existing |main |live |company(?:['’]s)? |business )?(?:web ?site|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|we are|we['’]re|who we are|(?:company|client) ?(?:web ?site|site|url|name)?\s*[:–-]|(?:web ?site|homepage)(?: url| link)?\s*[:–-]|(?:visit|find|check) us(?: out)?|(?:learn|read|see|find out) more(?: about us)?)(?![\p{L}])([^.!?\n]{0,40}|\s*[:–-]?\s*\n\s*)$/iu;
+/** Written near a link: someone else's (a reference project, an example, a competitor, a tool). */
+const OTHER =
+  /\b(like|similar|same|examples?|samples?|inspir\w*|competitors?|references?|reference[ds]|clones?|cop(?:y|ies) of|replicat?\w*|based on|model+ed|look and feel|design of|style of|such as|e\.?g|using|use|integrat\w*|api|scrap\w*|crawl\w*|extract\w*|data from|check out|from|via|migrat\w*|docs?|documentation|tools?|templates?|themes?|plugins?|demo|portfolio|love|admire|(?:built|made|designed|developed|powered|hosted) (?:by|on|with|in)|(?:previous|past|recent|earlier|finished|completed) (?:projects?|work|clients?|builds?))\b/i;
+const OTHER_BEFORE = new RegExp(`${OTHER.source}[^.!?\\n]{0,40}$`, 'i');
+/** "Our client's website", "a partner's site": not the one who posted the job. */
+const SOMEONES = /\b(?:(?:our|my|a|the|their) (?:clients?|customers?|partners?)(?:['’]s?)?|(?:clients?|customers?|partners?)['’]s?)\s[^.!?\n]{0,30}$/i;
+/** "We are working with https://…": what they do, not who they are. */
+const DOING = /^\s*(?:\w+ly |now |also )?\w+ing\b/i;
+/** A label naming what the links under it are: "References:", "Example websites", "Sites we like:". */
+const OTHER_HEADING = /\b(?:references?|examples?|samples?|inspirations?|competitors?|similar|(?:we|i) like|portfolio|previous|past)\b/i;
+const OWN_HEADING = /^\W*(?:about (?:us|the company|our company|the client)|who we are|our company|company (?:info|information|overview|description)|the company)\b/i;
 /** "Acme (https://acme.com) builds…": the sentence goes on about the company itself. */
 const OWN_AFTER =
   /^[/)\]\s,]*(is|are|builds?|helps?|provides?|offers?|makes?|develops?|creates?|runs?|operates?|specializes?|specialises?|connects?|delivers?|has|sells?)\b/i;
+/** "Our website: acme.com": without "https://" only right after such a label, since "Node.js" and "Socket.io" look the same. */
+const BARE_AFTER = /\b(?:about us|web ?site|site|homepage|web ?page|url|domain|(?:visit|find) us)(?: (?:is|at|here|url|link))*\s*[:(–-]?\s*$/i;
+
+/** "Tools Direct (" before toolsdirect.com: the name is left out, since its words ("Tools", "Built With") say nothing about whose link it is. */
+function withoutName(before: string, core: string): { named: boolean; before: string } {
+  if (core.length < 3 || !squash(before).endsWith(core)) return { named: false, before };
+  let start = before.length;
+  while (start > 0 && squash(before.slice(start)) !== core) start -= 1;
+  return { named: true, before: before.slice(0, start) };
+}
+
+/** The headings the text at `index` stands under: the paragraph's first line, and the short line alone above it. */
+function headingsAt(text: string, index: number): string[] {
+  const paragraphs = text.slice(0, index).split(/\n[^\S\n]*\n/);
+  const first = (paragraphs.at(-1) ?? '').trimStart().split('\n')[0]!;
+  const above = (paragraphs.at(-2) ?? '').trim();
+  const isTitle = (line: string) => line.length > 0 && line.length <= 60 && !line.includes('\n') && !/[.!?]$|https?:/.test(line);
+  const label = /^[^:]{2,50}:/.exec(first)?.[0] ?? (paragraphs.at(-1)!.trimStart().includes('\n') && isTitle(first) ? first : '');
+  return [label, isTitle(above) ? above : ''].filter(Boolean);
+}
 
 /**
  * The client's own website in a job's description, or null. A link only counts
- * when the text says it is theirs, since many descriptions also link to
- * examples, tools and competitors.
+ * when the text says it is theirs ("About us: …", "Our website: …"), since many
+ * descriptions also link to reference projects, examples, tools and competitors.
  */
 export function ownWebsite(description: string, company?: string | null): string | null {
   const name = squashCompany(company);
-  const links = [...description.matchAll(/\bhttps?:\/\/[^\s<>"')\]]+|\bwww\.[^\s<>"')\]]+/gi)];
+  const links = description.matchAll(
+    /\bhttps?:\/\/[^\s<>"')\]]+|\bwww\.[^\s<>"')\]]+|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|ai|app|dev|tech|agency|studio|shop|store|us|uk|ca|au|de|fr|nl|eu)\b(?![@\w-])(?:\/[^\s<>"')\]]*)?/gi,
+  );
   let best: { domain: string; score: number } | null = null;
   for (const link of links) {
     const domain = domainOf(link[0].replace(/[.,;:!?]+$/, ''));
-    if (!domain || isSharedHost(domain)) continue;
-    const before = description.slice(Math.max(0, link.index - 100), link.index);
-    const after = description.slice(link.index + link[0].length, link.index + link[0].length + 40);
+    if (!domain || isSharedHost(domain) || /^(?:asp\.net|socket\.io)$/.test(domain)) continue;
     const core = domainName(domain);
-    // "We are building a clone like https://…": what stands between "we are" and the link decides.
+    const { named, before } = withoutName(description.slice(Math.max(0, link.index - 100), link.index), core);
+    const line = before.slice(before.lastIndexOf('\n') + 1);
+    const after = description.slice(link.index + link[0].length, link.index + link[0].length + 40);
+    const headings = headingsAt(description, link.index);
+    const underOther = headings.some((heading) => OTHER_HEADING.test(heading));
     const own = OWN_BEFORE.exec(before);
+    const label = own?.[1] ?? '';
+    // "We are building a clone like https://…": what stands between "we are" and the link decides.
+    const between = own?.[2] ?? '';
+    // "our website" says whose it is; "website:" alone is theirs only when nothing around it says otherwise.
+    const said = /\b(?:our|my|us|we)\b/i.test(label);
+    const others = OTHER.test(between) || SOMEONES.test(before) || (/^we\b/i.test(label) && DOING.test(between));
     let score = 0;
     if (name.length >= 3 && core === name) score = 4;
-    else if (own && !OTHER_BEFORE.test(own[0].slice(own[1]!.length))) score = 3;
-    else if (!OTHER_BEFORE.test(before) && core.length >= 3 && squash(before).endsWith(core) && OWN_AFTER.test(after)) score = 2;
+    else if (others) score = 0;
+    else if (own && (said || !(OTHER_BEFORE.test(line) || underOther))) score = 3;
+    else if (OTHER_BEFORE.test(before) || underOther) score = 0;
+    else if (named && OWN_AFTER.test(after)) score = 2;
+    else if (headings.some((heading) => OWN_HEADING.test(heading))) score = 1;
+    if (score < 4 && !/^(?:https?:|www\.)/i.test(link[0]) && !(score === 3 && BARE_AFTER.test(before))) score = 0;
     if (score > 0 && (!best || score > best.score)) best = { domain, score };
   }
   return best?.domain ?? null;

@@ -13,6 +13,7 @@ import { NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, startFind } from './contact.service.js';
+import { companyByDomain, ownWebsite } from './contact-text.js';
 import type {
   FindContactInput,
   ListUpworkJobsQuery,
@@ -92,8 +93,29 @@ type JobRow = Prisma.UpworkJobGetPayload<{
   include: { user: { select: { id: true; email: true; profile: { select: { firstName: true; lastName: true } } } } };
 }>;
 
+/**
+ * The client's company and website: typed in by hand, read by betaU, written in
+ * the description ("Apps Built With AI (https://…)"), or found by Find contact
+ * when it was sure. Text rules only, and worked out here, so jobs saved before
+ * have it too.
+ */
+export function clientCompany(
+  row: { description: string; clientCompany: string | null },
+  found: { company: string | null; website: string | null; sure: boolean; mode: string } | null,
+) {
+  const typed = found?.mode === 'manual' ? found : null;
+  const sure = found?.sure ? found : null;
+  const site = ownWebsite(row.description, row.clientCompany);
+  return {
+    company:
+      typed?.company || row.clientCompany || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
+    website: typed?.website || site || sure?.website || null,
+  };
+}
+
 function toJob(row: JobRow, { full }: { full: boolean }) {
   const name = [row.user.profile?.firstName, row.user.profile?.lastName].filter(Boolean).join(' ');
+  const contact = contactView(row);
   return {
     id: row.id,
     upworkId: row.upworkId,
@@ -127,14 +149,14 @@ function toJob(row: JobRow, { full }: { full: boolean }) {
       paymentVerified: row.clientPaymentVerified,
       memberSince: row.clientMemberSince,
       name: row.clientName,
-      company: row.clientCompany,
+      ...clientCompany(row, contact.info),
       avgHourly: row.clientAvgHourly,
       hours: row.clientHours,
       industry: row.clientIndustry,
       companySize: row.clientCompanySize,
     },
     /** Find contact: where it stands, and what was found. */
-    contact: contactView(row),
+    contact,
     status: row.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
     notes: row.notes,
     source: row.source,

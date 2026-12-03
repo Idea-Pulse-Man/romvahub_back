@@ -146,6 +146,15 @@ describe('Upwork jobs', () => {
     }
   });
 
+  it('reads the company from the description when betaU found none', async () => {
+    const bidder = await upworkUser();
+    const description = 'Apps Built With AI (https://appsbuiltwithai.com/) builds web and mobile apps.';
+    await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('1', { description }), job('2')] }).expect(200);
+    const list = await bidder.agent.get('/api/upwork/jobs').query({ sort: 'oldest' }).expect(200);
+    expect(list.body.items[0].client).toMatchObject({ company: 'Apps Built With AI', website: 'appsbuiltwithai.com' });
+    expect(list.body.items[1].client).toMatchObject({ company: null, website: null });
+  });
+
   it('shows each user only their own jobs, and the Upwork Admin all of them', async () => {
     const a = await upworkUser();
     const b = await upworkUser();

@@ -1638,6 +1638,42 @@ after each use (Hunter `GET /v2/account`, Tavily `GET /usage`, Prospeo `GET /acc
 `subscription-information` with its account's email, DeepSeek's balance). The person who clicks pays with
 their own keys. `HUNTER_API_KEY`, `TAVILY_API_KEY` and `PROSPEO_API_KEY` are not read any more.
 
+**Keys for every user, shared, picked** (`src/keys/`). Remote users save their own AI keys too
+(Preferences → My API keys), through `/api/me` (the website's sign-in only):
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/api/me/keys` | Own keys (last 4, credits, `shareWith`, `lastUsedBy`/`lastUsedAt`), the keys usable per area, the picks (`choices`, with `fellBack`), `shareChoices`, `remoteAi` |
+| `PUT` / `PATCH` / `DELETE` | `/api/me/keys/:service` | `{ key, accountEmail?, shareWith? }` / `{ shareWith }` / removed |
+| `POST` | `/api/me/keys/:service/refresh` | Reads its credits again |
+| `PUT` | `/api/me/key-choices/:service` | `{ keyId \| null }`: the key used for this service |
+| `PUT` | `/api/me/remote-ai` | `{ ai \| null }`: the AI romva's Resumes, cover letters and answers use for this user |
+| `GET` | `/api/me/usable-keys?area=&service=` | The keys a search may pick |
+| `GET` | `/api/admin/keys` | The users this admin controls, with their keys |
+| `PUT` / `DELETE` | `/api/admin/keys/:userId/:service` | Adds or replaces / removes a controlled user's key |
+| `POST` | `/api/admin/keys/:userId/:service/refresh` | Reads its credits again |
+
+- **Shared by an admin:** `shareWith` is `me`, `remote`, `upwork` or `all`. Only an admin of the area shares
+  with it; only the Super Admin or an admin of both areas with `all`. A shared key reaches a user only while
+  its owner is still an active admin of that area; when admin is taken away it goes back to `me`.
+- **Picked by the user** (`user_key_choices`): without a pick, the user's own key, else the newest provided
+  one. A picked key that is removed or stops being shared falls back, and `/api/me/keys` says so.
+- **Controlled by an admin:** off for every Remote Admin and Upwork Admin until the Super Admin turns on
+  `users.canControlKeys` (`PATCH /api/admin/users/:id { canControlKeys }`, Super Admin only, admins only).
+  Then the admin manages and uses the keys of their area's users (an Upwork Admin: Upwork users' keys, for
+  Upwork work only); the Super Admin always may. A user's key is used only when picked: Find LinkedIn and
+  Find contact info take `keyId`. Its credits are the owner's; the owner sees who used it last.
+- **Remote:** `resolveAiConfig(userId)` uses the user's AI (`users.remoteAi`, else the server's provider) with
+  their picked key; with none, the server's AI Settings and the `.env`, as before.
+- **Deleting accounts:** the Super Admin only (`DELETE /api/admin/users/:id` is 403 for an area admin, who
+  suspends instead). The account's keys and picks go with it.
+
+**Live jobs** (`src/upwork/live.ts`). `GET /api/upwork/jobs/live` is a Server-Sent Events stream for the
+website and the Qt app (not betaU's token): `event: jobs` with `{ events: [{ kind, id, userId }] }`, `kind`
+being `new`, `updated`, `trashed`, `restored` or `deleted`, for the user's own jobs (the Upwork Admin:
+everyone's). The page reads the rows itself through `/api/upwork/jobs`. A ping comment every 25 seconds keeps
+Caddy from closing it; the signals live in memory (one server process).
+
 **Find LinkedIn** (`src/upwork/linkedin.service.ts`). The user's preferred AI searches the web for the client
 who posted the job, or the owner, CEO or co-founder of their company, and suggests up to 5 people, each
 `strong` or `possible` with a reason (`upwork_jobs.people`). The question and the answer are JSON

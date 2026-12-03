@@ -14,6 +14,8 @@ export interface AuthUser {
   role: UserRole;
   /** The Super Admin: also makes and revokes Profile tokens (the Tokens page). */
   superAdmin: boolean;
+  /** Has the Keys page: the Super Admin, or an admin the Super Admin allowed (`keys/key-access.ts`). */
+  canControlKeys: boolean;
   /** The account's level in each business area (`access.ts`). Both `none`: waiting for access. */
   remote: AreaLevel;
   upwork: AreaLevel;
@@ -37,7 +39,7 @@ export interface AuthResult extends IssuedTokens {
   user: AuthUser;
 }
 
-type AccountRow = AccessRow & { id: string; email: string; createdAt: Date };
+type AccountRow = AccessRow & { id: string; email: string; createdAt: Date; canControlKeys?: boolean };
 
 function toAuthUser(user: AccountRow): AuthUser {
   return {
@@ -45,6 +47,8 @@ function toAuthUser(user: AccountRow): AuthUser {
     email: user.email,
     role: toApiRole(user.role),
     superAdmin: user.superAdmin,
+    canControlKeys:
+      user.superAdmin || (Boolean(user.canControlKeys) && (user.role === 'ADMIN' || user.upworkRole === 'ADMIN')),
     ...accessOf(user),
     createdAt: user.createdAt.toISOString(),
   };

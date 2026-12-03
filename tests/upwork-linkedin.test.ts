@@ -1,0 +1,276 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encryptSecret } from '../src/crypto/secret-box.js';
+import { prisma } from '../src/prisma.js';
+import { AiKeyError, providers, type Turn } from '../src/ai/web-search/index.js';
+import { startLinkedin } from '../src/upwork/linkedin.service.js';
+import { checkSilentWatches, watchHooks } from '../src/upwork/watch.js';
+import { tokenHooks } from '../src/upwork/upwork-tokens.js';
+import { parseLinkedinAnswer, realProfile } from '../src/upwork/questions.js';
+import { createUser, request, type TestUser } from './helpers.js';
+
+async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
+  const user = await createUser();
+  await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: level } });
+  await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
+  return user;
+}
+
+const DESCRIPTION = 'Apps Built With AI (https://appsbuiltwithai.com/) builds apps. About us: https://appsbuiltwithai.com/';
+
+let n = 0;
+function job(overrides: Record<string, unknown> = {}) {
+  n += 1;
+  return {
+    upworkId: `~02${String(n).padStart(16, '0')}`,
+    url: `https://www.upwork.com/jobs/~02${String(n).padStart(16, '0')}`,
+    title: 'React developer',
+    description: DESCRIPTION,
+    clientName: 'Justin',
+    clientCity: 'Atlanta',
+    clientCountry: 'United States',
+    ...overrides,
+  };
+}
+
+const person = (name: string, linkedin: string, extra: Record<string, unknown> = {}) => ({
+  name,
+  title: 'Founder & CEO',
+  company: 'Apps Built With AI',
+  location: 'Atlanta',
+  linkedin,
+  match: 'strong',
+  reason: 'same company and city',
+  source: 'https://appsbuiltwithai.com/about',
+  ...extra,
+});
+
+const answerWith = (people: unknown[]) => JSON.stringify({ people });
+
+describe('reading an AI’s answer', () => {
+  it('keeps real profiles with a reason, and drops made-up ones', () => {
+    expect(realProfile('https://www.linkedin.com/in/...')).toBeNull();
+    expect(realProfile('https://www.linkedin.com/in/username')).toBeNull();
+    expect(realProfile('https://linkedin.com/in/jane-doe-1a2b?trk=x')).toBe('https://www.linkedin.com/in/jane-doe-1a2b');
+    expect(realProfile('https://www.linkedin.com/company/acme')).toBeNull();
+    const found = parseLinkedinAnswer(
+      'Here you go:\n```json\n' +
+        answerWith([
+          person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c'),
+          person('Made Up', 'https://www.linkedin.com/in/...'),
+          person('No Reason', 'https://www.linkedin.com/in/noreason', { reason: '' }),
+          person('Sam Poe', 'linkedin.com/in/sampoe', { match: 'maybe', source: 'not a page' }),
+        ]) +
+        '\n```',
+    );
+    expect(found).toEqual([
+      expect.objectContaining({ name: 'Jane Doe', match: 'strong', linkedin: 'https://www.linkedin.com/in/jane-doe-4b2a1c' }),
+      expect.objectContaining({ name: 'Sam Poe', match: 'possible', source: null, linkedin: 'https://www.linkedin.com/in/sampoe' }),
+    ]);
+    expect(parseLinkedinAnswer('I could not find anyone.')).toBeNull();
+    expect(parseLinkedinAnswer('{"people": []}')).toEqual([]);
+  });
+});
+
+describe('Find LinkedIn', () => {
+  let user: TestUser;
+  let questions: Turn[][];
+  let replies: string[];
+
+  beforeEach(async () => {
+    questions = [];
+    replies = [];
+    providers.chatgpt = {
+      ask: async (_key, turns) => {
+        questions.push(turns);
+        return replies.shift() ?? answerWith([]);
+      },
+      check: async () => ({}),
+    };
+    user = await upworkUser();
+  });
+  afterEach(() => {
+    delete providers.chatgpt;
+    vi.restoreAllMocks();
+  });
+
+  const giveKey = (userId: string, service = 'openai') =>
+    prisma.userServiceKey.create({ data: { userId, service, keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234' } });
+  const save = async (who: TestUser, data: Record<string, unknown> = {}) =>
+    (await who.agent.post('/api/upwork/jobs').send({ jobs: [job(data)] }).expect(200)).body.jobs[0].id as string;
+  const jobOf = async (id: string) => (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+  const view = async (id: string, who: TestUser = user) => (await who.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body;
+  const find = async (id: string, input = {}) => {
+    await (await startLinkedin(user.id, await jobOf(id), { ai: 'chatgpt', ...input })).done;
+    return view(id);
+  };
+
+  it('asks the preferred AI with the user’s key, and shows the people to the job’s users only', async () => {
+    await giveKey(user.id);
+    await user.agent.put('/api/upwork/me').send({ preferredAi: 'chatgpt' }).expect(200);
+    const id = await save(user);
+    replies.push(answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c'), person('Invented', 'https://www.linkedin.com/in/...')]));
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({}).expect(202);
+    expect(started.body.linkedin).toMatchObject({ service: 'chatgpt', via: 'api' });
+    expect(['finding', 'found']).toContain(started.body.linkedin.status);
+    await vi.waitFor(async () => expect((await view(id)).linkedin.status).toBe('found'));
+    const seen = await view(id);
+    expect(seen.people).toEqual([
+      expect.objectContaining({ name: 'Jane Doe', match: 'strong', foundBy: 'ChatGPT', right: false, contact: expect.objectContaining({ status: 'none' }) }),
+    ]);
+    // The question is JSON, and the job's text is in it as data; never the user's notes.
+    const question = JSON.parse(questions[0]![0]!.text);
+    expect(question).toMatchObject({ task: 'find_linkedin', client: { name: 'Justin', city: 'Atlanta', company: 'Apps Built With AI', website: 'appsbuiltwithai.com' } });
+
+    const other = await upworkUser();
+    const otherId = await save(other, { upworkId: seen.upworkId, url: seen.url });
+    expect((await view(otherId, other)).people).toHaveLength(1);
+    const stranger = await upworkUser();
+    expect(JSON.stringify((await stranger.agent.get('/api/upwork/jobs').expect(200)).body)).not.toContain('jane-doe-4b2a1c');
+  });
+
+  it('asks once more for an answer that is not JSON, then says the search failed', async () => {
+    await giveKey(user.id);
+    const id = await save(user);
+    replies.push('Sorry, here is what I found: Jane.', answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]));
+    expect((await find(id)).linkedin.status).toBe('found');
+    expect(questions[1]!.map((turn) => turn.role)).toEqual(['user', 'assistant', 'user']);
+
+    replies.push('no json', 'still no json');
+    const failed = await find(id, { again: true });
+    expect(failed.linkedin).toMatchObject({ status: 'failed', message: 'ChatGPT’s answer was not the JSON asked for. Try again.' });
+    expect(failed.people).toHaveLength(1);
+  });
+
+  it('offers a new tab when the key fails, and notes it on My profile', async () => {
+    await giveKey(user.id);
+    providers.chatgpt = { ask: async () => { throw new AiKeyError('The OpenAI API account has no credit left.'); }, check: async () => ({}) };
+    const seen = await find(await save(user));
+    expect(seen.linkedin).toMatchObject({ status: 'failed', message: 'The OpenAI API account has no credit left.', retryInTab: true });
+    const me = await user.agent.get('/api/upwork/me').expect(200);
+    expect(me.body.keys.find((k: { service: string }) => k.service === 'openai').problem).toBe('The OpenAI API account has no credit left.');
+  });
+
+  it('uses the people found for another job of the same client, with no AI asked', async () => {
+    await giveKey(user.id);
+    replies.push(answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]));
+    await find(await save(user));
+    const second = await find(await save(user));
+    expect(second.linkedin).toMatchObject({ status: 'found', message: 'Found for another job of this client.' });
+    expect(second.people).toHaveLength(1);
+    expect(questions).toHaveLength(1);
+  });
+
+  it('needs an AI, and something to look for', async () => {
+    const id = await save(user);
+    await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({}).expect(400);
+    const empty = await save(user, { description: '', clientName: null, clientCity: null, clientCountry: null });
+    const seen = await find(empty);
+    expect(seen.linkedin).toMatchObject({ status: 'need_info' });
+    expect(questions).toHaveLength(0);
+  });
+});
+
+describe('an AI in a new tab (betaU)', () => {
+  const tokenFor = async (admin: TestUser, user: TestUser) =>
+    (await admin.agent.post('/api/upwork/tokens').send({ userId: user.id }).expect(201)).body.token as string;
+
+  it('gives betaU the question by its id, and takes the answer in', async () => {
+    const admin = await upworkUser('ADMIN');
+    const user = await upworkUser();
+    const other = await upworkUser();
+    const bearer = { Authorization: `Bearer ${await tokenFor(admin, user)}` };
+    const otherBearer = { Authorization: `Bearer ${await tokenFor(admin, other)}` };
+    const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job()] }).expect(200)).body.jobs[0].id as string;
+
+    // No key for Gemini: a new tab.
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ ai: 'gemini' }).expect(202);
+    expect(started.body.linkedin).toMatchObject({ status: 'finding', service: 'gemini', via: 'tab' });
+    const task = started.body.task as { id: string; site: string };
+    expect(task.site).toBe('gemini');
+
+    await request().get(`/api/upwork/ai-tasks/${task.id}`).set(otherBearer).expect(404);
+    const read = await request().get(`/api/upwork/ai-tasks/${task.id}`).set(bearer).expect(200);
+    expect(read.body).toMatchObject({ id: task.id, site: 'gemini', kind: 'linkedin', attempt: 1 });
+    expect(JSON.parse(read.body.question)).toMatchObject({ task: 'find_linkedin' });
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.linkedin.message).toBe('Asking Gemini in a new window…');
+
+    const again = await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: 'not json' }).expect(200);
+    expect(again.body).toMatchObject({ again: true });
+    const done = await request()
+      .post(`/api/upwork/ai-tasks/${task.id}/answer`)
+      .set(bearer)
+      .send({ answer: answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]) })
+      .expect(200);
+    expect(done.body).toEqual({ done: true, status: 'found' });
+    const seen = (await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body;
+    expect(seen.linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'tab' });
+    expect(seen.people[0]).toMatchObject({ name: 'Jane Doe', foundBy: 'Gemini' });
+    await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: '{}' }).expect(409);
+  });
+
+  it('says why the tab could not ask, and gives the search up when betaU never takes it', async () => {
+    const user = await upworkUser();
+    const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job()] }).expect(200)).body.jobs[0].id as string;
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({ service: 'claude' }).expect(202);
+    expect(started.body.contact).toMatchObject({ status: 'finding', via: 'tab' });
+    // The page without betaU gives it up.
+    await user.agent.post(`/api/upwork/ai-tasks/${started.body.task.id}/failed`).send({ reason: 'Claude is not signed in. Sign in at https://claude.ai/login' }).expect(204);
+    const seen = (await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body;
+    expect(seen.contact).toMatchObject({ status: 'failed', message: 'Claude is not signed in. Sign in at (link)' });
+
+    // betaU never took this one: after 2 minutes it shows as given up.
+    const next = await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ ai: 'deepseek' }).expect(202);
+    expect(next.body.task).toBeTruthy();
+    await prisma.upworkJob.update({ where: { id: await (async () => (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId)() }, data: { linkedinAt: new Date(Date.now() - 3 * 60_000) } });
+    const later = (await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body;
+    expect(later.linkedin).toMatchObject({ status: 'failed', message: 'betaU did not take the search. Is betaU signed in, with its Chrome open?' });
+  });
+
+  it('lets betaU’s token reach only its routes', async () => {
+    const admin = await upworkUser('ADMIN');
+    const user = await upworkUser();
+    const bearer = { Authorization: `Bearer ${await tokenFor(admin, user)}` };
+    const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job()] }).expect(200)).body.jobs[0].id as string;
+    await request().get(`/api/upwork/jobs/${id}`).set(bearer).expect(403);
+    await request().post(`/api/upwork/jobs/${id}/linkedin/find`).set(bearer).send({ ai: 'gemini' }).expect(403);
+    await request().post('/api/upwork/watch').set(bearer).send({ watching: true }).expect(204);
+    await user.agent.post('/api/upwork/watch').send({ watching: true }).expect(400);
+  });
+});
+
+describe('betaU’s watch', () => {
+  afterEach(() => {
+    delete watchHooks.stopped;
+    delete tokenHooks.signedOut;
+  });
+
+  it('says when it stops by itself, goes quiet, or is signed out', async () => {
+    const stopped = vi.fn(async () => undefined);
+    const signedOut = vi.fn(async () => undefined);
+    watchHooks.stopped = stopped;
+    tokenHooks.signedOut = signedOut;
+    const admin = await upworkUser('ADMIN');
+    const user = await upworkUser();
+    const made = (await admin.agent.post('/api/upwork/tokens').send({ userId: user.id }).expect(201)).body;
+    const bearer = { Authorization: `Bearer ${made.token}` };
+
+    await request().post('/api/upwork/watch').set(bearer).send({ watching: true }).expect(204);
+    await request().post('/api/upwork/watch').set(bearer).send({ watching: false, byUser: true }).expect(204);
+    expect(stopped).not.toHaveBeenCalled();
+    await request().post('/api/upwork/watch').set(bearer).send({ watching: true }).expect(204);
+    await request().post('/api/upwork/watch').set(bearer).send({ watching: false, reason: 'the watched tab was closed' }).expect(204);
+    expect(stopped).toHaveBeenCalledWith({ userId: user.id, reason: 'the watched tab was closed' });
+
+    await request().post('/api/upwork/watch').set(bearer).send({ watching: true }).expect(204);
+    await prisma.upworkToken.update({ where: { id: made.item.id }, data: { watchSeenAt: new Date(Date.now() - 20 * 60_000) } });
+    expect(await checkSilentWatches()).toBe(1);
+    expect(await checkSilentWatches()).toBe(0);
+    expect(stopped).toHaveBeenCalledTimes(2);
+
+    await admin.agent.delete(`/api/upwork/tokens/${made.item.id}`).expect(204);
+    await request().post('/api/upwork/watch').set(bearer).send({ watching: true }).expect(401);
+    await request().post('/api/upwork/watch').set(bearer).send({ watching: true }).expect(401);
+    await vi.waitFor(() => expect(signedOut).toHaveBeenCalledTimes(1));
+    expect(signedOut).toHaveBeenCalledWith({ userId: user.id, reason: 'its token was revoked' });
+  });
+});

@@ -9,6 +9,7 @@ import { startJobCheckBackfill } from './bids/job-check-backfill.js';
 import { startMailSync } from './mail/mail-sync.js';
 import { startTelegramBot } from './telegram/link.js';
 import { startUpworkTrash } from './upwork/trash.js';
+import { startWatchCheck } from './upwork/watch.js';
 
 const app = createApp();
 
@@ -32,6 +33,8 @@ const server = app.listen(env.PORT, () => {
   startTelegramBot();
   // Every hour: Upwork jobs in the Trash for 5 days are removed for good.
   startUpworkTrash();
+  // betaU watches with no word for 15 minutes: "betaU stopped" (Telegram).
+  startWatchCheck();
 });
 
 /**

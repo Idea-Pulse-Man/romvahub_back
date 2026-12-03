@@ -18,12 +18,16 @@ import { NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
-import { contactView, saveContact, startFind } from './contact.service.js';
+import { contactView, saveContact, savePersonContact, startContact, type Started } from './contact.service.js';
 import { companyByDomain, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
+import { linkedinView, markPerson, removePerson, startLinkedin } from './linkedin.service.js';
+import { peopleOf, personView } from './people.js';
 import type {
   FindContactInput,
+  FindLinkedinInput,
   ListUpworkJobsQuery,
+  PersonContactInput,
   SaveContactInput,
   SaveUpworkJobsInput,
   UpdateUpworkJobInput,
@@ -168,8 +172,12 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
       industry: row.clientIndustry,
       companySize: row.clientCompanySize,
     },
-    /** Find contact: where it stands, and what was found. */
+    /** Find contact info for the job's poster, CEO or founder: where it stands, and what was found. */
     contact,
+    /** Find LinkedIn: where it stands. */
+    linkedin: linkedinView(row),
+    /** The people Find LinkedIn suggested, each with their own contact. Shared by the job's users. */
+    people: peopleOf(row.people).map(personView),
     status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
     notes: link.notes,
     source: link.source,
@@ -395,16 +403,44 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
   return toJob(row, { full: true });
 }
 
-/** Starts Find contact and answers with the job, its `contact.status` now `finding`. */
+/** The job after a search started: `task` is a question for the AI in a new tab, for the page to hand betaU. */
+async function started(actor: UpworkActor, id: string, run: Started) {
+  return { ...(await getJob(actor, id)), task: run.task, done: run.done };
+}
+
+/** Starts Find contact info (the clicking user's keys); the job's or the person's `status` is now `finding`. */
 export async function findJobContact(actor: UpworkActor, id: string, input: FindContactInput) {
   const link = await findOwned(actor, id);
-  await startFind(link.jobId, input);
-  return getJob(actor, id);
+  return started(actor, id, await startContact(actor.id, link.jobId, input));
+}
+
+/** Starts Find LinkedIn with the user's AI. */
+export async function findJobLinkedin(actor: UpworkActor, id: string, input: FindLinkedinInput) {
+  const link = await findOwned(actor, id);
+  return started(actor, id, await startLinkedin(actor.id, link.jobId, input));
 }
 
 export async function saveJobContact(actor: UpworkActor, id: string, input: SaveContactInput) {
   const link = await findOwned(actor, id);
   await saveContact(link.jobId, input);
+  return getJob(actor, id);
+}
+
+export async function markJobPerson(actor: UpworkActor, id: string, personId: string, right: boolean) {
+  const link = await findOwned(actor, id);
+  await markPerson(link.jobId, personId, right);
+  return getJob(actor, id);
+}
+
+export async function removeJobPerson(actor: UpworkActor, id: string, personId: string) {
+  const link = await findOwned(actor, id);
+  await removePerson(link.jobId, personId);
+  return getJob(actor, id);
+}
+
+export async function saveJobPersonContact(actor: UpworkActor, id: string, personId: string, input: PersonContactInput) {
+  const link = await findOwned(actor, id);
+  await savePersonContact(link.jobId, personId, input);
   return getJob(actor, id);
 }
 

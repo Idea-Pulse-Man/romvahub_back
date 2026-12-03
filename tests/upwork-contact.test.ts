@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { env } from '../src/env.js';
+import { encryptSecret } from '../src/crypto/secret-box.js';
 import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
+import { providers } from '../src/ai/web-search/index.js';
 import { companyByDomain, goodEmail, goodPhone, linkedinUrl, ownWebsite, readPage } from '../src/upwork/contact-text.js';
-import { markdownToHtml, web } from '../src/upwork/contact-sources.js';
-import { startFind } from '../src/upwork/contact.service.js';
+import { icypeasWait, markdownToHtml, web } from '../src/upwork/contact-sources.js';
+import { startContact, type StartContactInput } from '../src/upwork/contact.service.js';
 import { createUser, type TestUser } from './helpers.js';
 
 // No network: the client's website is this map, the services are `answers`.
 const pages = new Map<string, string>();
 
-const NOTHING = { name: null, company: null, website: null, city: null, country: null };
 
 /** The real first job (Dec 2): its description as betaU saved it. */
 const REAL = `Summary
@@ -107,13 +107,10 @@ describe('reading the description', () => {
   });
 });
 
-describe('Find contact', () => {
+describe('Find contact info', () => {
   let user: TestUser;
   let asked: string[];
   let answers: Record<string, { status?: number; body: unknown }>;
-  const keys = { HUNTER_API_KEY: env.HUNTER_API_KEY, TAVILY_API_KEY: env.TAVILY_API_KEY, PROSPEO_API_KEY: env.PROSPEO_API_KEY };
-  const setKeys = (value: string | undefined) =>
-    Object.assign(env, { HUNTER_API_KEY: value, TAVILY_API_KEY: value, PROSPEO_API_KEY: value });
 
   beforeEach(async () => {
     pages.clear();
@@ -123,14 +120,14 @@ describe('Find contact', () => {
       return { finalUrl: url, html };
     });
     vi.spyOn(web, 'rendered').mockResolvedValue(null);
+    Object.assign(icypeasWait, { everyMs: 1, maxMs: 2_000 });
     asked = [];
     answers = {};
-    setKeys(undefined);
     vi.stubGlobal('fetch', async (input: string) => {
       const url = new URL(input);
       const path = url.hostname + url.pathname;
-      // Signing in looks up the address's place: not part of this.
-      if (url.hostname !== 'ipwho.is') asked.push(path);
+      // Signing in looks up the address's place; a used key's credits are read again after: not part of this.
+      if (url.hostname !== 'ipwho.is' && !/\/(account|usage|account-information|subscription-information)$/.test(url.pathname)) asked.push(path);
       const answer = answers[path] ?? { body: {} };
       return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 });
     });
@@ -141,96 +138,101 @@ describe('Find contact', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    Object.assign(env, keys);
+    Object.assign(icypeasWait, { everyMs: 3_000, maxMs: 60_000 });
   });
+
+  const giveKey = (userId: string, service: string, key = 'test-key-1234') =>
+    prisma.userServiceKey.create({ data: { userId, service, keyEncrypted: encryptSecret(key), last4: key.slice(-4) } });
 
   let n = 0;
   /** A job, and this user's copy of it: the copy's id (the API's). */
-  const addJob = async (data: Record<string, unknown> = {}) => {
+  const addJob = async (data: Record<string, unknown> = {}, owner: TestUser = user) => {
     n += 1;
     const row = await prisma.upworkJob.create({
       data: { upworkId: `~01${n}`, url: 'https://www.upwork.com/jobs/~01', title: 'Job', description: REAL, clientCountry: 'United States', clientCity: 'Atlanta', ...data },
     });
-    const link = await prisma.upworkJobUser.create({ data: { userId: user.id, jobId: row.id } });
+    const link = await prisma.upworkJobUser.create({ data: { userId: owner.id, jobId: row.id } });
     return link.id;
   };
   const jobOf = async (id: string) => (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
-  const find = async (id: string, input = {}) => {
-    await (await startFind(await jobOf(id), { ...NOTHING, ...input })).done;
-    return (await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.contact;
+  const view = async (id: string, who: TestUser = user) => (await who.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body;
+  const find = async (id: string, input: StartContactInput, who: TestUser = user) => {
+    await (await startContact(who.id, await jobOf(id), input)).done;
+    return (await view(id, who)).contact;
   };
 
-  it('reads the client’s website with no keys at all', async () => {
+  it('reads the client’s website first, for free, and says when the service has no key', async () => {
     pages.set('https://appsbuiltwithai.com/', '<a href="mailto:hello@appsbuiltwithai.com">Mail</a><a href="tel:+14045550134">Call</a><p>a@stranger.com</p>');
     const id = await addJob();
-    const before = await user.agent.get(`/api/upwork/jobs/${id}`).expect(200);
-    expect(before.body.contact).toEqual({ status: 'none', message: null, at: null, info: null });
-    const contact = await find(id);
-    expect(contact.status).toBe('found');
+    expect((await view(id)).contact).toMatchObject({ status: 'none', message: null, info: null });
+    const contact = await find(id, { service: 'hunter' });
+    expect(contact).toMatchObject({ status: 'found', message: 'Add your Hunter key on My profile.', service: 'hunter' });
     expect(contact.info).toMatchObject({
-      name: null,
       company: 'Apps Built With AI',
       website: 'https://appsbuiltwithai.com',
       companyEmail: 'hello@appsbuiltwithai.com',
       companyPhone: '+14045550134',
       sources: ['Website'],
-      sure: true,
-      mode: 'easy',
     });
     expect(asked).toEqual([]);
   });
 
-  it('goes on to web search, Hunter and Prospeo, for the same person', async () => {
-    setKeys('test-key');
+  it('runs only the chosen service, with the clicking user’s own key', async () => {
+    await giveKey(user.id, 'hunter');
     pages.set('https://appsbuiltwithai.com/', '<p>Hi</p>');
-    answers['api.tavily.com/search'] = {
-      body: {
-        results: [
-          { title: 'Sam Poe - Founder - Other Firm | LinkedIn', url: 'https://www.linkedin.com/in/sampoe', content: 'Other Firm' },
-          { title: 'Jane Doe - Founder & CEO - Apps Built With AI | LinkedIn', url: 'https://www.linkedin.com/in/janedoe?x=1', content: '' },
-        ],
-      },
+    answers['api.hunter.io/v2/domain-search'] = {
+      body: { data: { domain: 'appsbuiltwithai.com', emails: [{ first_name: 'Jane', last_name: 'Doe', value: 'jane@appsbuiltwithai.com', position: 'Founder & CEO' }] } },
     };
-    answers['api.hunter.io/v2/email-finder'] = { body: { data: { first_name: 'Jane', last_name: 'Doe', email: 'jane@appsbuiltwithai.com', position: 'CEO' } } };
-    answers['api.prospeo.io/enrich-person'] = {
-      body: { error: false, person: { full_name: 'Jane Doe', mobile: { revealed: true, mobile: '+1 404-555-0199' }, email: { revealed: false, email: 'j***@x.com' } } },
-    };
-    const contact = await find(await addJob());
-    expect(contact.info).toMatchObject({
-      name: 'Jane Doe',
-      title: 'Founder & CEO - Apps Built With AI',
-      linkedin: 'https://www.linkedin.com/in/janedoe',
-      email: 'jane@appsbuiltwithai.com',
-      phone: '+1 404-555-0199',
-      sources: ['Web search', 'Hunter', 'Prospeo'],
-      sure: true,
-    });
+    const contact = await find(await addJob(), { service: 'hunter' });
+    expect(contact.info).toMatchObject({ name: 'Jane Doe', title: 'Founder & CEO', email: 'jane@appsbuiltwithai.com', sources: ['Hunter'] });
+    expect(asked).toEqual(['api.hunter.io/v2/domain-search']);
 
     // Another job of the same client: the same contact, with nothing asked.
     asked = [];
-    const again = await find(await addJob());
-    expect(again).toMatchObject({ status: 'found', info: { email: 'jane@appsbuiltwithai.com' } });
+    const again = await find(await addJob(), { service: 'hunter' });
+    expect(again).toMatchObject({ status: 'found', message: 'Already found for another job of this client.', info: { email: 'jane@appsbuiltwithai.com' } });
     expect(asked).toEqual([]);
   });
 
-  it('does not take another person’s number, and says when credits are gone', async () => {
-    setKeys('test-key');
-    answers['api.hunter.io/v2/email-finder'] = { status: 429, body: {} };
+  it('spends nothing when the service has nothing to look with', async () => {
+    await giveKey(user.id, 'prospeo');
+    const contact = await find(await addJob({ description: 'Fix my app.', clientName: 'Allan' }), { service: 'prospeo' });
+    expect(contact).toMatchObject({ status: 'need_info', message: 'Prospeo needs a person’s full name. Find LinkedIn first, or use Icypeas or Hunter.' });
+    expect(asked).toEqual([]);
+  });
+
+  it('Icypeas: the CEO with LinkedIn, then the email', async () => {
+    await giveKey(user.id, 'icypeas');
+    answers['app.icypeas.com/api/find-people'] = {
+      body: { success: true, leads: [{ firstname: 'Jane', lastname: 'Doe', lastJobTitle: 'CEO', profileUrl: 'https://www.linkedin.com/in/janedoe' }] },
+    };
+    answers['app.icypeas.com/api/email-search'] = { body: { success: true, item: { _id: 'abc', status: 'NONE' } } };
+    answers['app.icypeas.com/api/bulk-single-searchs/read'] = {
+      body: { success: true, items: [{ status: 'FOUND', results: { emails: [{ email: 'jane@appsbuiltwithai.com', certainty: 'ultra_sure' }] } }] },
+    };
+    const contact = await find(await addJob(), { service: 'icypeas' });
+    expect(contact.info).toMatchObject({ name: 'Jane Doe', linkedin: 'https://www.linkedin.com/in/janedoe', email: 'jane@appsbuiltwithai.com', sources: ['Icypeas'] });
+  });
+
+  it('does not take another person’s number, and notes a refused key on My profile', async () => {
+    await giveKey(user.id, 'prospeo');
+    const id = await addJob();
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Jane Doe' }).expect(200);
     answers['api.prospeo.io/enrich-person'] = {
       body: { error: false, person: { full_name: 'John Smith', mobile: { revealed: true, mobile: '+1 404-555-0199' } } },
     };
-    const contact = await find(await addJob(), { name: 'Jane Doe' });
+    const contact = await find(id, { service: 'prospeo' });
     expect(contact.info).toMatchObject({ name: 'Jane Doe', phone: null });
-    expect(contact.status).toBe('failed');
-    expect(contact.message).toContain('Hunter: too many requests, or no credits left.');
-    expect(JSON.stringify(contact)).not.toContain('test-key');
-  });
 
-  it('never searches a first name and a city alone', async () => {
-    setKeys('test-key');
-    const contact = await find(await addJob({ description: 'Fix my app.', clientName: 'Allan' }));
-    expect(contact.status).toBe('need_info');
-    expect(asked).toEqual([]);
+    await giveKey(user.id, 'hunter');
+    answers['api.hunter.io/v2/email-finder'] = { status: 401, body: {} };
+    // A refused key is refused when its credits are read again too.
+    answers['api.hunter.io/v2/account'] = { status: 401, body: {} };
+    const failed = await find(id, { service: 'hunter' });
+    expect(failed.message).toContain('Hunter refused the API key.');
+    const me = await user.agent.get('/api/upwork/me').expect(200);
+    expect(me.body.keys.find((k: { service: string }) => k.service === 'hunter').problem).toMatch(/^Hunter refused/);
+    expect(JSON.stringify(failed)).not.toContain('test-key');
   });
 
   it('keeps what was typed in by hand, and removes it when emptied', async () => {
@@ -246,33 +248,92 @@ describe('Find contact', () => {
       info: { phone: '+1 (404) 555-0111', linkedin: 'https://www.linkedin.com/in/janedoe', website: 'https://appsbuiltwithai.com', mode: 'manual', sources: ['By hand'] },
     });
     pages.set('https://appsbuiltwithai.com/', '<a href="mailto:hello@appsbuiltwithai.com">Mail</a>');
-    const contact = await find(id);
+    const contact = await find(id, { service: 'tavily' });
     expect(contact.info).toMatchObject({ name: 'Jane Doe', phone: '+1 (404) 555-0111', companyEmail: 'hello@appsbuiltwithai.com', mode: 'manual' });
 
     const emptied = await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({}).expect(200);
     expect(emptied.body.contact).toMatchObject({ status: 'none', info: null });
   });
 
-  it('is only for the job’s own user, one search at a time', async () => {
+  it('finds one person’s contact, and two people at once keep both', async () => {
+    await giveKey(user.id, 'hunter');
+    const id = await addJob();
+    const jobId = await jobOf(id);
+    const person = (name: string, linkedin: string) => ({
+      id: name.split(' ')[0]!.toLowerCase(), name, title: 'Founder', company: 'Apps Built With AI', location: null, linkedin, match: 'strong',
+      reason: 'same company', source: null, foundBy: 'ChatGPT', right: false, addedAt: new Date().toISOString(),
+      contact: { status: 'none', message: null, at: null, by: null, info: null },
+    });
+    await prisma.upworkJob.update({
+      where: { id: jobId },
+      data: { people: [person('Jane Doe', 'https://www.linkedin.com/in/janedoe'), person('Sam Poe', 'https://www.linkedin.com/in/sampoe')] },
+    });
+    vi.stubGlobal('fetch', async (input: string) => {
+      const url = new URL(input);
+      const name = url.searchParams.get('full_name') ?? '';
+      const [first, last] = name.split(' ');
+      return new Response(JSON.stringify({ data: { first_name: first, last_name: last, email: `${first?.toLowerCase()}@appsbuiltwithai.com` } }), { status: 200 });
+    });
+    const [a, b] = await Promise.all([
+      startContact(user.id, jobId, { service: 'hunter', personId: 'jane' }),
+      startContact(user.id, jobId, { service: 'hunter', personId: 'sam' }),
+    ]);
+    await Promise.all([a.done, b.done]);
+    const people = (await view(id)).people as Array<{ id: string; contact: { status: string; info: { email: string } } }>;
+    expect(people.find((p) => p.id === 'jane')?.contact).toMatchObject({ status: 'found', info: { email: 'jane@appsbuiltwithai.com' } });
+    expect(people.find((p) => p.id === 'sam')?.contact).toMatchObject({ status: 'found', info: { email: 'sam@appsbuiltwithai.com' } });
+
+    await user.agent.patch(`/api/upwork/jobs/${id}/people/sam`).send({ right: true }).expect(200);
+    const marked = await user.agent.patch(`/api/upwork/jobs/${id}/people/jane`).send({ right: true }).expect(200);
+    expect(marked.body.people.filter((p: { right: boolean }) => p.right).map((p: { id: string }) => p.id)).toEqual(['jane']);
+    const removed = await user.agent.delete(`/api/upwork/jobs/${id}/people/sam`).expect(200);
+    expect(removed.body.people).toHaveLength(1);
+    await user.agent.put(`/api/upwork/jobs/${id}/people/jane/contact`).send({ phone: '+1 404 555 0100' }).expect(200);
+    const typed = await view(id);
+    expect(typed.people[0].contact).toMatchObject({ status: 'found', info: { phone: '+1 404 555 0100', mode: 'manual' } });
+  });
+
+  it('asks an AI with the user’s key, keeping only details it gives a page for', async () => {
+    await giveKey(user.id, 'openai');
+    const ask = vi.fn(async () =>
+      JSON.stringify({
+        name: 'Jane Doe',
+        email: { value: 'jane@appsbuiltwithai.com', source: 'https://appsbuiltwithai.com/team' },
+        phone: { value: '+1 404 555 0177', source: '' },
+        linkedin: { value: 'https://www.linkedin.com/in/...', source: 'https://example.com' },
+      }),
+    );
+    providers.chatgpt = { ask, check: async () => ({}) };
+    const contact = await find(await addJob(), { service: 'chatgpt' });
+    expect(contact).toMatchObject({ status: 'found', service: 'chatgpt', via: 'api' });
+    expect(contact.info).toMatchObject({ email: 'jane@appsbuiltwithai.com', phone: null, linkedin: null });
+    expect(contact.info.sources).toContain('ChatGPT (not checked)');
+    delete providers.chatgpt;
+  });
+
+  it('is only for the job’s users; a second click waits for the search that runs', async () => {
     const id = await addJob();
     const other = await createUser();
     await prisma.user.update({ where: { id: other.id }, data: { upworkRole: 'USER' } });
     await other.agent.post('/api/auth/login').send({ email: other.email, password: other.password }).expect(200);
-    await other.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({}).expect(404);
+    await other.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({ service: 'hunter' }).expect(404);
     await other.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'X' }).expect(404);
 
     const jobId = await jobOf(id);
-    await prisma.upworkJob.update({ where: { id: jobId }, data: { contactStatus: 'finding', contactAt: new Date() } });
-    await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({}).expect(409);
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { contactStatus: 'finding', contactAt: new Date(), contactBy: 'hunter' } });
+    const waiting = await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({ service: 'hunter' }).expect(202);
+    expect(waiting.body.contact.status).toBe('finding');
     // Cut off by a restart: shown as failed, and it can be started again.
     await prisma.upworkJob.update({ where: { id: jobId }, data: { contactAt: new Date(Date.now() - 10 * 60_000) } });
     const list = await user.agent.get('/api/upwork/jobs').expect(200);
     expect(list.body.items[0].contact.status).toBe('failed');
-    const started = await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({}).expect(202);
+    await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({}).expect(400);
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({ service: 'hunter' }).expect(202);
     expect(started.body.id).toBe(id);
+    expect(started.body.done).toBeUndefined();
     await vi.waitFor(async () =>
       expect((await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).contactStatus).not.toBe('finding'),
     );
-    expect((await user.agent.get('/api/upwork/contact-services').expect(200)).body).toEqual({ website: true, hunter: false, tavily: false, prospeo: false });
+    expect((await user.agent.get('/api/upwork/contact-services').expect(200)).body).toEqual({ website: true, hunter: false, tavily: false, prospeo: false, icypeas: false });
   });
 });

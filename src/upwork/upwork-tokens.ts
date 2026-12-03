@@ -19,10 +19,18 @@ export const UPWORK_TOKEN_PREFIX = 'rmu_';
 /** How often a token's "last used" time is written (not on every request). */
 const TOUCH_EVERY_MS = 5 * 60_000;
 
-const TOKEN_ROUTES = [
-  { method: 'GET', path: '/api/upwork/token' },
-  { method: 'GET', path: '/api/upwork/jobs/ids' },
-  { method: 'POST', path: '/api/upwork/jobs' },
+/**
+ * What betaU may call: saving jobs, and — for a search the user started on
+ * romva — reading that AI task, handing its answer in, saying why it failed,
+ * and its watch's heartbeat. Nothing else (no jobs list, no keys).
+ */
+const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
+  { method: 'GET', path: /^\/api\/upwork\/token$/ },
+  { method: 'GET', path: /^\/api\/upwork\/jobs\/ids$/ },
+  { method: 'POST', path: /^\/api\/upwork\/jobs$/ },
+  { method: 'GET', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}$/i },
+  { method: 'POST', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}\/(answer|failed)$/i },
+  { method: 'POST', path: /^\/api\/upwork\/watch$/ },
 ];
 
 export const isUpworkToken = (token: string): boolean => token.startsWith(UPWORK_TOKEN_PREFIX);
@@ -31,9 +39,21 @@ const hash = (token: string) => createHash('sha256').update(token).digest('hex')
 
 export function assertUpworkTokenRoute(req: Request): void {
   const path = req.originalUrl.split('?')[0]?.replace(/\/+$/, '') ?? '';
-  if (!TOKEN_ROUTES.some((route) => route.method === req.method && route.path === path)) {
+  if (!TOKEN_ROUTES.some((route) => route.method === req.method && route.path.test(path))) {
     throw new ForbiddenError('An Upwork token may only be used to save Upwork jobs.');
   }
+}
+
+/** Telegram's "betaU signed out" (this token was refused); set by `telegram/upwork-alerts.ts`. */
+export const tokenHooks: { signedOut?: (event: { userId: string; reason: string }) => Promise<void> } = {};
+
+/** Once per token: romva refused it, so betaU is signed out (it cannot say so itself). */
+function signedOut(row: { id: string; signedOutAlertAt: Date | null; user: { id: string } }, reason: string) {
+  if (row.signedOutAlertAt || !tokenHooks.signedOut) return;
+  void prisma.upworkToken
+    .updateMany({ where: { id: row.id, signedOutAlertAt: null }, data: { signedOutAlertAt: new Date(), watchingSince: null } })
+    .then(({ count }) => (count === 1 ? tokenHooks.signedOut?.({ userId: row.user.id, reason }) : undefined))
+    .catch(() => undefined);
 }
 
 /** The token's user; 401 when it is unknown, revoked or expired, or its user may not use Upwork now. */
@@ -45,20 +65,25 @@ export async function resolveUpworkToken(token: string): Promise<{ userId: strin
       revokedAt: true,
       expiresAt: true,
       lastUsedAt: true,
+      signedOutAlertAt: true,
       user: {
         select: { id: true, email: true, status: true, role: true, remoteAccess: true, upworkRole: true, superAdmin: true },
       },
     },
   });
-  if (!row || row.revokedAt) {
+  if (!row) throw new UnauthorizedError('This Upwork token was revoked or does not exist. Ask an Upwork Admin for a new one.');
+  if (row.revokedAt) {
+    signedOut(row, 'its token was revoked');
     throw new UnauthorizedError('This Upwork token was revoked or does not exist. Ask an Upwork Admin for a new one.');
   }
   if (row.expiresAt <= new Date()) {
+    signedOut(row, 'its token expired');
     throw new UnauthorizedError(
       `This Upwork token expired on ${row.expiresAt.toISOString().slice(0, 10)}. Ask an Upwork Admin for a new one.`,
     );
   }
   if (row.user.status !== 'ACTIVE' || accessOf(row.user).upwork === 'none') {
+    signedOut(row, 'its account has no Upwork access now');
     throw new UnauthorizedError('This Upwork token’s account has no Upwork access now. Ask an Upwork Admin.');
   }
   if (!row.lastUsedAt || Date.now() - row.lastUsedAt.getTime() > TOUCH_EVERY_MS) {

@@ -120,14 +120,31 @@ const linkedin = (kind: 'in' | 'company') =>
     .refine((value) => value === null || linkedinUrl(value, kind) !== null, `Not a LinkedIn link (linkedin.com/${kind}/…).`)
     .transform((value) => (value ? linkedinUrl(value, kind) : null));
 
-/** Find contact. Nothing filled in: Easy find, from what the job says. */
+export const AI_SITE_VALUES = ['chatgpt', 'gemini', 'claude', 'deepseek'] as const;
+export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', ...AI_SITE_VALUES] as const;
+export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'openai', 'gemini', 'anthropic', 'deepseek'] as const;
+
+const personId = z.string().trim().min(1).max(40);
+const via = z.enum(['api', 'tab']).nullish();
+
+/** Find contact info: the service or AI (else the user's default), for one person (else the company's). */
 export const FindContactSchema = z.object({
-  name: optional(100),
-  company: optional(100),
-  website,
-  city: optional(100),
-  country: optional(100),
+  service: z.enum(SEARCH_SERVICE_VALUES).nullish(),
+  personId: personId.nullish(),
+  /** An AI: through the user's API key, or in a new tab (betaU). Unset: the key when there is one. */
+  via,
+  again: z.boolean().optional(),
 });
+
+/** Find LinkedIn: the AI (else the user's preferred one). */
+export const FindLinkedinSchema = z.object({
+  ai: z.enum(AI_SITE_VALUES).nullish(),
+  via,
+  again: z.boolean().optional(),
+});
+
+export const PersonParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), personId });
+export const MarkPersonSchema = z.object({ right: z.boolean() });
 
 /** The contact typed in by hand: it replaces the one saved. */
 export const SaveContactSchema = z.object({
@@ -141,6 +158,36 @@ export const SaveContactSchema = z.object({
   companyEmail: email,
   companyPhone: phone,
   companyLinkedin: linkedin('company'),
+});
+
+/** One person's contact, typed in by hand. */
+export const PersonContactSchema = z.object({
+  title: optional(100),
+  email,
+  phone,
+  linkedin: linkedin('in'),
+});
+
+export const AiTaskParamsSchema = z.object({ id: z.uuid('Not a valid task id.') });
+export const AiTaskAnswerSchema = z.object({ answer: z.string().min(1).max(100_000) });
+export const AiTaskFailedSchema = z.object({ reason: z.string().max(2000).default('') });
+
+/** betaU's watch: every minute while it watches, and once when it stops (`byUser`: Stop was pressed). */
+export const WatchBeatSchema = z.object({
+  watching: z.boolean(),
+  reason: z.string().trim().max(300).nullish(),
+  byUser: z.boolean().optional(),
+});
+
+/** Upwork → My profile. */
+export const MyUpworkSchema = z.object({
+  preferredAi: z.enum(AI_SITE_VALUES).nullable().optional(),
+  defaultService: z.enum(SEARCH_SERVICE_VALUES).nullable().optional(),
+});
+export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) });
+export const SaveKeySchema = z.object({
+  key: z.string().trim().min(8, 'This key is too short.').max(500),
+  accountEmail: z.email().max(200).nullish(),
 });
 
 export const DeleteUpworkJobsSchema = z.object({
@@ -170,6 +217,11 @@ export type SaveUpworkJobsInput = z.infer<typeof SaveUpworkJobsSchema>;
 export type ListUpworkJobsQuery = z.infer<typeof ListUpworkJobsQuerySchema>;
 export type UpdateUpworkJobInput = z.infer<typeof UpdateUpworkJobSchema>;
 export type FindContactInput = z.infer<typeof FindContactSchema>;
+export type FindLinkedinInput = z.infer<typeof FindLinkedinSchema>;
+export type PersonContactInput = z.infer<typeof PersonContactSchema>;
+export type WatchBeatInput = z.infer<typeof WatchBeatSchema>;
+export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;
+export type SaveKeyInput = z.infer<typeof SaveKeySchema>;
 export type SaveContactInput = z.infer<typeof SaveContactSchema>;
 export type DeleteUpworkJobsInput = z.infer<typeof DeleteUpworkJobsSchema>;
 export type CreateUpworkTokenInput = z.infer<typeof CreateUpworkTokenSchema>;

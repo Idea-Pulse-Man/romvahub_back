@@ -224,6 +224,9 @@ model UpworkJob {
   contactMessage String?
   /// When the status last changed (while `finding`: when that search started).
   contactAt      DateTime?
+  /// The service or AI the last contact search used, and how: "hunter", "chatgpt:api",
+  /// "gemini:tab"; "chatgpt:key" when it failed for the AI's key (a new tab can be used instead).
+  contactBy      String?
   /// Who the client is (`upwork/client-key.ts`): their website, company, or name with place
   /// and join date. A contact or people found for another job with the same key are used
   /// again for free. "" when the job does not tell.
@@ -235,7 +238,8 @@ model UpworkJob {
   linkedinMessage String?
   /// When the status last changed (while `finding`: when that search started).
   linkedinAt      DateTime?
-  /// The AI that looked and how: "chatgpt api", "gemini tab".
+  /// The AI that looked and how: "chatgpt:api", "gemini:tab"; "chatgpt:key" when it failed
+  /// for the AI's key (a new tab can be used instead).
   linkedinBy      String?
   /// The people Find LinkedIn suggested (`UpworkPerson[]`), each with its own contact.
   people          Json?
@@ -333,6 +337,8 @@ model UserServiceKey {
   /// Credits left (DeepSeek: its balance), and the plan's amount when known.
   remaining    Float?
   limit        Float?
+  /// What `remaining` counts: null credits; "USD" or "CNY" for a balance (DeepSeek).
+  unit         String?
   /// When the credits renew.
   resetAt      DateTime?
   /// When the account was last read.

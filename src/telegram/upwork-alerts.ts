@@ -8,6 +8,8 @@
  *   credits low hunter: 4 left · …                         10% or less of the plan left, or none: once until they are back
  *   betaU stopped: the watched tab was closed · …          betaU's watch stopped by itself, or went quiet for 15 minutes
  *   betaU signed out: its token expired · …                romva refused betaU's token
+ *   signout gemini · …                                     an AI's window is signed out (also: limited, verify human)
+ *   key failed hunter · …                                  a key was refused (also: no credits, limited)
  *
  * Each user chooses which; all are on at first. The Super Admin can turn one
  * off for everybody. No links, codes or contact details are ever in a line.
@@ -17,6 +19,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { ServiceUnavailableError } from '../http/errors.js';
 import { searchHooks } from '../upwork/contact.service.js';
+import { problemHooks } from '../upwork/problems.js';
 import { CONTACT_SERVICES, isLow, keyHooks } from '../upwork/service-keys.js';
 import { tokenHooks } from '../upwork/upwork-tokens.js';
 import { jobHooks } from '../upwork/upwork.service.js';
@@ -34,6 +37,8 @@ export const UPWORK_ALERT_DEFAULTS = {
   credits: true,
   /** betaU stopped watching by itself, or was signed out. */
   betaU: true,
+  /** An AI platform or an API key could not be used: signed out, limited, refused, no credits. */
+  problems: true,
 };
 export type UpworkSwitches = typeof UPWORK_ALERT_DEFAULTS;
 export type UpworkSwitch = keyof UpworkSwitches;
@@ -241,6 +246,24 @@ watchHooks.stopped = async ({ userId, reason }) => {
 
 tokenHooks.signedOut = async ({ userId, reason }) => {
   await sendUpwork(userId, 'betaU', `betaU signed out: ${short(reason, 100)}`);
+};
+
+/** A problem with an AI or a key: sent once (`problemsSent`), until it works again. */
+problemHooks.failed = async (userId, problem, name) => {
+  const key = `${problem}:${name}`;
+  const row = await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { problemsSent: true } });
+  const sent = (row?.problemsSent && typeof row.problemsSent === 'object' && !Array.isArray(row.problemsSent) ? row.problemsSent : {}) as Record<string, string>;
+  if (sent[key]) return;
+  if (!(await sendUpwork(userId, 'problems', `${problem} ${name}`))) return;
+  await prisma.upworkUserSettings.update({ where: { userId }, data: { problemsSent: { ...sent, [key]: new Date().toISOString() } } });
+};
+
+problemHooks.works = async (userId, name) => {
+  const row = await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { problemsSent: true } });
+  const sent = (row?.problemsSent && typeof row.problemsSent === 'object' && !Array.isArray(row.problemsSent) ? row.problemsSent : {}) as Record<string, string>;
+  const left = Object.fromEntries(Object.entries(sent).filter(([key]) => !key.endsWith(`:${name}`)));
+  if (Object.keys(left).length === Object.keys(sent).length) return;
+  await prisma.upworkUserSettings.update({ where: { userId }, data: { problemsSent: left } });
 };
 
 export function startUpworkAlerts(): void {

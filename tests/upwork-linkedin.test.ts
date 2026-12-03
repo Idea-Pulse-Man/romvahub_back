@@ -61,13 +61,15 @@ describe('reading an AI’s answer', () => {
           person('Sam Poe', 'linkedin.com/in/sampoe', { match: 'maybe', source: 'not a page' }),
         ]) +
         '\n```',
-    );
+    )?.people;
+    // A made-up profile is dropped, but the person stays when a page names them.
     expect(found).toEqual([
       expect.objectContaining({ name: 'Jane Doe', match: 'strong', linkedin: 'https://www.linkedin.com/in/jane-doe-4b2a1c' }),
+      expect.objectContaining({ name: 'Made Up', linkedin: null, source: 'https://appsbuiltwithai.com/about' }),
       expect.objectContaining({ name: 'Sam Poe', match: 'possible', source: null, linkedin: 'https://www.linkedin.com/in/sampoe' }),
     ]);
     expect(parseLinkedinAnswer('I could not find anyone.')).toBeNull();
-    expect(parseLinkedinAnswer('{"people": []}')).toEqual([]);
+    expect(parseLinkedinAnswer('{"people": []}')?.people).toEqual([]);
   });
 });
 
@@ -115,15 +117,18 @@ describe('Find LinkedIn', () => {
     await vi.waitFor(async () => expect((await view(id)).linkedin.status).toBe('found'));
     const seen = await view(id);
     expect(seen.people).toEqual([
-      expect.objectContaining({ name: 'Jane Doe', match: 'strong', foundBy: 'ChatGPT', right: false, contact: expect.objectContaining({ status: 'none' }) }),
+      // What the AI found is on the person's card at once, "not checked".
+      expect.objectContaining({ name: 'Jane Doe', match: 'strong', foundBy: 'ChatGPT', right: false, contact: expect.objectContaining({ status: 'found' }) }),
+      expect.objectContaining({ name: 'Invented', linkedin: null, contact: expect.objectContaining({ status: 'none' }) }),
     ]);
+    expect(seen.people[0].contact.info.sources).toEqual(['ChatGPT (not checked)']);
     // The question is JSON, and the job's text is in it as data; never the user's notes.
     const question = JSON.parse(questions[0]![0]!.text);
-    expect(question).toMatchObject({ task: 'find_linkedin', client: { name: 'Justin', city: 'Atlanta', company: 'Apps Built With AI', website: 'appsbuiltwithai.com' } });
+    expect(question).toMatchObject({ task: 'find_people', client: { name: 'Justin', city: 'Atlanta', company: 'Apps Built With AI', website: 'appsbuiltwithai.com' } });
 
     const other = await upworkUser();
     const otherId = await save(other, { upworkId: seen.upworkId, url: seen.url });
-    expect((await view(otherId, other)).people).toHaveLength(1);
+    expect((await view(otherId, other)).people).toHaveLength(2);
     const stranger = await upworkUser();
     expect(JSON.stringify((await stranger.agent.get('/api/upwork/jobs').expect(200)).body)).not.toContain('jane-doe-4b2a1c');
   });
@@ -191,7 +196,7 @@ describe('an AI in a new tab (betaU)', () => {
     await request().get(`/api/upwork/ai-tasks/${task.id}`).set(otherBearer).expect(404);
     const read = await request().get(`/api/upwork/ai-tasks/${task.id}`).set(bearer).expect(200);
     expect(read.body).toMatchObject({ id: task.id, site: 'gemini', kind: 'linkedin', attempt: 1 });
-    expect(JSON.parse(read.body.question)).toMatchObject({ task: 'find_linkedin' });
+    expect(JSON.parse(read.body.question)).toMatchObject({ task: 'find_people' });
     expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.linkedin.message).toBe('Asking Gemini in a new window…');
 
     const again = await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: 'not json' }).expect(200);

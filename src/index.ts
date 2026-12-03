@@ -11,6 +11,7 @@ import { startTelegramBot } from './telegram/link.js';
 import { startUpworkTrash } from './upwork/trash.js';
 import { startWatchCheck } from './upwork/watch.js';
 import { startUpworkAlerts } from './telegram/upwork-alerts.js';
+import { startQuickFind } from './upwork/linkedin.service.js';
 
 const app = createApp();
 
@@ -38,6 +39,8 @@ const server = app.listen(env.PORT, () => {
   startWatchCheck();
   // Every minute: "new jobs" from the betaU watches, one line every 5 minutes at most.
   startUpworkAlerts();
+  // Each job a user saves: the people known without AI, then a quick (light) AI search.
+  startQuickFind();
 });
 
 /**

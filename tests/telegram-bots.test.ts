@@ -5,6 +5,7 @@ import { prisma } from '../src/prisma.js';
 import { searchEnded } from '../src/upwork/contact.service.js';
 import { refreshKey } from '../src/upwork/service-keys.js';
 import { checkSilentWatches } from '../src/upwork/watch.js';
+import { reportProblem, reportWorks } from '../src/upwork/problems.js';
 import { importEnvBot } from '../src/telegram/bots.js';
 import { handleUpdate } from '../src/telegram/link.js';
 import { flushNewJobs } from '../src/telegram/upwork-alerts.js';
@@ -182,6 +183,26 @@ describe('Upwork alerts', () => {
     await prisma.upworkToken.update({ where: { id: body.item.id }, data: { watchSeenAt: new Date(Date.now() - 20 * 60_000) } });
     await checkSilentWatches();
     expect(sent.at(-1)?.text).toMatch(/^betaU stopped: no word from betaU for 15 minutes/);
+  });
+
+  it('sends an AI’s or a key’s problem once, and again only after it worked in between', async () => {
+    const { user } = await connected();
+    await reportProblem(user.id, 'signout', 'gemini');
+    await reportProblem(user.id, 'signout', 'gemini');
+    expect(sent.map((m) => m.text)).toEqual([expect.stringMatching(/^signout gemini · [A-Z][a-z]{2} \d{1,2} \d\d:\d\d E[SD]T$/)]);
+    await reportProblem(user.id, 'no credits', 'prospeo');
+    expect(sent.at(-1)?.text).toMatch(/^no credits prospeo · /);
+
+    // Gemini works again: its next problem is new; Prospeo's is still known.
+    await reportWorks(user.id, 'gemini');
+    await reportProblem(user.id, 'signout', 'gemini');
+    await reportProblem(user.id, 'no credits', 'prospeo');
+    expect(sent.map((m) => m.text.split(' · ')[0])).toEqual(['signout gemini', 'no credits prospeo', 'signout gemini']);
+
+    // Switched off: nothing.
+    await user.agent.put('/api/upwork/me/telegram/alerts').send({ problems: false }).expect(200);
+    await reportProblem(user.id, 'limited', 'chatgpt');
+    expect(sent).toHaveLength(3);
   });
 
   it('sends nothing the user or the Super Admin switched off; a blocked chat is let go', async () => {

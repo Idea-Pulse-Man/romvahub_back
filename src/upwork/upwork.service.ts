@@ -22,7 +22,8 @@ import { contactView, saveContact, savePersonContact, startContact, type Started
 import { companyByDomain, domainOf, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { peopleOf, personView } from './people.js';
+import { contactTarget, peopleOf, personView, type UpworkPerson } from './people.js';
+import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import type {
   FindContactInput,
@@ -129,11 +130,30 @@ export function clientCompany(
   };
 }
 
+/**
+ * The list's three icons (LinkedIn, email, phone) and its phone number: the
+ * person the user picked (else the poster, else the one strong match), and what
+ * is known for them; what is missing comes from the job's own contact (the
+ * person's first, then the company's).
+ */
+export function reachOf(people: UpworkPerson[], contact: UpworkContact | null) {
+  const person = contactTarget(people) ?? people.find((p) => p.role === 'poster') ?? null;
+  const info = person?.contact.info ?? null;
+  const own = !person || !contact?.name || contact.name.toLowerCase() === person.name.toLowerCase() ? contact : null;
+  return {
+    person: person?.name ?? contact?.name ?? null,
+    linkedin: person?.linkedin ?? info?.linkedin ?? own?.linkedin ?? contact?.companyLinkedin ?? null,
+    email: info?.email ?? own?.email ?? contact?.companyEmail ?? null,
+    phone: info?.phone ?? own?.phone ?? contact?.companyPhone ?? null,
+  };
+}
+
 /** One user's job as the API sends it: the shared job, with this user's status, notes and Trash. */
 function toJob(link: LinkRow, { full }: { full: boolean }) {
   const row: JobRow = link.job;
   const name = [link.user.profile?.firstName, link.user.profile?.lastName].filter(Boolean).join(' ');
   const contact = contactView(row);
+  const people = peopleOf(row.people);
   return {
     id: link.id,
     upworkId: row.upworkId,
@@ -175,10 +195,12 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     },
     /** Find contact info for the job's poster, CEO or founder: where it stands, and what was found. */
     contact,
-    /** Find LinkedIn: where it stands. */
+    /** Find people: where it stands (`queued`: a quick find waiting for betaU). */
     linkedin: linkedinView(row),
-    /** The people Find LinkedIn suggested, each with their own contact. Shared by the job's users. */
-    people: peopleOf(row.people).map(personView),
+    /** The people found (job page, website, AI), each with their own contact. Shared by the job's users. */
+    people: people.map(personView),
+    /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
+    reach: reachOf(people, contact.info),
     status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
     notes: link.notes,
     source: link.source,
@@ -251,8 +273,8 @@ const isPrismaError = (error: unknown, code: string) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
 
 /** The shared job, made or updated, with its client key up to date. */
-async function upsertJob(job: UpworkJobInput) {
-  const data = scraped(job);
+async function upsertJob(job: UpworkJobInput, betaUVersion: string | null) {
+  const data = { ...scraped(job), betaUVersion };
   const row = await prisma.upworkJob.upsert({
     where: { upworkId: job.upworkId },
     create: { upworkId: job.upworkId, ...data },
@@ -264,8 +286,8 @@ async function upsertJob(job: UpworkJobInput) {
 }
 
 /** One job of the batch: the shared job, then this user's copy (made, or brought back from the Trash). */
-async function saveOne(actor: UpworkActor, job: UpworkJobInput) {
-  const shared = await upsertJob(job);
+async function saveOne(actor: UpworkActor, job: UpworkJobInput, betaUVersion: string | null) {
+  const shared = await upsertJob(job, betaUVersion);
   const existing = await prisma.upworkJobUser.findUnique({
     where: { userId_jobId: { userId: actor.id, jobId: shared.id } },
     select: { id: true, deletedAt: true },
@@ -277,17 +299,23 @@ async function saveOne(actor: UpworkActor, job: UpworkJobInput) {
       // Touched either way: "updated" in the list means this user saved it again.
       data: restore ? { deletedAt: null } : { updatedAt: new Date() },
     });
-    return { id: existing.id, created: false, restored: restore, trashed: Boolean(existing.deletedAt) && !restore };
+    return { id: existing.id, jobId: shared.id, created: false, restored: restore, trashed: Boolean(existing.deletedAt) && !restore };
   }
   const link = await prisma.upworkJobUser.create({
     data: { userId: actor.id, jobId: shared.id, source: job.source ?? null },
     select: { id: true },
   });
-  return { id: link.id, created: true, restored: false, trashed: false };
+  return { id: link.id, jobId: shared.id, created: true, restored: false, trashed: false };
 }
 
-/** Telegram's "new jobs" (a watch saved new ones); set by `telegram/upwork-alerts.ts`. */
-export const jobHooks: { watchSaved?: (userId: string, titles: string[]) => Promise<void> } = {};
+/**
+ * Telegram's "new jobs" (a watch saved new ones), set by `telegram/upwork-alerts.ts`;
+ * the quick find on the jobs a user saved (`jobIds`: shared jobs), set by `linkedin.service.ts`.
+ */
+export const jobHooks: {
+  watchSaved?: (userId: string, titles: string[]) => Promise<void>;
+  saved?: (userId: string, jobIds: string[]) => void;
+} = {};
 
 /**
  * The extension's batch: each job is added for this user, or updated when they
@@ -296,21 +324,23 @@ export const jobHooks: { watchSaved?: (userId: string, titles: string[]) => Prom
  * saving the same job at the same moment, or deleting its last copy, is
  * waited out with one more try.
  */
-export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput) {
+export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput, betaUVersion: string | null = null) {
   let created = 0;
   let updated = 0;
   let restored = 0;
   const saved: Array<{ id: string; upworkId: string; created: boolean; trashed?: boolean }> = [];
   const watched: string[] = [];
   const live: LiveEvent[] = [];
+  const kept: string[] = [];
   for (const job of input.jobs) {
     let result: Awaited<ReturnType<typeof saveOne>>;
     try {
-      result = await saveOne(actor, job);
+      result = await saveOne(actor, job, betaUVersion);
     } catch (error) {
       if (!isPrismaError(error, 'P2002') && !isPrismaError(error, 'P2003') && !isPrismaError(error, 'P2025')) throw error;
-      result = await saveOne(actor, job);
+      result = await saveOne(actor, job, betaUVersion);
     }
+    if (!result.trashed) kept.push(result.jobId);
     if (result.created) created += 1;
     else updated += 1;
     if (result.created && job.source === 'watch') watched.push(job.title);
@@ -322,6 +352,7 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput) {
     }
   }
   publish(live);
+  if (kept.length > 0) jobHooks.saved?.(actor.id, kept);
   if (watched.length > 0 && jobHooks.watchSaved) {
     await jobHooks.watchSaved(actor.id, watched).catch((error: unknown) =>
       logger.warn({ why: error instanceof Error ? error.message : String(error) }, 'Upwork: new jobs were not counted for Telegram'),

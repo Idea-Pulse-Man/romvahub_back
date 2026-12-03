@@ -222,6 +222,8 @@ model UpworkJob {
   /// As Upwork shows them: "Sales & Marketing", "Small company (2-9 people)".
   clientIndustry        String?
   clientCompanySize     String?
+  /// The betaU version that last saved it (the study log compares its rules with what an AI found).
+  betaUVersion          String?
 
   /// Find contact (`upwork/contact.service.ts`). Null: never looked. Else `finding`, `found`,
   /// `not_found`, `need_info` (no company to look for) or `failed`.
@@ -309,8 +311,12 @@ model UpworkAiTask {
   /// `linkedin`, or `contact` (for `personId`, else the company's contact).
   kind       String
   personId   String?
-  /// chatgpt, gemini, claude or deepseek.
+  /// chatgpt, gemini, claude, deepseek or grok.
   site       String
+  /// `light` (the quick find: a fast model) or `deep` (a search started on romva).
+  level      String    @default("deep")
+  /// Started by itself after a job was saved (the quick find), not by a click.
+  auto       Boolean   @default(false)
   /// The question, as JSON text.
   question   String
   /// 2: the first answer was not correct JSON, and it was asked once more.
@@ -327,6 +333,36 @@ model UpworkAiTask {
   @@index([jobId])
   @@index([createdAt])
   @@map("upwork_ai_tasks")
+}
+
+/// The study log: a job where an AI found basic facts about the client (name, company,
+/// website…) that betaU's rules (no AI) did not. Hidden from users; an admin downloads it
+/// so betaU's rules can be taught those cases. One row per job.
+model UpworkStudyCase {
+  id           String    @id @default(uuid()) @db.Uuid
+  jobId        String    @unique @db.Uuid
+  upworkId     String
+  /// Who saved the job, and the betaU version whose rules missed.
+  userId       String?   @db.Uuid
+  betaUVersion String?
+  /// What the facts are checked against: the job's title and description.
+  title        String
+  description  String
+  /// What betaU's rules found: { clientName, clientCompany, website }.
+  rules        Json
+  /// What the AI found: { name, company, website, people: [{ name, title, role }] }.
+  ai           Json
+  /// The facts the rules missed though the job's text has them ("company", "name", "website"),
+  /// or `nothing` when the rules found no basic fact at all.
+  missed       String[]
+  /// The AI that found them ("Gemini").
+  foundBy      String
+  /// When an admin last downloaded it. Null: not downloaded yet.
+  downloadedAt DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([downloadedAt])
+  @@map("upwork_study_cases")
 }
 
 /// One user's own key for a contact service or an AI (Upwork → My profile),
@@ -395,6 +431,12 @@ model UpworkUserSettings {
   preferredAi       String?
   /// hunter, tavily, prospeo or icypeas, or an AI: Find contact info's.
   defaultService    String?
+  /// The quick find run on each new saved job: an AI (chatgpt, gemini, claude, deepseek,
+  /// grok), "off", or null (Gemini). Its API key when the user has one, else betaU.
+  quickFind         String?
+  /// The AI and key problems already sent to Telegram ("signout:gemini", "no credits:hunter"),
+  /// each with when: sent once, cleared when that AI or key works again.
+  problemsSent      Json?
   /// The bot this user's alerts come from (their own, or one the Super Admin chose).
   telegramBotId     String?      @db.Uuid
   telegramBot       TelegramBot? @relation(fields: [telegramBotId], references: [id], onDelete: SetNull)

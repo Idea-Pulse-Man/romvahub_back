@@ -68,6 +68,7 @@ import {
   type SearchStatus,
   type UpworkPerson,
 } from './people.js';
+import { problemOfAiError, problemOfService, reportProblem, reportWorks } from './problems.js';
 import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts } from './questions.js';
 import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
 import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
@@ -192,6 +193,8 @@ interface Search {
   used: boolean;
   /** The key the chosen service uses (its owner's credits are spent). */
   key: UsedKey | null;
+  /** The key was refused, or its credits are gone (Telegram was told). */
+  keyFailed?: boolean;
 }
 
 function add(contact: UpworkContact, source: string) {
@@ -218,7 +221,11 @@ async function attempt<T>(search: Search, userId: string, service: ContactServic
   } catch (error) {
     if (!(error instanceof SourceError)) throw error;
     if (!search.problems.includes(error.message)) search.problems.push(error.message);
-    if (error.keyProblem && service && search.key) await keyProblem(search.key, error.message);
+    if (error.keyProblem && service && search.key) {
+      await keyProblem(search.key, error.message);
+      search.keyFailed = true;
+      await reportProblem(userId, problemOfService(error.message), service);
+    }
     return null;
   }
 }
@@ -535,11 +542,14 @@ export async function startContact(userId: string, jobId: string, input: StartCo
           details = parseContactAnswer(answer);
         }
         afterUse(key, AI_KEY_SERVICE[service], userId);
+        await reportWorks(userId, service);
         const status = await applyDetails(claimed.target, claimed.before, details, service, byText(service, 'api'));
         await searchEnded(userId, jobId, 'contact', status);
       } catch (error) {
         const keyFailed = error instanceof AiKeyError;
         if (keyFailed) await keyProblem(key, error.message);
+        const problem = problemOfAiError(error);
+        if (problem) await reportProblem(userId, problem, service);
         const message = error instanceof AiKeyError || error instanceof AiError ? error.message : 'The search failed. Try again.';
         if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, jobId }, 'Find contact info with an AI failed');
         await endContact(claimed.target, { status: 'failed', message, by: byText(service, keyFailed ? 'key' : 'api') });
@@ -674,7 +684,10 @@ async function runService(
       }
       await serviceStep(search, userId, service, owned.key, { domain, company });
     }
-    if (search.used && owned) afterUse(owned, service, userId);
+    if (search.used && owned) {
+      afterUse(owned, service, userId);
+      if (!search.keyFailed) await reportWorks(userId, service);
+    }
 
     search.contact.company = person ? null : company;
     search.contact.website = person ? null : domain ? `https://${domain}` : null;

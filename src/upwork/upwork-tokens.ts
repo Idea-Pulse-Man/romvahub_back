@@ -21,13 +21,14 @@ const TOUCH_EVERY_MS = 5 * 60_000;
 
 /**
  * What betaU may call: saving jobs, and — for a search the user started on
- * romva — reading that AI task, handing its answer in, saying why it failed,
- * and its watch's heartbeat. Nothing else (no jobs list, no keys).
+ * romva or a quick find waits for — the next such task, reading it, handing its
+ * answer in, saying why it failed, and its watch's heartbeat. Nothing else (no jobs list, no keys).
  */
 const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/upwork\/token$/ },
   { method: 'GET', path: /^\/api\/upwork\/jobs\/ids$/ },
   { method: 'POST', path: /^\/api\/upwork\/jobs$/ },
+  { method: 'GET', path: /^\/api\/upwork\/ai-tasks\/next$/ },
   { method: 'GET', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}$/i },
   { method: 'POST', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}\/(answer|failed)$/i },
   { method: 'POST', path: /^\/api\/upwork\/watch$/ },

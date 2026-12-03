@@ -407,20 +407,29 @@ const tableBytes = async (table: string) =>
     (await prisma.$queryRaw<{ bytes: bigint }[]>`SELECT pg_total_relation_size(to_regclass(${table})) AS bytes`)[0]?.bytes ?? 0,
   );
 
-/** The Upwork jobs: how many, and how much room they take. */
+/** The Upwork area's tables: the jobs, each user's copy of them, and the questions for an AI in a browser. */
+export const UPWORK_TABLES = ['upwork_jobs', 'upwork_job_users', 'upwork_ai_tasks'] as const;
+
+const upworkBytes = async () => {
+  let total = 0;
+  for (const table of UPWORK_TABLES) total += await tableBytes(table);
+  return total;
+};
+
+/** The Upwork jobs: how many (each job once, however many users have it), and how much room they take. */
 export async function upworkUsage(): Promise<{ jobs: number; bytes: number }> {
-  return { jobs: await prisma.upworkJob.count(), bytes: await tableBytes('upwork_jobs') };
+  return { jobs: await prisma.upworkJob.count(), bytes: await upworkBytes() };
 }
 
 /**
  * Deleted Upwork jobs free their room for new ones at once; VACUUM FULL gives
- * it back to the database, so its size drops now. Locks the table for the
+ * it back to the database, so its size drops now. Locks each table for the
  * moment it takes (the extension's saves wait, then go through).
  */
 export async function compactUpwork(actor: Actor) {
-  const before = await tableBytes('upwork_jobs');
-  await prisma.$executeRawUnsafe('VACUUM FULL "upwork_jobs"');
-  const after = await tableBytes('upwork_jobs');
+  const before = await upworkBytes();
+  for (const table of UPWORK_TABLES) await prisma.$executeRawUnsafe(`VACUUM FULL "${table}"`);
+  const after = await upworkBytes();
   logger.info({ before, after, by: actor.id }, 'Storage: Upwork jobs compacted');
   return { bytesBefore: before, bytesAfter: after };
 }

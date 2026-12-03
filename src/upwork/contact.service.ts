@@ -42,6 +42,7 @@ import {
   type FoundPerson,
 } from './contact-sources.js';
 import type { FindContactInput, SaveContactInput } from './upwork.schemas.js';
+import { clientKey } from './client-key.js';
 
 export type ContactStatus = 'finding' | 'found' | 'not_found' | 'need_info' | 'failed';
 
@@ -103,12 +104,6 @@ export function resolveLookup(input: Lookup) {
   const domain = typed && !isSharedHost(typed) ? typed : ownWebsite(input.description, input.company);
   const company = input.company || (domain ? companyByDomain(input.description, domain) : null);
   return { domain, company };
-}
-
-function lookupKey(input: Lookup): string | null {
-  const { domain, company } = resolveLookup(input);
-  const where = domain ?? (company ? `${squashCompany(company)}/${squash(input.country)}` : null);
-  return where ? `${where}|${squash(input.name)}` : null;
 }
 
 /** "Jane Doe - Founder & CEO - Acme | LinkedIn" → the name, and the rest. */
@@ -319,11 +314,18 @@ export async function startFind(id: string, input: FindContactInput): Promise<{ 
 
   const run = async () => {
     try {
-      const key = lookupKey(lookup);
+      const key = job.clientKey ?? clientKey(job);
       // Found for another job of this client: used again, at no cost. Asking again for the same job searches anew.
+      // One typed in by hand stays with its own job.
       if (key && !job.contactStatus) {
         const other = await prisma.upworkJob.findFirst({
-          where: { contactKey: key, contactStatus: 'found', contactAt: { gt: new Date(Date.now() - REUSE_MS) }, id: { not: id } },
+          where: {
+            clientKey: key,
+            contactStatus: 'found',
+            contactAt: { gt: new Date(Date.now() - REUSE_MS) },
+            id: { not: id },
+            contact: { path: ['mode'], equals: 'easy' },
+          },
           orderBy: { contactAt: 'desc' },
           select: { contact: true },
         });
@@ -350,8 +352,8 @@ export async function startFind(id: string, input: FindContactInput): Promise<{ 
         contactStatus: result.status,
         contact: asJson(contact),
         contactMessage: result.message,
-        // A contact kept by hand is this job's own: never used for another.
-        contactKey: contact.mode === 'easy' ? key : null,
+        // So another job of this client finds it (jobs saved before keys were kept have none yet).
+        clientKey: key,
       });
     } catch (err) {
       logger.error({ err, jobId: id }, 'Find contact failed');
@@ -377,7 +379,6 @@ export async function saveContact(id: string, input: SaveContactInput): Promise<
       contact: empty ? Prisma.DbNull : asJson(contact),
       contactStatus: empty ? null : reachable(contact) ? 'found' : 'not_found',
       contactMessage: null,
-      contactKey: null,
       contactAt: empty ? null : new Date(),
     },
   });

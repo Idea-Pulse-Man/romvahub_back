@@ -145,15 +145,18 @@ describe('Find contact', () => {
   });
 
   let n = 0;
+  /** A job, and this user's copy of it: the copy's id (the API's). */
   const addJob = async (data: Record<string, unknown> = {}) => {
     n += 1;
     const row = await prisma.upworkJob.create({
-      data: { userId: user.id, upworkId: `~01${n}`, url: 'https://www.upwork.com/jobs/~01', title: 'Job', description: REAL, clientCountry: 'United States', clientCity: 'Atlanta', ...data },
+      data: { upworkId: `~01${n}`, url: 'https://www.upwork.com/jobs/~01', title: 'Job', description: REAL, clientCountry: 'United States', clientCity: 'Atlanta', ...data },
     });
-    return row.id;
+    const link = await prisma.upworkJobUser.create({ data: { userId: user.id, jobId: row.id } });
+    return link.id;
   };
+  const jobOf = async (id: string) => (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
   const find = async (id: string, input = {}) => {
-    await (await startFind(id, { ...NOTHING, ...input })).done;
+    await (await startFind(await jobOf(id), { ...NOTHING, ...input })).done;
     return (await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.contact;
   };
 
@@ -258,16 +261,17 @@ describe('Find contact', () => {
     await other.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({}).expect(404);
     await other.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'X' }).expect(404);
 
-    await prisma.upworkJob.update({ where: { id }, data: { contactStatus: 'finding', contactAt: new Date() } });
+    const jobId = await jobOf(id);
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { contactStatus: 'finding', contactAt: new Date() } });
     await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({}).expect(409);
     // Cut off by a restart: shown as failed, and it can be started again.
-    await prisma.upworkJob.update({ where: { id }, data: { contactAt: new Date(Date.now() - 10 * 60_000) } });
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { contactAt: new Date(Date.now() - 10 * 60_000) } });
     const list = await user.agent.get('/api/upwork/jobs').expect(200);
     expect(list.body.items[0].contact.status).toBe('failed');
     const started = await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({}).expect(202);
     expect(started.body.id).toBe(id);
     await vi.waitFor(async () =>
-      expect((await prisma.upworkJob.findUniqueOrThrow({ where: { id } })).contactStatus).not.toBe('finding'),
+      expect((await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).contactStatus).not.toBe('finding'),
     );
     expect((await user.agent.get('/api/upwork/contact-services').expect(200)).body).toEqual({ website: true, hunter: false, tavily: false, prospeo: false });
   });

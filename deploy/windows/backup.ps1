@@ -23,7 +23,7 @@ $fulls = @(Get-ChildItem "$Backups\full-*.dump" -ErrorAction SilentlyContinue | 
 if ((Get-Date).DayOfWeek -eq 'Sunday' -or $fulls.Count -eq 0) {
   $file = "$Backups\full-" + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmm') + '.dump'
   # The Upwork jobs' rows are left out (their table is kept) unless the Storage page includes them.
-  $skip = @('--exclude-table-data=public.upwork_jobs')
+  $skip = @('--exclude-table-data=public.upwork_jobs', '--exclude-table-data=public.upwork_job_users', '--exclude-table-data=public.upwork_ai_tasks')
   if (Test-Path "$PgBin\psql.exe") {
     $json = (& "$PgBin\psql.exe" $tool -tAc 'SELECT row_to_json(s)::text FROM server_settings s WHERE id = 1' 2>$null) -join ''
     try { if ($json -and (($json | ConvertFrom-Json).backupUpwork -eq $true)) { $skip = @() } } catch { }

@@ -151,23 +151,27 @@ model User {
   loginHistory  LoginHistory[]
   notificationsReceived Notification[] @relation("NotificationRecipient")
   notificationsSent     Notification[] @relation("NotificationSender")
-  upworkJobs            UpworkJob[]
+  /// The Upwork jobs this user saved (each job is shared: `UpworkJob`).
+  upworkJobs            UpworkJobUser[]
   upworkTokens          UpworkToken[] @relation("UpworkTokenUser")
   upworkTokensCreated   UpworkToken[] @relation("UpworkTokenCreator")
+  /// My profile (Upwork): the user's own keys, preferred AI, default service and Telegram.
+  serviceKeys           UserServiceKey[]
+  upworkSettings        UpworkUserSettings?
+  upworkAiTasks         UpworkAiTask[]
+  telegramBots          TelegramBot[]
 
   @@map("users")
 }
 
-/// One Upwork job, as one Upwork user scraped it (the betaU extension). Each
-/// user has their own copy: they see only theirs, the Upwork Admin sees all.
-/// A delete moves it to the Trash (`deletedAt`); 5 days later the row is
-/// removed for good (`upwork/trash.ts`) — nothing is archived.
+/// One Upwork job (the betaU extension scrapes it), saved once and shared by
+/// every Upwork user who saved it: its details, and what Find LinkedIn and Find
+/// contact found. Each user's own status, notes and Trash are on their
+/// `UpworkJobUser`; the job is removed when its last user is gone.
 model UpworkJob {
   id       String @id @default(uuid()) @db.Uuid
-  userId   String @db.Uuid
-  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// Upwork's job id, the `~01…` in the job's link.
-  upworkId String
+  upworkId String @unique
   url      String
   title    String
   description String @default("")
@@ -220,8 +224,44 @@ model UpworkJob {
   contactMessage String?
   /// When the status last changed (while `finding`: when that search started).
   contactAt      DateTime?
-  /// What an Easy find looked for, so the same client is not paid for twice.
-  contactKey     String?
+  /// Who the client is (`upwork/client-key.ts`): their website, company, or name with place
+  /// and join date. A contact or people found for another job with the same key are used
+  /// again for free. "" when the job does not tell.
+  clientKey      String?
+
+  /// Find LinkedIn (`upwork/linkedin.service.ts`). Null: never looked. Else `finding`,
+  /// `found`, `not_found`, `need_info` or `failed`.
+  linkedinStatus  String?
+  linkedinMessage String?
+  /// When the status last changed (while `finding`: when that search started).
+  linkedinAt      DateTime?
+  /// The AI that looked and how: "chatgpt api", "gemini tab".
+  linkedinBy      String?
+  /// The people Find LinkedIn suggested (`UpworkPerson[]`), each with its own contact.
+  people          Json?
+
+  /// The first time any user saved it.
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users   UpworkJobUser[]
+  aiTasks UpworkAiTask[]
+
+  @@index([clientKey])
+  @@index([createdAt])
+  @@map("upwork_jobs")
+}
+
+/// One user's Upwork job: their own status, notes and Trash for a shared
+/// `UpworkJob`. Its id is the job's id in the API and in links to job pages.
+/// A delete moves it to the Trash (`deletedAt`); 5 days later it is removed
+/// for good (`upwork/trash.ts`), and the job with its last user.
+model UpworkJobUser {
+  id     String    @id @default(uuid()) @db.Uuid
+  userId String    @db.Uuid
+  user   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobId  String    @db.Uuid
+  job    UpworkJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
 
   status UpworkJobStatus @default(NEW)
   notes  String?
@@ -230,15 +270,140 @@ model UpworkJob {
   /// In the Trash since then (null: not deleted). Removed for good 5 days later.
   deletedAt DateTime?
 
+  /// When this user saved it.
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([userId, upworkId])
+  @@unique([userId, jobId])
   @@index([userId, createdAt(sort: Desc)])
   @@index([createdAt])
   @@index([deletedAt])
-  @@index([contactKey])
-  @@map("upwork_jobs")
+  @@index([jobId])
+  @@map("upwork_job_users")
+}
+
+/// A question for an AI in the user's own browser (betaU opens it in a new
+/// window), when the user has no API key for that AI: Find LinkedIn, or Find
+/// contact info with an AI. The website hands betaU only the task's id; betaU
+/// reads the question here with its own token and hands the answer in here.
+/// Removed 7 days after it was made.
+model UpworkAiTask {
+  id         String    @id @default(uuid()) @db.Uuid
+  /// Who asked: betaU must be signed in as this user.
+  userId     String    @db.Uuid
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobId      String    @db.Uuid
+  job        UpworkJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  /// `linkedin`, or `contact` (for `personId`, else the company's contact).
+  kind       String
+  personId   String?
+  /// chatgpt, gemini, claude or deepseek.
+  site       String
+  /// The question, as JSON text.
+  question   String
+  /// 2: the first answer was not correct JSON, and it was asked once more.
+  attempt    Int       @default(1)
+  /// `waiting` (for betaU), `working`, `done` or `failed`.
+  status     String    @default("waiting")
+  message    String?
+  startedAt  DateTime?
+  finishedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([userId, status])
+  @@index([jobId])
+  @@index([createdAt])
+  @@map("upwork_ai_tasks")
+}
+
+/// One user's own key for a contact service or an AI (Upwork → My profile),
+/// encrypted (`crypto/secret-box.ts`). Never sent back: only its last 4
+/// characters and what its account says (credits left, when they renew).
+model UserServiceKey {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// hunter, tavily, prospeo, icypeas (contact services); openai, gemini, anthropic, deepseek (AIs).
+  service      String
+  keyEncrypted String
+  last4        String
+  /// Icypeas: the email of its account (its credits are read with it).
+  accountEmail String?
+  /// Credits left (DeepSeek: its balance), and the plan's amount when known.
+  remaining    Float?
+  limit        Float?
+  /// When the credits renew.
+  resetAt      DateTime?
+  /// When the account was last read.
+  checkedAt    DateTime?
+  /// Why the last check or use failed ("refused the key"); null: fine.
+  problem      String?
+  /// When "credits low" went to Telegram; cleared when they are back.
+  lowSentAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([userId, service])
+  @@map("user_service_keys")
+}
+
+/// One Upwork user's own settings (Upwork → My profile): the AI and the contact
+/// service used by a click, and their Telegram for Upwork alerts.
+model UpworkUserSettings {
+  userId            String       @id @db.Uuid
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// chatgpt, gemini, claude or deepseek: Find LinkedIn's AI.
+  preferredAi       String?
+  /// hunter, tavily, prospeo or icypeas, or an AI: Find contact info's.
+  defaultService    String?
+  /// The bot this user's alerts come from (their own, or one the Super Admin chose).
+  telegramBotId     String?      @db.Uuid
+  telegramBot       TelegramBot? @relation(fields: [telegramBotId], references: [id], onDelete: SetNull)
+  /// The user's chat with that bot. Null: not connected, nothing is sent.
+  telegramChatId    String?
+  telegramName      String?
+  /// Connect's one-time code (t.me/<bot>?start=<code>), good until telegramLinkUntil.
+  telegramLinkCode  String?      @unique
+  telegramLinkUntil DateTime?
+  /// Which Upwork alerts are sent: { newJobs, found, credits, betaU }; all on by default.
+  telegramAlerts    Json?
+  /// New jobs from a watch not sent yet: one line every 5 minutes at most.
+  newJobsPending    Int          @default(0)
+  newJobsTitle      String?
+  newJobsSentAt     DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  @@map("upwork_user_settings")
+}
+
+/// A Telegram bot alerts are sent from (`telegram/bots.ts`): a Profile's own
+/// (Remote), a user's own (Upwork), or romva's (moved from TELEGRAM_BOT_TOKEN).
+/// Its token is encrypted; one reader per bot reads its messages (Start, /stop).
+/// The Super Admin may give one bot to several Profiles or users.
+model TelegramBot {
+  id             String   @id @default(uuid()) @db.Uuid
+  /// Telegram's id for the bot: the number before ":" in its token.
+  botId          String   @unique
+  username       String?
+  tokenEncrypted String
+  last4          String
+  enabled        Boolean  @default(true)
+  /// Why it does not work now (a wrong token, another program reads it…); null: fine.
+  problem        String?
+  /// Whose it is: a user's (Upwork) or a Profile's (Remote); neither: romva's own.
+  ownerUserId    String?  @db.Uuid
+  ownerUser      User?    @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  ownerProfileId String?  @db.Uuid
+  ownerProfile   Profile? @relation("TelegramBotOwner", fields: [ownerProfileId], references: [id], onDelete: Cascade)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  profiles    Profile[]            @relation("ProfileTelegramBot")
+  upworkUsers UpworkUserSettings[]
+
+  @@map("telegram_bots")
 }
 
 /// What the betaU extension signs in with: made by an Upwork Admin for one
@@ -258,6 +423,13 @@ model UpworkToken {
   lastUsedAt  DateTime?
   expiresAt   DateTime
   revokedAt   DateTime?
+  /// betaU's watch (`upwork/watch.ts`): watching since, its last word (every minute
+  /// while it watches), and when "betaU stopped" went to Telegram for it.
+  watchingSince DateTime?
+  watchSeenAt   DateTime?
+  watchAlertAt  DateTime?
+  /// When "betaU signed out" (this token was refused) went to Telegram.
+  signedOutAlertAt DateTime?
 
   @@index([userId])
   @@map("upwork_tokens")
@@ -827,6 +999,11 @@ model Profile {
   /// needYouResume } (true/false); one left out keeps its default (src/telegram/alerts.ts).
   telegramAlerts    Json?
   telegramAlertsSent TelegramAlert[]
+  /// The bot this Profile's alerts come from: its own, or one the Super Admin chose.
+  /// Null: no bot, no alerts.
+  telegramBotId     String?       @db.Uuid
+  telegramBot       TelegramBot?  @relation("ProfileTelegramBot", fields: [telegramBotId], references: [id], onDelete: SetNull)
+  ownTelegramBots   TelegramBot[] @relation("TelegramBotOwner")
 
   @@map("profiles")
 }
@@ -1193,6 +1370,14 @@ model ServerSettings {
   /// The weekly backup (and the nightly changes): include the Upwork jobs.
   /// Off by default: then `upwork_jobs` is left out (its table, not its rows, is kept).
   backupUpwork Boolean @default(false)
+
+  /// Telegram (Super Admin → Telegram bots): alerts turned off for everybody, as
+  /// { switch: false }. Remote: signout, limited, page, needYouApply, dryRun,
+  /// submitOff, needYouResume. Upwork: newJobs, found, credits, betaU.
+  telegramRemoteAlerts Json?
+  telegramUpworkAlerts Json?
+  /// When TELEGRAM_BOT_TOKEN was moved into `telegram_bots` (once; null: not yet).
+  telegramEnvImportedAt DateTime?
 
   updatedAt DateTime @updatedAt
 

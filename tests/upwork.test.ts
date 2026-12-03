@@ -214,7 +214,10 @@ describe('Upwork jobs', () => {
     expect(notInTrash.body.deleted).toBe(0);
     const purged = await bidder.agent.post('/api/upwork/jobs/purge').send({ ids: [z] }).expect(200);
     expect(purged.body.deleted).toBe(1);
-    expect(await prisma.upworkJob.count({ where: { id: z } })).toBe(0);
+    expect(await prisma.upworkJobUser.count({ where: { id: z } })).toBe(0);
+    // The job went with its last user; the others stay.
+    expect(await prisma.upworkJob.count({ where: { upworkId: job('5').upworkId } })).toBe(0);
+    expect(await prisma.upworkJob.count({ where: { upworkId: job('4').upworkId } })).toBe(1);
   });
 
   it('removes jobs from the Trash for good after 5 days', async () => {
@@ -222,12 +225,13 @@ describe('Upwork jobs', () => {
     const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('21'), job('22')] }).expect(200);
     const [old, recent] = saved.body.jobs.map((j: { id: string }) => j.id);
     const now = Date.now();
-    await prisma.upworkJob.update({ where: { id: old }, data: { deletedAt: new Date(now - 5 * 86_400_000 - 60_000) } });
-    await prisma.upworkJob.update({ where: { id: recent }, data: { deletedAt: new Date(now - 4 * 86_400_000) } });
+    await prisma.upworkJobUser.update({ where: { id: old }, data: { deletedAt: new Date(now - 5 * 86_400_000 - 60_000) } });
+    await prisma.upworkJobUser.update({ where: { id: recent }, data: { deletedAt: new Date(now - 4 * 86_400_000) } });
 
     expect(await purgeExpired(new Date(now))).toBe(1);
-    expect(await prisma.upworkJob.count({ where: { id: old } })).toBe(0);
-    expect(await prisma.upworkJob.count({ where: { id: recent } })).toBe(1);
+    expect(await prisma.upworkJobUser.count({ where: { id: old } })).toBe(0);
+    expect(await prisma.upworkJobUser.count({ where: { id: recent } })).toBe(1);
+    expect(await prisma.upworkJob.count()).toBe(1);
   });
 
   it('counts the dashboard', async () => {
@@ -256,6 +260,57 @@ describe('Upwork jobs', () => {
   it('refuses a job without an Upwork id', async () => {
     const bidder = await upworkUser();
     await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('1', { upworkId: 'bad id!' })] }).expect(400);
+  });
+});
+
+describe('one job, shared by the users who saved it', () => {
+  it('saves a job once; each user keeps their own status, notes and Trash', async () => {
+    const a = await upworkUser();
+    const b = await upworkUser();
+    const savedA = await a.agent.post('/api/upwork/jobs').send({ jobs: [job('31', { clientName: 'Allan', clientCity: 'Atlanta' })] }).expect(200);
+    const savedB = await b.agent
+      .post('/api/upwork/jobs')
+      .send({ jobs: [job('31', { title: 'React developer (newer)', clientName: null, clientCity: '', description: '' })] })
+      .expect(200);
+    expect(savedB.body).toMatchObject({ created: 1 });
+    const [idA, idB] = [savedA.body.jobs[0].id as string, savedB.body.jobs[0].id as string];
+    expect(idA).not.toBe(idB);
+    expect(await prisma.upworkJob.count()).toBe(1);
+
+    // A newer save updates the job; an empty value never erases a known one.
+    const seenByA = await a.agent.get(`/api/upwork/jobs/${idA}`).expect(200);
+    expect(seenByA.body).toMatchObject({ title: 'React developer (newer)', description: 'Build a dashboard.', client: { name: 'Allan', city: 'Atlanta' } });
+
+    await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ status: 'applied', notes: 'A’s own note' }).expect(200);
+    const seenByB = await b.agent.get(`/api/upwork/jobs/${idB}`).expect(200);
+    expect(seenByB.body).toMatchObject({ status: 'new', notes: null, scrapedBy: { id: b.id } });
+    expect(JSON.stringify(seenByB.body)).not.toContain('A’s own note');
+    expect(JSON.stringify(seenByB.body)).not.toContain(a.email);
+    // Each sees only their own copy.
+    await b.agent.get(`/api/upwork/jobs/${idA}`).expect(404);
+
+    // A deletes it for good: B still has it.
+    await a.agent.delete(`/api/upwork/jobs/${idA}`).expect(204);
+    await a.agent.post('/api/upwork/jobs/purge').send({ ids: [idA] }).expect(200);
+    expect((await b.agent.get('/api/upwork/jobs').expect(200)).body.total).toBe(1);
+    expect(await prisma.upworkJob.count()).toBe(1);
+  });
+
+  it('shows a contact found by one user to the other users of the job, and to nobody else', async () => {
+    const a = await upworkUser();
+    const b = await upworkUser();
+    const c = await upworkUser();
+    const idA = (await a.agent.post('/api/upwork/jobs').send({ jobs: [job('41')] }).expect(200)).body.jobs[0].id as string;
+    await c.agent.post('/api/upwork/jobs').send({ jobs: [job('42')] }).expect(200);
+    await a.agent.put(`/api/upwork/jobs/${idA}/contact`).send({ name: 'Jane Doe', email: 'jane@acme.test' }).expect(200);
+
+    const idB = (await b.agent.post('/api/upwork/jobs').send({ jobs: [job('41')] }).expect(200)).body.jobs[0].id as string;
+    const seen = await b.agent.get(`/api/upwork/jobs/${idB}`).expect(200);
+    expect(seen.body.contact).toMatchObject({ status: 'found', info: { name: 'Jane Doe', email: 'jane@acme.test' } });
+
+    const other = await c.agent.get('/api/upwork/jobs').expect(200);
+    expect(JSON.stringify(other.body)).not.toContain('jane@acme.test');
+    await c.agent.get(`/api/upwork/jobs/${idA}`).expect(404);
   });
 });
 

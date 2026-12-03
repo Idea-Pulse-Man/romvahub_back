@@ -32,6 +32,10 @@ const TABLES = [
   // Keyed by computer name, not tied to a user: a computer a test started would refuse the next
   // test's user ("started by someone else").
   'maker_computers',
+  // Shared by the users who saved them (their copies go with the users).
+  'upwork_jobs',
+  // Deployment-wide: the backup and Telegram switches.
+  'server_settings',
 ];
 
 beforeEach(async () => {

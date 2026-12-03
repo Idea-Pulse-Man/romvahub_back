@@ -14,6 +14,10 @@ export type SearchService = ContactService | AiSite;
 
 export const isAiSite = (value: string | null | undefined): value is AiSite => (AI_SITES as readonly string[]).includes(value ?? '');
 
+/** Whose contact info a click on the Jobs list's Contact info finds (Upwork → My profile). */
+export const CONTACT_SCOPES = ['all', 'one', 'ask'] as const;
+export type ContactScope = (typeof CONTACT_SCOPES)[number];
+
 /** The quick find's AI when the user chose none: Gemini (its Google Search; free searches each month). */
 export const QUICK_FIND_DEFAULT: AiSite = 'gemini';
 
@@ -22,14 +26,17 @@ export interface UpworkChoices {
   defaultService: SearchService | null;
   /** The quick find's AI, or "off". */
   quickFind: AiSite | 'off';
+  /** A click on the list's Contact info: every person's, one person's, or ask. */
+  contactScope: ContactScope;
 }
 
 export async function upworkChoices(userId: string): Promise<UpworkChoices> {
-  const row = await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { preferredAi: true, defaultService: true, quickFind: true } });
+  const row = await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { preferredAi: true, defaultService: true, quickFind: true, contactScope: true } });
   return {
     preferredAi: isAiSite(row?.preferredAi) ? row.preferredAi : null,
     defaultService: (SEARCH_SERVICES as readonly string[]).includes(row?.defaultService ?? '') ? (row!.defaultService as SearchService) : null,
     quickFind: row?.quickFind === 'off' ? 'off' : isAiSite(row?.quickFind) ? row.quickFind : QUICK_FIND_DEFAULT,
+    contactScope: (CONTACT_SCOPES as readonly string[]).includes(row?.contactScope ?? '') ? (row!.contactScope as ContactScope) : 'all',
   };
 }
 
@@ -44,6 +51,7 @@ export async function saveUpworkChoices(userId: string, input: Partial<UpworkCho
     ...(input.preferredAi !== undefined ? { preferredAi: input.preferredAi } : {}),
     ...(input.defaultService !== undefined ? { defaultService: input.defaultService } : {}),
     ...(input.quickFind !== undefined ? { quickFind: input.quickFind } : {}),
+    ...(input.contactScope !== undefined ? { contactScope: input.contactScope } : {}),
   };
   await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, ...data }, update: data });
   return upworkChoices(userId);

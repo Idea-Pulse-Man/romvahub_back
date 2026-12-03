@@ -138,6 +138,13 @@ export const FindContactSchema = z.object({
   keyId: z.uuid().nullish(),
 });
 
+/** Find contact info for every person of the job (none yet: the company's poster, CEO or founder). */
+export const FindAllContactsSchema = z.object({
+  service: z.enum(SEARCH_SERVICE_VALUES).nullish(),
+  via,
+  keyId: z.uuid().nullish(),
+});
+
 /** Find LinkedIn: the AI (else the user's preferred one). */
 export const FindLinkedinSchema = z.object({
   ai: z.enum(AI_SITE_VALUES).nullish(),
@@ -188,6 +195,8 @@ export const MyUpworkSchema = z.object({
   defaultService: z.enum(SEARCH_SERVICE_VALUES).nullable().optional(),
   /** The quick find after each saved job: an AI, or "off". */
   quickFind: z.enum([...AI_SITE_VALUES, 'off']).optional(),
+  /** A click on the Jobs list's Contact info: every person's, one person's, or ask. */
+  contactScope: z.enum(['all', 'one', 'ask']).optional(),
 });
 export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) });
 export const SaveKeySchema = z.object({
@@ -223,6 +232,7 @@ export type ListUpworkJobsQuery = z.infer<typeof ListUpworkJobsQuerySchema>;
 export type UpdateUpworkJobInput = z.infer<typeof UpdateUpworkJobSchema>;
 export type FindContactInput = z.infer<typeof FindContactSchema>;
 export type FindLinkedinInput = z.infer<typeof FindLinkedinSchema>;
+export type FindAllContactsInput = z.infer<typeof FindAllContactsSchema>;
 export type PersonContactInput = z.infer<typeof PersonContactSchema>;
 export type WatchBeatInput = z.infer<typeof WatchBeatSchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;

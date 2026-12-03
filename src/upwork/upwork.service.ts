@@ -18,7 +18,7 @@ import { NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
-import { contactView, saveContact, savePersonContact, startContact, type Started } from './contact.service.js';
+import { contactView, saveContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
 import { companyByDomain, domainOf, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, removePerson, startLinkedin } from './linkedin.service.js';
@@ -26,6 +26,7 @@ import { contactTarget, peopleOf, personView, type UpworkPerson } from './people
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import type {
+  FindAllContactsInput,
   FindContactInput,
   FindLinkedinInput,
   ListUpworkJobsQuery,
@@ -137,7 +138,11 @@ export function clientCompany(
  * person's first, then the company's).
  */
 export function reachOf(people: UpworkPerson[], contact: UpworkContact | null) {
-  const person = contactTarget(people) ?? people.find((p) => p.role === 'poster') ?? null;
+  // The person marked right; else (every person searched) the one with the most found; else the usual one.
+  const found = (p: UpworkPerson) => [p.linkedin ?? p.contact.info?.linkedin, p.contact.info?.email, p.contact.info?.phone].filter(Boolean).length;
+  const best = [...people].sort((a, b) => found(b) - found(a))[0];
+  const person =
+    people.find((p) => p.right) ?? (best && found(best) > 0 ? best : null) ?? contactTarget(people) ?? people.find((p) => p.role === 'poster') ?? null;
   const info = person?.contact.info ?? null;
   const own = !person || !contact?.name || contact.name.toLowerCase() === person.name.toLowerCase() ? contact : null;
   return {
@@ -461,6 +466,12 @@ async function started(actor: UpworkActor, id: string, run: Started) {
 export async function findJobContact(actor: UpworkActor, id: string, input: FindContactInput) {
   const link = await findOwned(actor, id);
   return started(actor, id, await startContact(actor.id, link.jobId, input));
+}
+
+/** Find contact info for every person of the job at once (none yet: the company's). */
+export async function findJobContactAll(actor: UpworkActor, id: string, input: FindAllContactsInput) {
+  const link = await findOwned(actor, id);
+  return started(actor, id, await startContactAll(actor.id, link.jobId, input));
 }
 
 /** Starts Find LinkedIn with the user's AI. */

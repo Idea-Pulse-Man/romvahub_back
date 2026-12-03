@@ -393,6 +393,8 @@ export interface StartContactInput {
   again?: boolean;
   /** The key to use this one time (`keys/key-access.ts`); left out: the user's choice. */
   keyId?: string | null;
+  /** An AI in a new window: waits in betaU's queue (one of several searches started at once). */
+  queue?: boolean;
 }
 
 export interface Started {
@@ -403,6 +405,29 @@ export interface Started {
 }
 
 const NOTHING_RUNS: Started = { task: null, done: Promise.resolve() };
+
+/**
+ * Find contact info for every person of the job (the Jobs list's click, "All
+ * people" on My profile), one search each; a person being searched is left
+ * alone. No people yet: the company's poster, CEO or founder. An AI in a new
+ * window: the searches wait in betaU's queue and are asked one after another
+ * (`task` is the first, for the page to hand to betaU at once).
+ */
+export async function startContactAll(
+  userId: string,
+  jobId: string,
+  input: Pick<StartContactInput, 'service' | 'via' | 'keyId'>,
+): Promise<Started> {
+  const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId }, select: { people: true } });
+  const people = peopleOf(job.people).filter((person) => person.contact.status !== 'finding');
+  if (peopleOf(job.people).length === 0) return startContact(userId, jobId, { ...input, personId: null });
+  const runs: Started[] = [];
+  for (const person of people) runs.push(await startContact(userId, jobId, { ...input, personId: person.id, queue: true }));
+  return {
+    task: runs.find((run) => run.task)?.task ?? null,
+    done: Promise.all(runs.map((run) => run.done)).then(() => undefined),
+  };
+}
 
 /** Called when a search ends, for the user who started it (Telegram); set by `telegram/upwork-alerts.ts`. */
 export const searchHooks: {
@@ -519,7 +544,7 @@ export async function startContact(userId: string, jobId: string, input: StartCo
     const via = input.via ?? (key ? 'api' : 'tab');
     if (via === 'tab') {
       const { startTabSearch } = await import('./ai-tasks.js');
-      return startTabSearch(userId, jobId, { kind: 'contact', site: service, personId });
+      return startTabSearch(userId, jobId, { kind: 'contact', site: service, personId, auto: input.queue === true });
     }
     const claimed = await claimContact(jobId, personId, byText(service, 'api'));
     if (!claimed) return NOTHING_RUNS;

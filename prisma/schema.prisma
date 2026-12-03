@@ -434,6 +434,8 @@ model UpworkUserSettings {
   /// The quick find run on each new saved job: an AI (chatgpt, gemini, claude, deepseek,
   /// grok), "off", or null (Gemini). Its API key when the user has one, else betaU.
   quickFind         String?
+  /// A click on the Jobs list's Contact info: "all" people (null: the default), "one" person, or "ask".
+  contactScope      String?
   /// The AI and key problems already sent to Telegram ("signout:gemini", "no credits:hunter"),
   /// each with when: sent once, cleared when that AI or key works again.
   problemsSent      Json?

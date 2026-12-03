@@ -1603,10 +1603,11 @@ their jobs; the Upwork Admin sees everyone's. A job is removed with its last use
 | `DELETE` | `/api/upwork/jobs/:id` | Moves it to the Trash |
 | `POST` | `/api/upwork/jobs/:id/linkedin/find` | Find LinkedIn, in the background: `{ ai?, via?, again? }` (the preferred AI by default; `via` `api` or `tab`). 202 with the job; `task` when betaU is to ask in a new tab. A second click while one runs gets the job, still finding |
 | `POST` | `/api/upwork/jobs/:id/contact/find` | Find contact info, in the background: `{ service?, personId?, via?, again? }` (the default service; a person, else the company's poster, CEO or founder). 202 with the job (and `task`) |
+| `POST` | `/api/upwork/jobs/:id/contact/find-all` | Every person's contact info at once (none yet: the company's): `{ service?, via?, keyId? }`. An AI in a new window: the searches wait in betaU's queue, one after another. 202 with the job (and the first `task`) |
 | `PUT` | `/api/upwork/jobs/:id/contact` | The job's contact typed in by hand: `name`, `title`, `email`, `phone`, `linkedin`, `company`, `website`, `companyEmail`, `companyPhone`, `companyLinkedin`. All empty removes it |
 | `PATCH` / `DELETE` | `/api/upwork/jobs/:id/people/:personId` | `{ right }` "Right person" (one per job) / removes a suggested person |
 | `PUT` | `/api/upwork/jobs/:id/people/:personId/contact` | A person's contact by hand: `title`, `email`, `phone`, `linkedin` |
-| `GET` / `PUT` | `/api/upwork/me` | My profile: `{ preferredAi, defaultService, quickFind, keys }` (each key: last 4 characters, credits, renewal, problem, never the key) / `{ preferredAi?, defaultService?, quickFind? }` (`quickFind`: an AI or `off`; Gemini when never chosen) |
+| `GET` / `PUT` | `/api/upwork/me` | My profile: `{ preferredAi, defaultService, quickFind, keys }` (each key: last 4 characters, credits, renewal, problem, never the key) / `{ preferredAi?, defaultService?, quickFind?, contactScope? }` (`quickFind`: an AI or `off`; Gemini when never chosen. `contactScope`: what a click on the Jobs list's Contact info finds, `all` people (default), `one` person, or `ask`) |
 | `PUT` / `DELETE` | `/api/upwork/me/keys/:service` | `{ key, accountEmail? }`, saved only when its service accepts it (Icypeas also needs its account's email) / removed |
 | `POST` | `/api/upwork/me/keys/:service/refresh` | Reads its credits again |
 | `GET` … | `/api/upwork/me/telegram` (`/bot`, `/connect`, `/test`, `/alerts`) | The user's own bot, Connect, Test, Disconnect, and which Upwork alerts they get |

@@ -1606,15 +1606,18 @@ their jobs; the Upwork Admin sees everyone's. A job is removed with its last use
 | `PUT` | `/api/upwork/jobs/:id/contact` | The job's contact typed in by hand: `name`, `title`, `email`, `phone`, `linkedin`, `company`, `website`, `companyEmail`, `companyPhone`, `companyLinkedin`. All empty removes it |
 | `PATCH` / `DELETE` | `/api/upwork/jobs/:id/people/:personId` | `{ right }` "Right person" (one per job) / removes a suggested person |
 | `PUT` | `/api/upwork/jobs/:id/people/:personId/contact` | A person's contact by hand: `title`, `email`, `phone`, `linkedin` |
-| `GET` / `PUT` | `/api/upwork/me` | My profile: `{ preferredAi, defaultService, keys }` (each key: last 4 characters, credits, renewal, problem, never the key) / `{ preferredAi?, defaultService? }` |
+| `GET` / `PUT` | `/api/upwork/me` | My profile: `{ preferredAi, defaultService, quickFind, keys }` (each key: last 4 characters, credits, renewal, problem, never the key) / `{ preferredAi?, defaultService?, quickFind? }` (`quickFind`: an AI or `off`; Gemini when never chosen) |
 | `PUT` / `DELETE` | `/api/upwork/me/keys/:service` | `{ key, accountEmail? }`, saved only when its service accepts it (Icypeas also needs its account's email) / removed |
 | `POST` | `/api/upwork/me/keys/:service/refresh` | Reads its credits again |
 | `GET` … | `/api/upwork/me/telegram` (`/bot`, `/connect`, `/test`, `/alerts`) | The user's own bot, Connect, Test, Disconnect, and which Upwork alerts they get |
 | `GET` | `/api/upwork/contact-services` | Which contact services this user has a key for |
-| `GET` | `/api/upwork/ai-tasks/:id` | betaU (Upwork token): the question for the AI in a new tab, only the token user's |
+| `GET` | `/api/upwork/ai-tasks/next` | betaU (Upwork token): `{ task: { id, site, auto } | null }`, the next search waiting for it (clicks first, then quick finds; quick finds older than 2 hours are given up) |
+| `GET` | `/api/upwork/ai-tasks/:id` | betaU (Upwork token): the question for the AI in a new tab (with `level`: `light` or `deep`, and `auto`), only the token user's |
 | `POST` | `/api/upwork/ai-tasks/:id/answer` | betaU: `{ answer }` → `{ done, status }`, or `{ again, question }` (not the JSON asked for: once more) |
 | `POST` | `/api/upwork/ai-tasks/:id/failed` | betaU, or the page that could not hand it to betaU: `{ reason }` |
 | `POST` | `/api/upwork/watch` | betaU: `{ watching, reason?, byUser? }`, the watch's heartbeat |
+| `GET` | `/api/upwork/study` | Upwork Admin: the study log's `{ total, new }` |
+| `GET` | `/api/upwork/study/download` | Upwork Admin: the study cases not downloaded before, as a JSON file (they are marked); `?all=1` every case |
 | `POST` | `/api/upwork/jobs/delete` | `{ ids }`, moves several to the Trash |
 | `POST` | `/api/upwork/jobs/restore` | `{ ids }`, puts them back from the Trash |
 | `POST` | `/api/upwork/jobs/purge` | `{ ids }`, deletes jobs in the Trash for good, now |
@@ -1686,6 +1689,23 @@ Chrome (`upwork_ai_tasks`, `src/upwork/ai-tasks.ts`): the page hands betaU only 
 the question and hands the answer in with its own token. A key that fails says why, with "Use a new tab
 instead"; it never switches by itself. People found for another job of the same client in the last 90 days
 are used again for free.
+
+**The quick find** (`quickFind` in `src/upwork/linkedin.service.ts`). Each job a user saves (a watch's
+too) gets, one after another per user: the people known without AI (`findWithoutAi`: the poster's name from
+the job page, the people on the client's own website with the company's email, phone and LinkedIn), then,
+when nobody searched this shared job before, Find people with the user's quick-find AI (Gemini unless they
+chose another, or `off`) at the `light` level (fast models, low effort). With their key romva asks it; without
+one the search waits for betaU (`via` `queued`, at most 10 per user, given up after 2 hours). Searches started
+on the page are `deep` (high effort, thinking on). Find people asks for the poster and the company's CEO,
+founders or owner with LinkedIn, email and phone (each only with the page it was on); what it finds is put on
+the person's card, "not checked". The list shows `reach`: the chosen person's (else the poster's) LinkedIn,
+email and phone. An AI or key that cannot be used sends the Telegram alert `problems` once ("signout gemini",
+"no credits prospeo"), until it works again (`src/upwork/problems.ts`). Grok asks with the user's xAI key.
+
+**The study log** (`upwork_study_cases`, `src/upwork/study.ts`). When an AI finds the client's name,
+company or website (or a CEO or founder) written in the job's own text and betaU's rules missed it, the case
+is kept with betaU's version (`X-BetaU-Version`). Users never see it; the Upwork Admin downloads it, and
+betaU's rules are updated from it by hand (never automatically).
 
 **Find contact info** (`src/upwork/contact.service.ts`). For one person, or the company's poster, CEO or
 founder. The client's own website is read first, for free (`ownWebsite`: "About us: …" and "Our website: …"

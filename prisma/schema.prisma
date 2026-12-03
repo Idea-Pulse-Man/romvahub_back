@@ -200,6 +200,13 @@ model UpworkJob {
   clientHireRate        Int?
   clientPaymentVerified Boolean?
   clientMemberSince     String?
+  /// The client's first name, when the reviews or the description give it (Upwork does not show it).
+  clientName            String?
+  /// When Upwork's data or the description says it.
+  clientCompany         String?
+  /// "$17.25 /hr avg hourly rate paid", and the hours the client has paid for.
+  clientAvgHourly       Float?
+  clientHours           Int?
 
   status UpworkJobStatus @default(NEW)
   notes  String?

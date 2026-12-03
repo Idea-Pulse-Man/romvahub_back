@@ -66,7 +66,11 @@ describe('PUT /api/profile', () => {
     await user.agent.put('/api/profile').send(profile).expect(200);
 
     const response = await user.agent.get('/api/profile').expect(200);
-    expect(response.body).toEqual(profile);
+    // What was sent comes back as sent; the fields added since (address,
+    // application answers, a job's title, ...) come back with their defaults.
+    expect(response.body).toMatchObject(profile);
+    expect(response.body.city).toBe('');
+    expect(response.body.workExperience[0].title).toBe('');
   });
 
   it('truncates a full date to its month, so older exports still import', async () => {

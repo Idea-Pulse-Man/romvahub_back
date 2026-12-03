@@ -18,17 +18,88 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { currentActor, type Actor } from '../auth/actor.js';
-import { requireAuth } from '../auth/require-auth.js';
+import { requireAuth, requireSuperAdmin } from '../auth/require-auth.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import { assertProfileAccess } from '../profiles/profile-prompts.service.js';
 import { aiProblem, aiWorks, computerProfile, needYouApply, signInStopped, type AlertSwitches } from './alerts.js';
 import * as link from './link.js';
+import * as superAdmin from './super-admin.js';
 
 export const telegramRouter: Router = Router();
 telegramRouter.use(requireAuth);
 
 const ProfileParams = z.object({ profileId: z.string().uuid() });
 type ProfileParams = z.infer<typeof ProfileParams>;
+
+/** A bot's token from @BotFather. */
+export const BotTokenSchema = z.object({ token: z.string().trim().min(20, 'This is not a bot token.').max(200) });
+type BotToken = z.infer<typeof BotTokenSchema>;
+
+/** The Profile's own bot, or a new token for it. */
+telegramRouter.put('/profiles/:profileId/bot', validate({ params: ProfileParams, body: BotTokenSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<BotToken, ProfileParams>;
+  res.json(await link.saveProfileBot(currentActor(req), valid.params.profileId, valid.body.token));
+});
+
+telegramRouter.delete('/profiles/:profileId/bot', validate({ params: ProfileParams }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, ProfileParams>;
+  res.json(await link.removeProfileBot(currentActor(req), valid.params.profileId));
+});
+
+// ---------------------------------------------------------------------------- Super Admin → Telegram bots
+
+const BotParams = z.object({ id: z.string().uuid() });
+type BotParams = z.infer<typeof BotParams>;
+
+telegramRouter.get('/bots', requireSuperAdmin, async (_req, res) => {
+  res.json(await superAdmin.botsOverview());
+});
+
+telegramRouter.post('/bots/:id/test', requireSuperAdmin, validate({ params: BotParams }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, BotParams>;
+  res.json(await superAdmin.testBot(valid.params.id));
+});
+
+telegramRouter.put('/bots/:id/token', requireSuperAdmin, validate({ params: BotParams, body: BotTokenSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<BotToken, BotParams>;
+  await superAdmin.replaceBotToken(valid.params.id, valid.body.token);
+  res.json(await superAdmin.botsOverview());
+});
+
+telegramRouter.patch(
+  '/bots/:id',
+  requireSuperAdmin,
+  validate({ params: BotParams, body: z.object({ enabled: z.boolean() }) }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<{ enabled: boolean }, BotParams>;
+    await superAdmin.setBotEnabled(valid.params.id, valid.body.enabled);
+    res.json(await superAdmin.botsOverview());
+  },
+);
+
+telegramRouter.delete('/bots/:id', requireSuperAdmin, validate({ params: BotParams }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, BotParams>;
+  await superAdmin.removeBot(valid.params.id);
+  res.json(await superAdmin.botsOverview());
+});
+
+const AssignSchema = z.object({ kind: z.enum(['profile', 'user']), id: z.string().uuid(), botId: z.string().uuid().nullable() });
+
+telegramRouter.put('/assign', requireSuperAdmin, validate({ body: AssignSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof AssignSchema>>;
+  await superAdmin.assignBot(valid.body);
+  res.json(await superAdmin.botsOverview());
+});
+
+const GlobalSwitchesSchema = z.object({
+  remote: z.record(z.string(), z.boolean()).optional(),
+  upwork: z.record(z.string(), z.boolean()).optional(),
+});
+
+telegramRouter.put('/switches', requireSuperAdmin, validate({ body: GlobalSwitchesSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof GlobalSwitchesSchema>>;
+  res.json(await superAdmin.saveGlobalSwitches(valid.body));
+});
 
 telegramRouter.get('/profiles/:profileId', validate({ params: ProfileParams }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, ProfileParams>;

@@ -239,9 +239,10 @@ describe('an AI in a new tab (betaU)', () => {
 });
 
 describe('betaU’s watch', () => {
+  const real = { stopped: watchHooks.stopped, signedOut: tokenHooks.signedOut };
   afterEach(() => {
-    delete watchHooks.stopped;
-    delete tokenHooks.signedOut;
+    watchHooks.stopped = real.stopped;
+    tokenHooks.signedOut = real.signedOut;
   });
 
   it('says when it stops by itself, goes quiet, or is signed out', async () => {

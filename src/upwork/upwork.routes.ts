@@ -1,4 +1,5 @@
 import { Router, type Request } from 'express';
+import { z } from 'zod';
 import { requireArea, requireAuth } from '../auth/require-auth.js';
 import { BadRequestError, NotFoundError, UnauthorizedError } from '../http/errors.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
@@ -44,6 +45,7 @@ import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, taskForBetaU } from './ai-tasks.js';
 import { watchBeat } from './watch.js';
+import * as telegram from '../telegram/upwork-alerts.js';
 
 /**
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
@@ -66,6 +68,9 @@ import { watchBeat } from './watch.js';
  *   DELETE /me/keys/:service
  *   POST   /me/keys/:service/refresh reads its credits again
  *   GET    /contact-services  which contact services this user has a key for
+ *   GET    /me/telegram    My profile → Telegram: the user's own bot, chat and alerts (all on at first)
+ *   PUT    /me/telegram/bot { token }   DELETE /me/telegram/bot   POST /me/telegram/connect
+ *   POST   /me/telegram/test            DELETE /me/telegram       PUT /me/telegram/alerts
  *   GET    /ai-tasks/:id          (betaU) the question for the AI in a new tab
  *   POST   /ai-tasks/:id/answer   (betaU) its answer: { done } or { again, question }
  *   POST   /ai-tasks/:id/failed   (betaU, or the page without betaU) { reason }
@@ -223,6 +228,43 @@ upworkRouter.delete('/me/keys/:service', validate({ params: KeyParamsSchema }), 
 upworkRouter.post('/me/keys/:service/refresh', validate({ params: KeyParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { service: keys.KeyService }>;
   res.json(await keys.refreshKey(actor(req).id, valid.params.service));
+});
+
+const BotTokenSchema = z.object({ token: z.string().trim().min(20, 'This is not a bot token.').max(200) });
+const UpworkAlertsSchema = z
+  .object({ newJobs: z.boolean(), found: z.boolean(), credits: z.boolean(), betaU: z.boolean() })
+  .partial();
+
+upworkRouter.get('/me/telegram', async (req, res) => {
+  res.json(await telegram.upworkTelegram(actor(req).id));
+});
+
+upworkRouter.put('/me/telegram/bot', validate({ body: BotTokenSchema }), async (req, res) => {
+  const { token } = (req as ValidatedRequest<{ token: string }>).valid.body;
+  res.json(await telegram.saveUpworkBot(actor(req).id, token));
+});
+
+upworkRouter.delete('/me/telegram/bot', async (req, res) => {
+  res.json(await telegram.removeUpworkBot(actor(req).id));
+});
+
+upworkRouter.post('/me/telegram/connect', async (req, res) => {
+  res.json(await telegram.connectUpwork(actor(req).id));
+});
+
+upworkRouter.post('/me/telegram/test', async (req, res) => {
+  await telegram.testUpwork(actor(req).id);
+  res.json({ sent: true });
+});
+
+upworkRouter.delete('/me/telegram', async (req, res) => {
+  await telegram.disconnectUpwork(actor(req).id);
+  res.status(204).end();
+});
+
+upworkRouter.put('/me/telegram/alerts', validate({ body: UpworkAlertsSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<z.infer<typeof UpworkAlertsSchema>>).valid.body;
+  res.json(await telegram.saveUpworkSwitches(actor(req).id, body));
 });
 
 // ------------------------------------------------------------------ betaU: AI tasks and the watch

@@ -285,6 +285,9 @@ async function saveOne(actor: UpworkActor, job: UpworkJobInput) {
   return { id: link.id, created: true, restored: false, trashed: false };
 }
 
+/** Telegram's "new jobs" (a watch saved new ones); set by `telegram/upwork-alerts.ts`. */
+export const jobHooks: { watchSaved?: (userId: string, titles: string[]) => Promise<void> } = {};
+
 /**
  * The extension's batch: each job is added for this user, or updated when they
  * already have it. A job in the Trash comes back out only when it is saved by
@@ -297,6 +300,7 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput) {
   let updated = 0;
   let restored = 0;
   const saved: Array<{ id: string; upworkId: string; created: boolean; trashed?: boolean }> = [];
+  const watched: string[] = [];
   for (const job of input.jobs) {
     let result: Awaited<ReturnType<typeof saveOne>>;
     try {
@@ -307,8 +311,14 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput) {
     }
     if (result.created) created += 1;
     else updated += 1;
+    if (result.created && job.source === 'watch') watched.push(job.title);
     if (result.restored) restored += 1;
     saved.push({ id: result.id, upworkId: job.upworkId, created: result.created, ...(result.trashed ? { trashed: true } : {}) });
+  }
+  if (watched.length > 0 && jobHooks.watchSaved) {
+    await jobHooks.watchSaved(actor.id, watched).catch((error: unknown) =>
+      logger.warn({ why: error instanceof Error ? error.message : String(error) }, 'Upwork: new jobs were not counted for Telegram'),
+    );
   }
   return { created, updated, restored, jobs: saved };
 }

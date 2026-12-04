@@ -19,7 +19,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
-import { clientNames, companyByDomain, domainOf, ownWebsite } from './contact-text.js';
+import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { contactTarget, peopleOf, personView, type UpworkPerson } from './people.js';
@@ -156,11 +156,26 @@ export function reachOf(people: UpworkPerson[], contact: UpworkContact | null) {
     people.find((p) => p.right) ?? (best && found(best) > 0 ? best : null) ?? contactTarget(people) ?? people.find((p) => p.role === 'poster') ?? null;
   const info = person?.contact.info ?? null;
   const own = !person || !contact?.name || contact.name.toLowerCase() === person.name.toLowerCase() ? contact : null;
+  // Every email and phone (5 each at most): the person's, then the company's. Shown on hover.
+  const all = (lists: Array<string | null | undefined>, key: (value: string) => string) => {
+    const out: string[] = [];
+    for (const value of lists) if (value && !out.some((known) => key(known) === key(value))) out.push(value);
+    return out.slice(0, MAX_EACH);
+  };
+  const theirs = (list: string[] | undefined, one: string | null | undefined) => (list ?? []).filter((value) => value !== one);
   return {
     person: person?.name ?? contact?.name ?? null,
     linkedin: person?.linkedin ?? info?.linkedin ?? own?.linkedin ?? contact?.companyLinkedin ?? null,
     email: info?.email ?? own?.email ?? contact?.companyEmail ?? null,
     phone: info?.phone ?? own?.phone ?? contact?.companyPhone ?? null,
+    emails: all(
+      [info?.email, ...(info?.emails ?? []), own?.email, ...(own?.emails ?? []), contact?.companyEmail, ...theirs(contact?.emails, contact?.email)],
+      (value) => value.toLowerCase(),
+    ),
+    phones: all(
+      [info?.phone, ...(info?.phones ?? []), own?.phone, ...(own?.phones ?? []), contact?.companyPhone, ...theirs(contact?.phones, contact?.phone)],
+      (value) => value.replace(/\D/g, ''),
+    ),
   };
 }
 

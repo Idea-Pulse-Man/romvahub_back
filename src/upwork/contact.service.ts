@@ -43,6 +43,7 @@ import {
   squash,
   squashCompany,
   titleRank,
+  withAll,
   type UpworkContact,
 } from './contact-text.js';
 import {
@@ -88,7 +89,10 @@ interface ContactRow {
 
 export const savedContact = (value: Prisma.JsonValue | UpworkContact | null | undefined): UpworkContact | null =>
   value && typeof value === 'object' && !Array.isArray(value)
-    ? { ...EMPTY_CONTACT, ...(value as unknown as Partial<UpworkContact>) }
+    ? withAll({ ...EMPTY_CONTACT, ...(value as unknown as Partial<UpworkContact>), emails: [], phones: [] }, {
+        emails: (value as { emails?: unknown }).emails,
+        phones: (value as { phones?: unknown }).phones,
+      })
     : null;
 
 /** The job's own contact as the API sends it. `none`: never looked for. */
@@ -102,7 +106,7 @@ export function contactView(row: ContactRow) {
 export const reachable = (c: UpworkContact | null) =>
   Boolean(c && (c.email || c.phone || c.linkedin || c.companyEmail || c.companyPhone || c.companyLinkedin));
 
-const asJson = (contact: UpworkContact) => contact as unknown as Prisma.InputJsonObject;
+const asJson = (contact: UpworkContact) => withAll(contact) as unknown as Prisma.InputJsonObject;
 
 // ------------------------------------------------------------------ what is looked for
 
@@ -257,6 +261,8 @@ async function websiteStep(search: Search, userId: string, domain: string) {
   c.companyEmail ??= own.find(isGenericEmail) ?? own.find((address) => address !== c.email) ?? null;
   c.companyPhone ??= site.phones[0] ?? null;
   c.companyLinkedin ??= site.companyLinkedin;
+  // The company's other emails and phones on its website, kept too (5 each at most).
+  if (!search.person) withAll(c, { emails: own, phones: site.phones });
   if (!search.person && (c.companyEmail || c.companyPhone || c.companyLinkedin)) add(c, 'Website');
   return site;
 }
@@ -360,7 +366,7 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
 
 /** What an AI found, kept as "not checked": it fills only what is empty. */
 export function takeDetails(contact: UpworkContact, details: FoundDetails, site: AiSite, forPerson: boolean): boolean {
-  const before = JSON.stringify(contact);
+  const before = JSON.stringify(withAll(contact));
   if (!forPerson) {
     if (details.name && (!contact.name || sameName(contact.name, details.name))) contact.name ??= details.name;
     contact.title ??= details.title;
@@ -373,6 +379,7 @@ export function takeDetails(contact: UpworkContact, details: FoundDetails, site:
     contact.companyPhone ??= details.companyPhone;
     contact.companyLinkedin ??= details.companyLinkedin;
   }
+  withAll(contact, { emails: details.moreEmails, phones: details.morePhones });
   const changed = JSON.stringify(contact) !== before;
   if (changed) add(contact, `${AI_NAMES[site]} (not checked)`);
   return changed;
@@ -386,12 +393,14 @@ export function keepManual(before: UpworkContact | null, found: UpworkContact): 
   const same = !before.name || !found.name || sameName(before.name, found.name);
   const base: UpworkContact = same ? found : { ...found, name: null, title: null, email: null, phone: null, linkedin: null };
   const kept = Object.fromEntries(Object.entries(before).filter(([, value]) => value !== null)) as Partial<UpworkContact>;
-  return {
+  return withAll({
     ...base,
     ...kept,
+    emails: [...(before.emails ?? []), ...(base.emails ?? [])],
+    phones: [...(before.phones ?? []), ...(base.phones ?? [])],
     sure: before.sure && found.sure,
     sources: [...new Set([...before.sources, ...base.sources])],
-  };
+  });
 }
 
 // ------------------------------------------------------------------ starting, and ending
@@ -728,6 +737,9 @@ async function runService(
     search.contact.company = person ? null : company;
     search.contact.website = person ? null : domain ? `https://${domain}` : null;
     if (person) {
+      // A person's contact keeps only their own: the company's go from the lists too.
+      search.contact.emails = (search.contact.emails ?? []).filter((email) => email !== search.contact.companyEmail);
+      search.contact.phones = (search.contact.phones ?? []).filter((phone) => phone !== search.contact.companyPhone);
       search.contact.companyEmail = null;
       search.contact.companyPhone = null;
       search.contact.companyLinkedin = null;

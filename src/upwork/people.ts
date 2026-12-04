@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
-import { EMPTY_CONTACT, type UpworkContact } from './contact-text.js';
+import { EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 
 export type SearchStatus = 'none' | 'finding' | 'found' | 'not_found' | 'need_info' | 'failed';
@@ -138,7 +138,8 @@ export function peopleOf(json: unknown): UpworkPerson[] {
     const name = str(row['name']);
     if (!id || !name) return [];
     const contact = obj(row['contact']);
-    const info = contact['info'] && typeof contact['info'] === 'object' ? ({ ...EMPTY_CONTACT, ...obj(contact['info']) } as UpworkContact) : null;
+    const saved = contact['info'] && typeof contact['info'] === 'object' ? obj(contact['info']) : null;
+    const info = saved ? withAll({ ...EMPTY_CONTACT, ...saved, emails: [], phones: [] } as UpworkContact, { emails: saved['emails'], phones: saved['phones'] }) : null;
     return [
       {
         id,
@@ -179,13 +180,16 @@ const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'>
 /** An email or phone found with the person: their contact, marked "not checked" by who found it. */
 function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: string): PersonContact {
   if (!profile.email && !profile.phone && !profile.linkedin) return contact;
-  const info: UpworkContact = contact.info
-    ? { ...contact.info, sources: [...contact.info.sources] }
-    : { ...EMPTY_CONTACT, name: profile.name, title: profile.title, sources: [] };
+  const info: UpworkContact = withAll(
+    contact.info
+      ? { ...contact.info, sources: [...contact.info.sources] }
+      : { ...EMPTY_CONTACT, name: profile.name, title: profile.title, sources: [] },
+  );
   const before = JSON.stringify(info);
   info.email ??= profile.email;
   info.phone ??= profile.phone;
   info.linkedin ??= profile.linkedin;
+  withAll(info, { emails: profile.moreEmails, phones: profile.morePhones });
   if (JSON.stringify(info) === before) return contact;
   const source = `${foundBy} (not checked)`;
   if (!info.sources.includes(source)) info.sources.push(source);

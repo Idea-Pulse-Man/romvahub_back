@@ -19,6 +19,13 @@ export interface UpworkContact {
   companyEmail: string | null;
   companyPhone: string | null;
   companyLinkedin: string | null;
+  /**
+   * Every email and phone known for this contact, at most 5 each: the main ones
+   * above first (the person's, then the company's), then the others found with
+   * them (a website's, an AI's "more_emails"). Kept up to date by `withAll`.
+   */
+  emails: string[];
+  phones: string[];
   /** Where it came from: "Website", "Hunter", "Web search", "Prospeo", "By hand". */
   sources: string[];
   /** False: the company was matched by its name only, so check it is the right one. */
@@ -37,10 +44,37 @@ export const EMPTY_CONTACT: UpworkContact = {
   companyEmail: null,
   companyPhone: null,
   companyLinkedin: null,
+  emails: [],
+  phones: [],
   sources: [],
   sure: true,
   mode: 'easy',
 };
+
+/** At most this many emails, and as many phones, per contact. */
+export const MAX_EACH = 5;
+
+const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : []);
+
+/**
+ * The contact's `emails` and `phones`: its main email and phone (the person's,
+ * then the company's) first, then those it had, then `more`; each once, at most
+ * 5. Changes `contact` and returns it.
+ */
+export function withAll(contact: UpworkContact, more: { emails?: unknown; phones?: unknown } = {}): UpworkContact {
+  const emails: string[] = [];
+  for (const email of strings([contact.email, contact.companyEmail, ...strings(contact.emails), ...strings(more.emails)])) {
+    if (!emails.some((known) => known.toLowerCase() === email.toLowerCase())) emails.push(email);
+  }
+  const digits = (phone: string) => phone.replace(/\D/g, '');
+  const phones: string[] = [];
+  for (const phone of strings([contact.phone, contact.companyPhone, ...strings(contact.phones), ...strings(more.phones)])) {
+    if (!phones.some((known) => digits(known) === digits(phone))) phones.push(phone);
+  }
+  contact.emails = emails.slice(0, MAX_EACH);
+  contact.phones = phones.slice(0, MAX_EACH);
+  return contact;
+}
 
 /** Letters and digits only, lower case: "Apps Built With AI" → "appsbuiltwithai". */
 export const squash = (text: string | null | undefined) =>

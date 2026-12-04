@@ -32,7 +32,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { clientKey } from './client-key.js';
 import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Started } from './contact.service.js';
-import { clientNames, EMPTY_CONTACT, type UpworkContact } from './contact-text.js';
+import { clientNames, EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
 import { addPeople, byText, isRunning, peopleJson, peopleOf, searchView, withJobLock, type SearchStatus } from './people.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
@@ -88,7 +88,7 @@ export async function endLinkedin(target: LinkedinTarget, outcome: { status: Sea
   return count === 1;
 }
 
-const asJson = (contact: UpworkContact) => contact as unknown as Prisma.InputJsonObject;
+const asJson = (contact: UpworkContact) => withAll(contact) as unknown as Prisma.InputJsonObject;
 
 /** Who the client is, as the AI worked it out, onto the job's own contact: only what is empty, marked "not checked". */
 function clientOnto(contact: UpworkContact | null, answer: PeopleAnswer, foundBy: string): UpworkContact | null {
@@ -100,6 +100,7 @@ function clientOnto(contact: UpworkContact | null, answer: PeopleAnswer, foundBy
   next.companyLinkedin ??= client.companyLinkedin;
   next.companyEmail ??= client.companyEmail;
   next.companyPhone ??= client.companyPhone;
+  withAll(next, { emails: client.companyEmails, phones: client.companyPhones });
   if (JSON.stringify(next) === before) return null;
   const source = `${foundBy} (not checked)`;
   if (!next.sources.includes(source)) next.sources.push(source);
@@ -264,6 +265,8 @@ export async function findWithoutAi(jobId: string): Promise<void> {
       next.companyEmail ??= website.emails[0] ?? null;
       next.companyPhone ??= website.phones[0] ?? null;
       next.companyLinkedin ??= website.companyLinkedin;
+      // Every email and phone on the website, 5 each at most.
+      withAll(next, { emails: website.emails, phones: website.phones });
       if (!next.sources.includes('Website')) next.sources.push('Website');
       contact = next;
     }

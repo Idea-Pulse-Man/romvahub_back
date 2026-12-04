@@ -1706,7 +1706,9 @@ one the search waits for betaU (`via` `queued`, at most 10 per user, given up af
 on the page are `deep` (high effort, thinking on). Find people asks for the poster and the company's CEO,
 founders or owner with LinkedIn, email and phone (each only with the page it was on); what it finds is put on
 the person's card, "not checked". The list shows `reach`: the chosen person's (else the poster's) LinkedIn,
-email and phone. An AI or key that cannot be used sends the Telegram alert `problems` once ("signout gemini",
+email and phone (the number only on hover), with `emails` and `phones`: every one found, 5 each at most. Each
+contact keeps them too (`UpworkContact.emails` / `phones`, `withAll`): the main ones first, then the others a
+website or an AI (`more_emails` / `more_phones`, each with its page) gave. An AI or key that cannot be used sends the Telegram alert `problems` once ("signout gemini",
 "no credits prospeo"), until it works again (`src/upwork/problems.ts`). Grok asks with the user's xAI key.
 
 **The study log** (`upwork_study_cases`, `src/upwork/study.ts`). When an AI finds the client's name,

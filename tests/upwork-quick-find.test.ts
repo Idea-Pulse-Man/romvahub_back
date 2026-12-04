@@ -7,6 +7,8 @@ import { web } from '../src/upwork/contact-sources.js';
 import { findWithoutAi, quickFind } from '../src/upwork/linkedin.service.js';
 import { missedFacts } from '../src/upwork/study.js';
 import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
+import { EMPTY_CONTACT, withAll } from '../src/upwork/contact-text.js';
+import { parseLinkedinAnswer } from '../src/upwork/questions.js';
 import { createUser, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
@@ -343,6 +345,68 @@ describe('Find contact info for every person', () => {
       expect(tasks.every((task) => task.auto && task.kind === 'contact')).toBe(true);
       expect(all.body.task.id).toBe(tasks[0]!.id);
       expect(all.body.people.map((p: { contact: { status: string } }) => p.contact.status)).toEqual(['finding', 'finding']);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe('every email and phone (5 each at most)', () => {
+  it('keeps the main ones first, each once', () => {
+    const contact = withAll({ ...EMPTY_CONTACT, email: 'anna@acme.com', companyEmail: 'hello@acme.com', phone: '+1 (833) 932-7383', sources: [] }, {
+      emails: ['ANNA@acme.com', 'sales@acme.com', 'jobs@acme.com', 'press@acme.com', 'billing@acme.com', 'more@acme.com'],
+      phones: ['+18339327383', '+1 904 555 0101'],
+    });
+    expect(contact.emails).toEqual(['anna@acme.com', 'hello@acme.com', 'sales@acme.com', 'jobs@acme.com', 'press@acme.com']);
+    expect(contact.phones).toEqual(['+1 (833) 932-7383', '+1 904 555 0101']);
+  });
+
+  it('reads the AI’s other emails and phones (the company’s only with a source page)', () => {
+    const found = parseLinkedinAnswer(
+      JSON.stringify({
+        client_name: 'Anna',
+        company: {
+          name: 'Acme',
+          email: { value: 'hello@acme.com', source: 'https://acme.com/contact' },
+          more_emails: [{ value: 'sales@acme.com', source: 'https://acme.com/contact' }, { value: 'nosource@acme.com', source: '' }],
+          more_phones: [{ value: '+1 904 555 0101', source: 'https://acme.com/contact' }],
+        },
+        people: [
+          {
+            name: 'Anna Reed',
+            role: 'poster',
+            email: 'anna@acme.com',
+            more_emails: ['anna.reed@gmail.com', 'not an email'],
+            more_phones: ['+1 904 555 0199'],
+            match: 'strong',
+            reason: 'Same company',
+            source: 'https://acme.com/team',
+          },
+        ],
+      }),
+    )!;
+    expect(found.people[0]).toMatchObject({ email: 'anna@acme.com', moreEmails: ['anna.reed@gmail.com'], morePhones: ['+1 904 555 0199'] });
+    expect(found.client).toMatchObject({ companyEmails: ['sales@acme.com'], companyPhones: ['+1 904 555 0101'] });
+  });
+
+  it('a website with many emails: all kept on the job (5), shown on hover', async () => {
+    const user = await upworkUser();
+    const page = `<html><head><meta property="og:site_name" content="Many Mail Co"></head><body>
+      <p>hello@manymail.com sales@manymail.com jobs@manymail.com press@manymail.com billing@manymail.com support@manymail.com</p></body></html>`;
+    vi.spyOn(web, 'page').mockImplementation(async (url) => {
+      if (url !== 'https://manymail.com/') throw new BadGatewayError('no page');
+      return { finalUrl: url, html: page };
+    });
+    vi.spyOn(web, 'rendered').mockResolvedValue(null);
+    try {
+      const sent = job({ description: 'Many Mail Co. Our site: https://manymail.com/', clientName: 'Justin' });
+      const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      await findWithoutAi(jobId);
+      const seen = (await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body;
+      expect(seen.contact.info.emails).toHaveLength(5);
+      expect(seen.contact.info.emails).toEqual(expect.arrayContaining(['hello@manymail.com', 'sales@manymail.com']));
+      expect(seen.reach.emails).toHaveLength(5);
     } finally {
       vi.restoreAllMocks();
     }

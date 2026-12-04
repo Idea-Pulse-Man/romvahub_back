@@ -49,6 +49,7 @@ import * as tokens from './upwork-tokens.js';
 import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
+import { AI_SITES, type AiSite } from '../ai/web-search/index.js';
 import { quickFindQuestion } from './linkedin.service.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
@@ -327,12 +328,16 @@ upworkRouter.put('/me/telegram/alerts', validate({ body: UpworkAlertsSchema }), 
 
 /** betaU, after each save and every minute: the next search waiting for it (a quick find, or one a page started). */
 upworkRouter.get('/ai-tasks/next', async (req, res) => {
-  res.json({ task: await nextTask(actor(req).id) });
+  // ?busy=chatgpt,gemini: the AIs betaU is asking now; their searches wait for the next look.
+  const busy = String(req.query['busy'] ?? '')
+    .split(',')
+    .filter((site): site is AiSite => (AI_SITES as readonly string[]).includes(site));
+  res.json({ task: await nextTask(actor(req).id, busy) });
 });
 
 upworkRouter.get('/ai-tasks/:id', validate({ params: AiTaskParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { id: string }>;
-  res.json(await taskForBetaU(actor(req).id, valid.params.id));
+  res.json(await taskForBetaU(actor(req).id, valid.params.id, { peek: req.query['peek'] === '1' }));
 });
 
 upworkRouter.post('/ai-tasks/:id/answer', validate({ params: AiTaskParamsSchema, body: AiTaskAnswerSchema }), async (req, res) => {

@@ -186,6 +186,13 @@ describe('the quick find', () => {
     expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'finding', via: 'tab', queued: true });
     const next = (await request().get('/api/upwork/ai-tasks/next').set(bearer).expect(200)).body.task;
     expect(next).toEqual({ id: started.task!.id, site: 'gemini', auto: true });
+    // betaU has a Gemini window open: Gemini's searches wait; another AI's would come.
+    expect((await request().get('/api/upwork/ai-tasks/next?busy=gemini,nope').set(bearer).expect(200)).body).toEqual({ task: null });
+    expect((await request().get('/api/upwork/ai-tasks/next?busy=chatgpt').set(bearer).expect(200)).body.task).toEqual(next);
+    // A peek says which AI, and leaves the search waiting.
+    const peek = await request().get(`/api/upwork/ai-tasks/${next.id}?peek=1`).set(bearer).expect(200);
+    expect(peek.body).toEqual({ id: next.id, site: 'gemini', auto: true, status: 'waiting' });
+    expect((await request().get('/api/upwork/ai-tasks/next').set(bearer).expect(200)).body.task).toEqual(next);
     const read = await request().get(`/api/upwork/ai-tasks/${next.id}`).set(bearer).expect(200);
     expect(read.body).toMatchObject({ level: 'light', auto: true });
 

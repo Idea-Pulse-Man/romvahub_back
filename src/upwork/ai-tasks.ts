@@ -97,9 +97,11 @@ async function moveOn(task: TaskRow, from: string, to: string, message: string) 
 }
 
 /** betaU takes the task: its AI, and the question to type. */
-export async function taskForBetaU(userId: string, id: string) {
+/** `peek`: only which AI the search is for, the search left waiting (betaU checks that AI's window is free first). */
+export async function taskForBetaU(userId: string, id: string, { peek = false } = {}) {
   const task = await ownTask(userId, id);
   if (task.status === 'done' || task.status === 'failed') throw new ConflictError('This search has ended.');
+  if (peek) return { id: task.id, site: task.site as AiSite, auto: task.auto, status: task.status };
   if (task.status === 'waiting') {
     await prisma.upworkAiTask.update({ where: { id }, data: { status: 'working', startedAt: new Date() } });
     await moveOn(
@@ -127,14 +129,15 @@ export async function taskForBetaU(userId: string, id: string) {
 const QUEUE_MS = 2 * 60 * 60_000;
 
 /** The next search waiting for this user's betaU (oldest first): its id, else null. Old quick finds are given up. */
-export async function nextTask(userId: string): Promise<{ id: string; site: AiSite; auto: boolean } | null> {
+/** `busy`: the AIs betaU has a window open for (betaU 1.6.1 asks different AIs side by side): their searches wait. */
+export async function nextTask(userId: string, busy: AiSite[] = []): Promise<{ id: string; site: AiSite; auto: boolean } | null> {
   const old = await prisma.upworkAiTask.findMany({
     where: { userId, status: 'waiting', auto: true, createdAt: { lt: new Date(Date.now() - QUEUE_MS) } },
     take: 50,
   });
   for (const task of old) await giveUp(task, 'betaU did not take the quick find in time.');
   const task = await prisma.upworkAiTask.findFirst({
-    where: { userId, status: 'waiting' },
+    where: { userId, status: 'waiting', ...(busy.length ? { site: { notIn: busy } } : {}) },
     orderBy: [{ auto: 'asc' }, { createdAt: 'asc' }],
     select: { id: true, site: true, auto: true },
   });

@@ -32,7 +32,7 @@ const hasWord = (text: string, word: string) =>
   word.length >= 2 && new RegExp(`(^|[^\\p{L}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\p{L}]|$)`, 'iu').test(text);
 
 /** Which basic facts the rules missed though the job's text has them. Empty: nothing to learn. */
-export function missedFacts(job: Pick<JobRow, 'title' | 'description' | 'clientName' | 'clientCompany'>, answer: PeopleAnswer): { missed: string[]; rules: StudyRules } {
+export function missedFacts(job: Pick<JobRow, 'title' | 'description' | 'clientName' | 'clientCompany'> & { clientNames?: string[] }, answer: PeopleAnswer): { missed: string[]; rules: StudyRules } {
   const text = `${job.title}\n${job.description}`;
   const squashed = squash(text);
   const rules: StudyRules = {
@@ -51,8 +51,8 @@ export function missedFacts(job: Pick<JobRow, 'title' | 'description' | 'clientN
   // The client's name: the AI's, else its poster's. Only a first name written in the job counts.
   const poster = answer.people.find((person) => person.role === 'poster');
   const name = firstName(answer.client.name ?? poster?.name);
-  // Two people on one account ("Jorge and Carlos"): either one is the rules' answer.
-  const ruleNames = clientNames(rules.clientName).map(firstName);
+  // The client's people (two on one account, or changed hands): any one is the rules' answer.
+  const ruleNames = clientNames(job).map(firstName);
   if (name && hasWord(text, name) && !ruleNames.includes(name)) missed.push('name');
 
   const website = domainOf(answer.client.website);

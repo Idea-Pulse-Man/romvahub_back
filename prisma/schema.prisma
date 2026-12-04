@@ -214,6 +214,8 @@ model UpworkJob {
   clientMemberSince     String?
   /// The client's first name, when the reviews or the description give it (Upwork does not show it).
   clientName            String?
+  /// The client's people named in the reviews, newest first, at most 3 ("Jorge", "Carlos"): `clientName` is the first.
+  clientNames           String[] @default([])
   /// When Upwork's data or the description says it.
   clientCompany         String?
   /// "$17.25 /hr avg hourly rate paid", and the hours the client has paid for.

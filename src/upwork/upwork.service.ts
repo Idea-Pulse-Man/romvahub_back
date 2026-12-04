@@ -19,9 +19,9 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
-import { companyByDomain, domainOf, ownWebsite } from './contact-text.js';
+import { clientNames, companyByDomain, domainOf, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
-import { linkedinView, markPerson, removePerson, startLinkedin } from './linkedin.service.js';
+import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { contactTarget, peopleOf, personView, type UpworkPerson } from './people.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
@@ -112,6 +112,17 @@ type LinkRow = Prisma.UpworkJobUserGetPayload<{
 type JobRow = LinkRow['job'];
 
 /**
+ * The client's people the reviews name, newest first (at most 3), and the one
+ * shown: the poster picked as the right person, else the newest.
+ */
+function clientPeople(row: { clientName: string | null; clientNames: string[] }, people: UpworkPerson[]) {
+  const names = clientNames(row);
+  const picked = people.find((person) => person.right && person.role === 'poster');
+  const shown = picked && names.some((name) => name.toLowerCase() === picked.name.toLowerCase()) ? picked.name : (names[0] ?? row.clientName);
+  return { name: shown ?? null, names };
+}
+
+/**
  * The client's company and website: typed in by hand, read by betaU, written in
  * the description ("Apps Built With AI (https://…)"), or found by Find contact
  * when it was sure. Text rules only, and worked out here, so jobs saved before
@@ -191,7 +202,7 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
       hireRate: row.clientHireRate,
       paymentVerified: row.clientPaymentVerified,
       memberSince: row.clientMemberSince,
-      name: row.clientName,
+      ...clientPeople(row, people),
       ...clientCompany(row, contact.info),
       avgHourly: row.clientAvgHourly,
       hours: row.clientHours,
@@ -256,6 +267,7 @@ function scraped(job: UpworkJobInput) {
     clientPaymentVerified: job.clientPaymentVerified ?? null,
     clientMemberSince: job.clientMemberSince ?? null,
     clientName: job.clientName || null,
+    clientNames: job.clientNames ?? [],
     clientCompany: job.clientCompany || null,
     clientAvgHourly: job.clientAvgHourly ?? null,
     clientHours: job.clientHours ?? null,
@@ -489,6 +501,19 @@ export async function saveJobContact(actor: UpworkActor, id: string, input: Save
 export async function markJobPerson(actor: UpworkActor, id: string, personId: string, right: boolean) {
   const link = await findOwned(actor, id);
   await markPerson(link.jobId, personId, right);
+  return getJob(actor, id);
+}
+
+/**
+ * Shows and contacts another of the client's people ("Carlos" instead of
+ * "Jorge"): that poster becomes the person picked. Shared, like the people.
+ */
+export async function setClientPerson(actor: UpworkActor, id: string, name: string) {
+  const link = await findOwned(actor, id);
+  const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: link.jobId } });
+  const known = clientNames(job).find((one) => one.toLowerCase() === name.toLowerCase());
+  if (!known) throw new NotFoundError('The reviews do not name this person.');
+  await markPerson(link.jobId, await posterPerson(link.jobId, known), true);
   return getJob(actor, id);
 }
 

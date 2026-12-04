@@ -146,6 +146,38 @@ export function roleOfTitle(title: string | null | undefined): PersonRole | null
   return null;
 }
 
+type PosterJob = { url: string; clientCompany: string | null; clientCity: string | null; clientCountry: string | null };
+
+/** One of the client's people from the job page, as a person of the job. */
+function posterProfile(job: PosterJob, name: string): FoundProfile {
+  return {
+    name,
+    title: null,
+    role: 'poster',
+    company: job.clientCompany,
+    location: [job.clientCity, job.clientCountry].filter(Boolean).join(', ') || null,
+    linkedin: null,
+    email: null,
+    phone: null,
+    match: 'strong',
+    reason: 'Posted this job (from the job page)',
+    source: job.url,
+  };
+}
+
+/** The id of the job's person `name` (one of the client's people), added when not there yet (removed by hand, say). */
+export async function posterPerson(jobId: string, name: string): Promise<string> {
+  return withJobLock(jobId, async (tx, job) => {
+    const same = (person: { name: string }) => person.name.toLowerCase() === name.toLowerCase();
+    const before = peopleOf(job.people);
+    const there = before.find(same);
+    if (there) return there.id;
+    const people = addPeople(before, [posterProfile(job, name)], 'Job page');
+    await tx.upworkJob.update({ where: { id: jobId }, data: { people: peopleJson(people) } });
+    return people.find(same)!.id;
+  });
+}
+
 /**
  * The people known without AI: the poster's name from the job page (betaU's
  * rules), and the people on the client's own website with the company's own
@@ -155,22 +187,8 @@ export async function findWithoutAi(jobId: string): Promise<void> {
   const job = await prisma.upworkJob.findUnique({ where: { id: jobId } });
   if (!job) return;
   const found: FoundProfile[] = [];
-  // "Jorge and Carlos": two people on one account, both posters.
-  for (const poster of clientNames(job.clientName)) {
-    found.push({
-      name: poster,
-      title: null,
-      role: 'poster',
-      company: job.clientCompany,
-      location: [job.clientCity, job.clientCountry].filter(Boolean).join(', ') || null,
-      linkedin: null,
-      email: null,
-      phone: null,
-      match: 'strong',
-      reason: 'Posted this job (from the job page)',
-      source: job.url,
-    });
-  }
+  // Every person the reviews name (an account of two, or changed hands), newest first.
+  for (const poster of clientNames(job)) found.push(posterProfile(job, poster));
 
   const before = savedContact(job.contact);
   const { domain } = resolveLookup(lookupOf(job));

@@ -112,11 +112,26 @@ describe('the quick find', () => {
     expect(seen.reach).toMatchObject({ person: 'Maria Lopez', linkedin: 'https://www.linkedin.com/in/marialopez', email: 'hello@appsbuiltwithai.com', phone: null });
   });
 
-  it('two people on one account ("Jorge and Carlos"): each is a poster', async () => {
-    const jobId = await save(user, { clientName: 'Jorge and Carlos' });
+  it('the client’s people (newest first, up to 3): the newest is shown, another can be picked', async () => {
+    const jobId = await save(user, { clientName: 'Jorge', clientNames: ['Jorge', 'Carlos', 'Sofia'] });
     await findWithoutAi(jobId);
-    const posters = (await viewOf(jobId)).people.filter((p: { role: string }) => p.role === 'poster');
-    expect(posters.map((p: { name: string }) => p.name)).toEqual(['Jorge', 'Carlos']);
+    let seen = await viewOf(jobId);
+    expect(seen.client).toMatchObject({ name: 'Jorge', names: ['Jorge', 'Carlos', 'Sofia'] });
+    const posters = seen.people.filter((p: { role: string }) => p.role === 'poster');
+    expect(posters.map((p: { name: string }) => p.name)).toEqual(['Jorge', 'Carlos', 'Sofia']);
+
+    const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId, userId: user.id } });
+    // Carlos was removed by hand: picking him brings him back.
+    await user.agent.delete(`/api/upwork/jobs/${link.id}/people/${posters[1].id}`).expect(200);
+    seen = (await user.agent.put(`/api/upwork/jobs/${link.id}/client-person`).send({ name: 'carlos' }).expect(200)).body;
+    expect(seen.client).toMatchObject({ name: 'Carlos', names: ['Jorge', 'Carlos', 'Sofia'] });
+    expect(seen.people.find((p: { right: boolean }) => p.right)).toMatchObject({ name: 'Carlos', role: 'poster' });
+    expect(seen.reach.person).toBe('Carlos');
+    await user.agent.put(`/api/upwork/jobs/${link.id}/client-person`).send({ name: 'Maria' }).expect(404);
+
+    // A save from an older betaU ("Jorge and Carlos" in the name): two people too.
+    const old = await save(user, { upworkId: '~01oldbetau123', url: 'https://www.upwork.com/jobs/~01oldbetau123', clientName: 'Jorge and Carlos' });
+    expect((await viewOf(old)).client).toMatchObject({ names: ['Jorge', 'Carlos'] });
   });
 
   it('asks Gemini at the light level with the user’s key (the default), and keeps what it found', async () => {

@@ -57,6 +57,12 @@ export const UpworkJobInputSchema = z.object({
   clientPaymentVerified: z.boolean().nullish(),
   clientMemberSince: text(50),
   clientName: text(50),
+  /** The client's people from the reviews, newest first (betaU 1.4.6+). */
+  clientNames: z
+    .array(z.string().trim().min(1).max(50))
+    .max(3)
+    .nullish()
+    .transform((value) => [...new Set(value ?? [])]),
   clientCompany: text(100),
   clientAvgHourly: money,
   clientHours: z.number().int().min(0).max(1_000_000_000).nullish(),
@@ -155,6 +161,9 @@ export const FindLinkedinSchema = z.object({
 
 export const PersonParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), personId });
 export const MarkPersonSchema = z.object({ right: z.boolean() });
+
+/** The client's person to show and contact: one of the names the reviews gave. */
+export const ClientPersonSchema = z.object({ name: z.string().trim().min(1).max(50) });
 
 /** The contact typed in by hand: it replaces the one saved. */
 export const SaveContactSchema = z.object({

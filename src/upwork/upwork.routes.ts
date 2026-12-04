@@ -24,6 +24,7 @@ import {
   UpdateUpworkJobSchema,
   UpworkDashboardQuerySchema,
   UpworkJobIdParamsSchema,
+  ClientPersonSchema,
   UpworkTokenIdParamsSchema,
   WatchBeatSchema,
   type CreateUpworkTokenInput,
@@ -69,6 +70,7 @@ import * as telegram from '../telegram/upwork-alerts.js';
  *   POST   /jobs/:id/contact/find-all  { service?, via?, keyId? } every person's contact info (none yet: the company's)
  *   PUT    /jobs/:id/contact  the job's contact typed in by hand (all empty: removed)
  *   PATCH  /jobs/:id/people/:personId          { right } "Right person"
+ *   PUT    /jobs/:id/client-person    { name } shows and contacts another of the client's people
  *   DELETE /jobs/:id/people/:personId          removes a suggested person
  *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
  *   GET    /me             My profile: preferred AI, default service, keys (last 4 characters and credits)
@@ -202,6 +204,15 @@ upworkRouter.patch(
   async (req, res) => {
     const { valid } = req as ValidatedRequest<{ right: boolean }, { id: string; personId: string }>;
     res.json(await upwork.markJobPerson(actor(req), valid.params.id, valid.params.personId, valid.body.right));
+  },
+);
+
+upworkRouter.put(
+  '/jobs/:id/client-person',
+  validate({ params: UpworkJobIdParamsSchema, body: ClientPersonSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<{ name: string }, { id: string }>;
+    res.json(await upwork.setClientPerson(actor(req), valid.params.id, valid.body.name));
   },
 );
 

@@ -112,8 +112,12 @@ describe('the quick find', () => {
       expect.objectContaining({ name: 'Maria Lopez', role: 'cofounder', foundBy: 'Website', linkedin: 'https://www.linkedin.com/in/marialopez' }),
     ]);
     expect(seen.contact.info).toMatchObject({ companyEmail: 'hello@appsbuiltwithai.com' });
-    // The list's icons: the person with the most found (Maria's LinkedIn), with the company's email.
-    expect(seen.reach).toMatchObject({ person: 'Maria Lopez', linkedin: 'https://www.linkedin.com/in/marialopez', email: 'hello@appsbuiltwithai.com', phone: null });
+    // The list's icons: one person, the first (the poster), with only their own details: never the company's email.
+    expect(seen.reach).toMatchObject({ person: 'Justin', personId: seen.people[0].id, linkedin: null, email: null, phone: null, emails: [] });
+    // Maria picked: her LinkedIn.
+    const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId, userId: user.id } });
+    const picked = (await user.agent.patch(`/api/upwork/jobs/${link.id}/people/${seen.people[1].id}`).send({ right: true }).expect(200)).body;
+    expect(picked.reach).toMatchObject({ person: 'Maria Lopez', personId: seen.people[1].id, linkedin: 'https://www.linkedin.com/in/marialopez', email: null });
   });
 
   it('the client’s people (newest first, up to 3): the newest is shown, another can be picked', async () => {
@@ -409,7 +413,8 @@ describe('every email and phone (5 each at most)', () => {
       const seen = (await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body;
       expect(seen.contact.info.emails).toHaveLength(5);
       expect(seen.contact.info.emails).toEqual(expect.arrayContaining(['hello@manymail.com', 'sales@manymail.com']));
-      expect(seen.reach.emails).toHaveLength(5);
+      // The company's emails are not the poster's: the list's icons stay grey for them.
+      expect(seen.reach).toMatchObject({ person: 'Justin', email: null, emails: [] });
     } finally {
       vi.restoreAllMocks();
     }

@@ -22,7 +22,7 @@ import { contactView, saveContact, savePersonContact, startContact, startContact
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { contactTarget, peopleOf, personView, samePerson, type UpworkPerson } from './people.js';
+import { peopleOf, personView, samePerson, type UpworkPerson } from './people.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import type {
@@ -143,39 +143,34 @@ export function clientCompany(
 }
 
 /**
- * The list's three icons (LinkedIn, email, phone) and its phone number: the
- * person the user picked (else the poster, else the one strong match), and what
- * is known for them; what is missing comes from the job's own contact (the
- * person's first, then the company's).
+ * The list's three icons (LinkedIn, email, phone): ONE person, the best match —
+ * the person the user picked, else the first (the job poster, then strong
+ * matches: the people's own order) — and only what is known for them, never
+ * the company's email or phone. `personId`: whom the list's click searches.
+ * With no people yet: the person on the job's own contact, if any.
  */
 export function reachOf(people: UpworkPerson[], contact: UpworkContact | null) {
-  // The person marked right; else (every person searched) the one with the most found; else the usual one.
-  const found = (p: UpworkPerson) => [p.linkedin ?? p.contact.info?.linkedin, p.contact.info?.email, p.contact.info?.phone].filter(Boolean).length;
-  const best = [...people].sort((a, b) => found(b) - found(a))[0];
-  const person =
-    people.find((p) => p.right) ?? (best && found(best) > 0 ? best : null) ?? contactTarget(people) ?? people.find((p) => p.role === 'poster') ?? null;
+  const person = people.find((p) => p.right) ?? people[0] ?? null;
   const info = person?.contact.info ?? null;
-  const own = !person || !contact?.name || samePerson(contact.name, person.name) ? contact : null;
-  // Every email and phone (5 each at most): the person's, then the company's. Shown on hover.
+  // The job's own contact counts only for the same person, and only its person's details.
+  const own = contact?.name && (!person || samePerson(contact.name, person.name)) ? contact : null;
+  const company = new Set([contact?.companyEmail, contact?.companyPhone, info?.companyEmail, info?.companyPhone].filter(Boolean));
+  // Every email and phone of that person (5 each at most). Shown on hover.
   const all = (lists: Array<string | null | undefined>, key: (value: string) => string) => {
     const out: string[] = [];
-    for (const value of lists) if (value && !out.some((known) => key(known) === key(value))) out.push(value);
+    for (const value of lists) if (value && !company.has(value) && !out.some((known) => key(known) === key(value))) out.push(value);
     return out.slice(0, MAX_EACH);
   };
-  const theirs = (list: string[] | undefined, one: string | null | undefined) => (list ?? []).filter((value) => value !== one);
+  const emails = all([info?.email, ...(info?.emails ?? []), own?.email, ...(own?.emails ?? [])], (value) => value.toLowerCase());
+  const phones = all([info?.phone, ...(info?.phones ?? []), own?.phone, ...(own?.phones ?? [])], (value) => value.replace(/\D/g, ''));
   return {
-    person: person?.name ?? contact?.name ?? null,
-    linkedin: person?.linkedin ?? info?.linkedin ?? own?.linkedin ?? contact?.companyLinkedin ?? null,
-    email: info?.email ?? own?.email ?? contact?.companyEmail ?? null,
-    phone: info?.phone ?? own?.phone ?? contact?.companyPhone ?? null,
-    emails: all(
-      [info?.email, ...(info?.emails ?? []), own?.email, ...(own?.emails ?? []), contact?.companyEmail, ...theirs(contact?.emails, contact?.email)],
-      (value) => value.toLowerCase(),
-    ),
-    phones: all(
-      [info?.phone, ...(info?.phones ?? []), own?.phone, ...(own?.phones ?? []), contact?.companyPhone, ...theirs(contact?.phones, contact?.phone)],
-      (value) => value.replace(/\D/g, ''),
-    ),
+    person: person?.name ?? own?.name ?? null,
+    personId: person?.id ?? null,
+    linkedin: person?.linkedin ?? info?.linkedin ?? own?.linkedin ?? null,
+    email: emails[0] ?? null,
+    phone: phones[0] ?? null,
+    emails,
+    phones,
   };
 }
 

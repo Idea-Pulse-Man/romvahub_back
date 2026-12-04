@@ -239,31 +239,57 @@ describe('Find contact info', () => {
     expect(JSON.stringify(failed)).not.toContain('test-key');
   });
 
-  it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile', async () => {
+  it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile; keeps every email and phone', async () => {
     const key = await giveKey(user.id, 'prospeo');
     const id = await addJob();
-    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Jane Doe' }).expect(200);
-    answers['api.prospeo.io/enrich-person'] = {
-      body: { error: false, person: { full_name: 'Jane Doe', email: { revealed: true, email: 'jane@appsbuiltwithai.com' } } },
+    const jobId = await jobOf(id);
+    await prisma.upworkJob.update({
+      where: { id: jobId },
+      data: {
+        people: [
+          {
+            id: 'jane', name: 'Jane Doe', title: 'Founder', company: 'Apps Built With AI', location: null, linkedin: 'https://www.linkedin.com/in/janedoe',
+            match: 'strong', reason: 'same company', source: null, foundBy: 'ChatGPT', right: true, addedAt: new Date().toISOString(),
+            contact: { status: 'none', message: null, at: null, by: null, info: null },
+          },
+        ],
+      },
+    });
+    // The picked person's contact, as the job page shows it.
+    const find = async (_id: string, input: StartContactInput) => {
+      await (await startContact(user.id, jobId, { ...input, personId: 'jane' })).done;
+      return (await view(id)).people[0].contact;
     };
+    const prospeo = (person: Record<string, unknown>) => {
+      answers['api.prospeo.io/enrich-person'] = { body: { error: false, person: { full_name: 'Jane Doe', ...person } } };
+    };
+    prospeo({ email: { revealed: true, email: 'jane@appsbuiltwithai.com' } });
     const byEmail = await find(id, { service: 'prospeo' });
     expect(byEmail.info).toMatchObject({ email: 'jane@appsbuiltwithai.com', phone: null });
     expect(sent['api.prospeo.io/enrich-person']).not.toHaveProperty('enrich_mobile');
     expect(sent['api.prospeo.io/enrich-person']).not.toHaveProperty('only_verified_mobile');
 
-    // The email is known: an email-only key has nothing to add, so Prospeo is not asked (no credit).
-    asked = [];
-    await find(id, { service: 'prospeo', again: true });
-    expect(asked).not.toContain('api.prospeo.io/enrich-person');
+    // Found again with another email: it is the one shown, and the first one is kept.
+    prospeo({ email: { revealed: true, email: 'jane.doe@appsbuiltwithai.com' } });
+    const again = await find(id, { service: 'prospeo', again: true });
+    expect(again.info.email).toBe('jane.doe@appsbuiltwithai.com');
+    expect(again.info.emails).toEqual(['jane.doe@appsbuiltwithai.com', 'jane@appsbuiltwithai.com']);
 
+    // The key set to phone: the phone comes with its email, which becomes the email shown.
     await user.agent.patch('/api/me/keys/prospeo').send({ finds: 'phone' }).expect(200);
     expect((await prisma.userServiceKey.findUniqueOrThrow({ where: { id: key.id } })).finds).toBe('phone');
-    answers['api.prospeo.io/enrich-person'] = {
-      body: { error: false, person: { full_name: 'Jane Doe', mobile: { revealed: true, mobile_international: '+1 404-555-0177' } } },
-    };
+    prospeo({ mobile: { revealed: true, mobile_international: '+1 404-555-0177' }, email: { revealed: true, email: 'jd@appsbuiltwithai.com' } });
     const byPhone = await find(id, { service: 'prospeo', again: true });
-    expect(byPhone.info).toMatchObject({ email: 'jane@appsbuiltwithai.com', phone: '+1 404-555-0177' });
     expect(sent['api.prospeo.io/enrich-person']).toMatchObject({ enrich_mobile: true, only_verified_mobile: true });
+    expect(byPhone.info).toMatchObject({ email: 'jd@appsbuiltwithai.com', phone: '+1 404-555-0177' });
+    expect(byPhone.info.emails).toEqual(['jd@appsbuiltwithai.com', 'jane.doe@appsbuiltwithai.com', 'jane@appsbuiltwithai.com']);
+
+    // Another phone later: shown, the first one kept.
+    prospeo({ mobile: { revealed: true, mobile_international: '+1 404-555-0188' } });
+    const second = await find(id, { service: 'prospeo', again: true });
+    expect(second.info.phone).toBe('+1 404-555-0188');
+    expect(second.info.phones).toEqual(['+1 404-555-0188', '+1 404-555-0177']);
+    expect(second.info.email).toBe('jd@appsbuiltwithai.com');
   });
 
   it('sets what a Prospeo key finds only for a saved Prospeo key', async () => {

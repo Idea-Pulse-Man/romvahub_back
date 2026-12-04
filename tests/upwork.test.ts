@@ -176,6 +176,13 @@ describe('Upwork jobs', () => {
 
     const search = await b.agent.get('/api/upwork/jobs?q=dashboard').expect(200);
     expect(search.body.total).toBe(2);
+
+    // The admin's User box: every Upwork user with the jobs on their list (the Trash not counted).
+    await b.agent.delete(`/api/upwork/jobs/${listB.body.items[0].id}`).expect(204);
+    const users = await admin.agent.get('/api/upwork/users').expect(200);
+    const count = (id: string) => users.body.find((u: { id: string }) => u.id === id)?.jobs;
+    expect([count(a.id), count(b.id), count(admin.id)]).toEqual([1, 1, 0]);
+    await a.agent.get('/api/upwork/users').expect(403);
   });
 
   it('moves deleted jobs to the Trash, puts them back, and deletes them for good', async () => {

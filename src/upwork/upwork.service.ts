@@ -636,16 +636,21 @@ export async function listUpworkUsers() {
       upworkRole: true,
       superAdmin: true,
       profile: { select: { firstName: true, lastName: true } },
+      // The jobs on the user's list (not the ones in the Trash), for the admin's User box.
+      _count: { select: { upworkJobs: { where: { deletedAt: null } } } },
     },
     orderBy: { email: 'asc' },
   });
-  return rows.map((row) => ({
-    id: row.id,
-    email: row.email,
-    name: [row.profile?.firstName, row.profile?.lastName].filter(Boolean).join(' ') || row.email,
-    /** May use Upwork now (and so have a token); off: only its saved jobs are left. */
-    active: row.status === 'ACTIVE' && (row.superAdmin || row.upworkRole !== 'NONE'),
-  }));
+  return rows
+    .map((row) => ({
+      id: row.id,
+      email: row.email,
+      name: [row.profile?.firstName, row.profile?.lastName].filter(Boolean).join(' ') || row.email,
+      /** May use Upwork now (and so have a token); off: only its saved jobs are left. */
+      active: row.status === 'ACTIVE' && (row.superAdmin || row.upworkRole !== 'NONE'),
+      jobs: row._count.upworkJobs,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
 }
 
 // ------------------------------------------------------------------ dashboard

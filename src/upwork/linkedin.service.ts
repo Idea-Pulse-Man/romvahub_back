@@ -15,6 +15,8 @@
  *    numbers, and their reviews), and sends the job once, with the answer: the
  *    poster's name, company and city it found fill what the rules missed.
  *    With an API key (or an older betaU) romva asks after the save, as before.
+ *    Found nobody: the status says so; the user searches again with Find people
+ *    (deep, with the client's reviews kept on the job). Never by itself.
  * 3. "Find people" clicked on romva: the user's AI at the deep level.
  *
  * With the user's API key for that AI, romva asks it here. Without one, betaU

@@ -175,8 +175,9 @@ export function factsOf(job: JobRow, context: QuickFindContext | null = null): J
     hireRate: job.clientHireRate,
     avgHourlyPaid: job.clientAvgHourly,
     hoursPaid: job.clientHours,
-    about: context?.about ?? null,
-    reviews: context?.reviews ?? null,
+    // What betaU sent with this save, else what it read when the job was saved before.
+    about: context?.about ?? job.clientAbout ?? null,
+    reviews: context?.reviews ?? job.clientReviewText ?? null,
   };
 }
 

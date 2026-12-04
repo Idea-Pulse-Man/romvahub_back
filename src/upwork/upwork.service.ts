@@ -185,7 +185,13 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     upworkId: row.upworkId,
     url: row.url,
     title: row.title,
-    ...(full ? { description: row.description } : { snippet: row.description.slice(0, 300) }),
+    ...(full
+      ? {
+          description: row.description,
+          /** The client's reviews as betaU read them on the job page (not shown: the page copies them). */
+          reviewText: row.clientReviewText,
+        }
+      : { snippet: row.description.slice(0, 300) }),
     category: row.category,
     skills: row.skills,
     experienceLevel: row.experienceLevel,
@@ -283,6 +289,8 @@ function scraped(job: UpworkJobInput) {
     clientHours: job.clientHours ?? null,
     clientIndustry: job.clientIndustry || null,
     clientCompanySize: job.clientCompanySize || null,
+    clientAbout: job.context?.about?.trim() || null,
+    clientReviewText: job.context?.reviews?.trim() || null,
   };
 }
 

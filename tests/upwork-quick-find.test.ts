@@ -197,6 +197,26 @@ describe('the quick find', () => {
     expect((await viewOf(jobId)).linkedin.status).toBe('failed');
   });
 
+  it('found nobody: the status says so and nothing runs by itself; Find people clicked searches again, deep', async () => {
+    await giveGeminiKey();
+    providers.gemini!.ask = async (_key, turns, level = 'deep') => {
+      levels.push(level);
+      questions.push(turns);
+      return level === 'light' ? JSON.stringify({ client_name: null, people: [] }) : answer();
+    };
+    const jobId = await save(user, { clientName: null, description: 'A React app for a startup.' });
+    pages.clear();
+    await (await quickFind(user.id, jobId)).done;
+    expect(levels).toEqual(['light']);
+    expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'not_found', message: 'No strong match was found.', service: 'gemini' });
+
+    const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId, userId: user.id } });
+    await user.agent.post(`/api/upwork/jobs/${link.id}/linkedin/find`).send({ ai: 'gemini', again: true }).expect(202);
+    for (let i = 0; i < 50 && (await viewOf(jobId)).linkedin.status === 'finding'; i += 1) await new Promise((r) => setTimeout(r, 20));
+    expect(levels).toEqual(['light', 'deep']);
+    expect((await viewOf(jobId)).people.map((p: { name: string }) => p.name)).toContain('Justin Reed');
+  });
+
   describe('betaU 1.5.0: reads the page, asks the AI, then saves once', () => {
     let bearer: { Authorization: string };
     let captured: Array<{ jobIds: string[]; extras: Record<string, SavedExtra> }>;
@@ -256,6 +276,35 @@ describe('the quick find', () => {
       expect(seen.people.map((p: { name: string }) => p.name)).toContain('Justin Reed');
       const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
       expect(row).toMatchObject({ clientName: 'Anna Reed', clientNames: ['Anna Reed'], clientCity: 'Jacksonville', clientCountry: 'United States' });
+    });
+
+    it('keeps the client’s reviews (not shown, copied on the job page); a save without them keeps them', async () => {
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [rich()] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      expect(await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({ clientAbout: context.about, clientReviewText: context.reviews });
+      const again = await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [{ ...rich(), upworkId: (await viewOf(jobId)).upworkId, context: undefined }] }).expect(200);
+      expect(again.body.jobs[0].created).toBe(false);
+      const seen = await viewOf(jobId);
+      expect(seen.reviewText).toBe(context.reviews);
+      const list = (await user.agent.get('/api/upwork/jobs').expect(200)).body.items[0];
+      expect(list).not.toHaveProperty('reviewText');
+    });
+
+    it('betaU’s quick find found nobody: no second search by itself; Find people clicked asks with the kept reviews', async () => {
+      await user.agent.put('/api/upwork/me').send({ preferredAi: 'chatgpt' }).expect(200);
+      const sent = rich({ quickFind: { site: 'gemini', answer: JSON.stringify({ client_name: null, people: [] }) } });
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      pages.clear();
+      await (await quickFind(user.id, jobId, captured[0]!.extras[jobId]!)).done;
+      expect(await prisma.upworkAiTask.count({ where: { jobId } })).toBe(0);
+      expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'not_found', service: 'gemini' });
+
+      // Clicked: ChatGPT in betaU's window, deep, with the reviews kept from the save.
+      await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ again: true }).expect(202);
+      const task = await prisma.upworkAiTask.findFirstOrThrow({ where: { jobId } });
+      expect(task).toMatchObject({ site: 'chatgpt', level: 'deep', auto: false, kind: 'linkedin' });
+      expect(JSON.parse(task.question).job.client_reviews).toBe(context.reviews);
     });
 
     it('what the rules found stays; a failed ask is the job’s failure, not a second search', async () => {

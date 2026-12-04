@@ -634,7 +634,8 @@ export async function applyDetails(
   const status: SearchStatus = reachable(contact) ? 'found' : 'not_found';
   await endContact(target, {
     status,
-    message: changed ? `From ${AI_NAMES[site]}: check the details before using them.` : `${AI_NAMES[site]} found nothing new.`,
+    // The warning about AI details is on My profile, not on each job.
+    message: changed ? null : `${AI_NAMES[site]} found nothing new.`,
     by,
     contact,
   });

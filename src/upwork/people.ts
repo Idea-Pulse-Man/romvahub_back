@@ -132,7 +132,8 @@ const str = (value: unknown) => (typeof value === 'string' && value.trim() ? val
 /** The people as saved; anything malformed is left out rather than trusted. */
 export function peopleOf(json: unknown): UpworkPerson[] {
   if (!Array.isArray(json)) return [];
-  return json.flatMap((raw): UpworkPerson[] => {
+  // Each person once: cards of the same person saved before 2026-12-03 are shown as one.
+  return onceEach(json.flatMap((raw): UpworkPerson[] => {
     const row = obj(raw);
     const id = str(row['id']);
     const name = str(row['name']);
@@ -164,7 +165,7 @@ export function peopleOf(json: unknown): UpworkPerson[] {
         },
       },
     ];
-  });
+  }));
 }
 
 export const peopleJson = (people: UpworkPerson[]) => people as unknown as Prisma.InputJsonValue;
@@ -174,8 +175,87 @@ export function personView(person: UpworkPerson) {
   return { ...person, contact: { ...searchView(person.contact), info: contact.info } };
 }
 
+const nameWords = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^\p{L}\s.'-]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+/** "Justin T." → the initial "t"; a full word → null. */
+const initialOf = (word: string | undefined) => (word && /^\p{L}\.?$/u.test(word) ? word[0]! : null);
+
+/**
+ * The same person: the same name, or a first name alone (the job page's
+ * "Jorge", "Justin T.") and a full name starting with it ("Jorge Conde-Berrocal",
+ * "Justin Reed"): the job page knows only the first name of the people an AI
+ * then finds in full.
+ */
+export function samePerson(a: string, b: string): boolean {
+  const x = nameWords(a);
+  const y = nameWords(b);
+  if (x.length === 0 || y.length === 0) return false;
+  if (x.join(' ') === y.join(' ')) return true;
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  if (short[0] !== long[0]) return false;
+  if (short.length === 1) return true;
+  // "Justin T." and "Justin Reed": the initial is the last name's.
+  const initial = initialOf(short[1]);
+  return short.length === 2 && initial !== null && long.length >= 2 && long[long.length - 1]![0] === initial;
+}
+
 const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'>) =>
-  Boolean(a.linkedin && b.linkedin && a.linkedin.toLowerCase() === b.linkedin.toLowerCase()) || a.name.toLowerCase() === b.name.toLowerCase();
+  Boolean(a.linkedin && b.linkedin && a.linkedin.toLowerCase() === b.linkedin.toLowerCase()) || samePerson(a.name, b.name);
+
+/** The fuller of two names of the same person ("Jorge" → "Jorge Conde-Berrocal"). */
+const fuller = (a: string, b: string) => (nameWords(b).length > nameWords(a).length ? b : a);
+
+const ROLE_TITLE: Partial<Record<PersonRole, string>> = { ceo: 'CEO', founder: 'Founder', cofounder: 'Co-founder', owner: 'Owner' };
+/** The person's title, else their role as one ("CEO"); never "poster". */
+const titleOf = (person: Pick<UpworkPerson, 'title' | 'role'>) => person.title ?? (person.role ? (ROLE_TITLE[person.role] ?? null) : null);
+
+/** Two cards of the same person made one (`into` keeps its id): nothing either knew is lost. */
+function mergeInto(into: UpworkPerson, other: UpworkPerson): void {
+  into.name = fuller(into.name, other.name);
+  // The job's poster stays the poster; a title ("CEO") says what else they are.
+  if (into.role !== 'poster' && other.role === 'poster') {
+    into.title = titleOf(into);
+    into.role = 'poster';
+  } else {
+    into.role ??= other.role;
+  }
+  into.title ??= titleOf(other);
+  into.company ??= other.company;
+  into.location ??= other.location;
+  into.linkedin ??= other.linkedin;
+  into.source ??= other.source;
+  if (other.match === 'strong') into.match = 'strong';
+  if (other.right) into.right = true;
+  if (!into.reason) into.reason = other.reason;
+  const mine = into.contact.info;
+  const theirs = other.contact.info;
+  if (!mine && theirs) into.contact = other.contact;
+  else if (mine && theirs) {
+    const info: UpworkContact = { ...mine, sources: [...new Set([...mine.sources, ...theirs.sources])] };
+    info.email ??= theirs.email;
+    info.phone ??= theirs.phone;
+    info.linkedin ??= theirs.linkedin;
+    info.title ??= theirs.title;
+    into.contact = { ...into.contact, info: withAll(info, { emails: theirs.emails, phones: theirs.phones }) };
+    if (into.contact.status !== 'finding' && (info.email || info.phone || info.linkedin)) into.contact.status = 'found';
+  }
+}
+
+/** Each person once: a first-name card and the full-name card of the same person are one. */
+export function onceEach(people: UpworkPerson[]): UpworkPerson[] {
+  const out: UpworkPerson[] = [];
+  for (const person of people) {
+    const known = out.find((p) => sameProfile(p, person));
+    if (known) mergeInto(known, person);
+    else out.push(person);
+  }
+  return out;
+}
 
 /** An email or phone found with the person: their contact, marked "not checked" by who found it. */
 function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: string): PersonContact {
@@ -209,14 +289,9 @@ export function addPeople(existing: UpworkPerson[], found: FoundProfile[], found
   for (const profile of found) {
     const known = people.find((person) => sameProfile(person, profile));
     if (known) {
-      known.title ??= profile.title;
-      known.role ??= profile.role;
-      known.company ??= profile.company;
-      known.location ??= profile.location;
-      known.linkedin ??= profile.linkedin;
-      known.source ??= profile.source;
-      if (profile.match === 'strong') known.match = 'strong';
+      // The same person again ("Jorge" from the job page, "Jorge Conde-Berrocal, CEO" from an AI): one card.
       known.contact = withDetails(known.contact, profile, foundBy);
+      mergeInto(known, { ...known, ...profile, id: known.id, foundBy, right: false, addedAt: known.addedAt, contact: known.contact });
       continue;
     }
     people.push({

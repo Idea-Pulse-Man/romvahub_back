@@ -34,7 +34,7 @@ import { clientKey } from './client-key.js';
 import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Started } from './contact.service.js';
 import { clientNames, EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
-import { addPeople, byText, isRunning, peopleJson, peopleOf, searchView, withJobLock, type SearchStatus } from './people.js';
+import { addPeople, byText, isRunning, peopleJson, peopleOf, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
 import {
   FIX_QUESTION,
@@ -208,7 +208,7 @@ function posterProfile(job: PosterJob, name: string): FoundProfile {
 /** The id of the job's person `name` (one of the client's people), added when not there yet (removed by hand, say). */
 export async function posterPerson(jobId: string, name: string): Promise<string> {
   return withJobLock(jobId, async (tx, job) => {
-    const same = (person: { name: string }) => person.name.toLowerCase() === name.toLowerCase();
+    const same = (person: { name: string }) => samePerson(person.name, name);
     const before = peopleOf(job.people);
     const there = before.find(same);
     if (there) return there.id;

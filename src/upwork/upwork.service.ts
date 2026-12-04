@@ -22,7 +22,7 @@ import { contactView, saveContact, savePersonContact, startContact, startContact
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { contactTarget, peopleOf, personView, type UpworkPerson } from './people.js';
+import { contactTarget, peopleOf, personView, samePerson, type UpworkPerson } from './people.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import type {
@@ -155,7 +155,7 @@ export function reachOf(people: UpworkPerson[], contact: UpworkContact | null) {
   const person =
     people.find((p) => p.right) ?? (best && found(best) > 0 ? best : null) ?? contactTarget(people) ?? people.find((p) => p.role === 'poster') ?? null;
   const info = person?.contact.info ?? null;
-  const own = !person || !contact?.name || contact.name.toLowerCase() === person.name.toLowerCase() ? contact : null;
+  const own = !person || !contact?.name || samePerson(contact.name, person.name) ? contact : null;
   // Every email and phone (5 each at most): the person's, then the company's. Shown on hover.
   const all = (lists: Array<string | null | undefined>, key: (value: string) => string) => {
     const out: string[] = [];

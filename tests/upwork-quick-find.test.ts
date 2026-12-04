@@ -9,6 +9,7 @@ import { missedFacts } from '../src/upwork/study.js';
 import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
 import { EMPTY_CONTACT, withAll } from '../src/upwork/contact-text.js';
 import { parseLinkedinAnswer } from '../src/upwork/questions.js';
+import { addPeople, peopleOf, samePerson } from '../src/upwork/people.js';
 import { createUser, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
@@ -146,7 +147,9 @@ describe('the quick find', () => {
     const seen = await viewOf(jobId);
     expect(seen.linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'api' });
     const justin = seen.people.find((p: { name: string }) => p.name === 'Justin Reed');
-    expect(justin).toMatchObject({ role: 'ceo', foundBy: 'Gemini', linkedin: 'https://www.linkedin.com/in/justin-reed-1a2b' });
+    // The job page's poster "Justin" and Gemini's CEO "Justin Reed" are one card.
+    expect(justin).toMatchObject({ role: 'poster', title: 'CEO', linkedin: 'https://www.linkedin.com/in/justin-reed-1a2b' });
+    expect(seen.people.filter((p: { name: string }) => p.name.startsWith('Justin'))).toHaveLength(1);
     expect(justin.contact.info).toMatchObject({ email: 'justin@appsbuiltwithai.com' });
 
     // Saved again (another user): already searched, nobody asks again.
@@ -410,5 +413,54 @@ describe('every email and phone (5 each at most)', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe('each person once', () => {
+  const profile = (name: string, role: 'poster' | 'ceo' | 'founder', extra: Record<string, unknown> = {}) => ({
+    name,
+    title: null,
+    role,
+    company: null,
+    location: null,
+    linkedin: null,
+    email: null,
+    phone: null,
+    match: 'strong' as const,
+    reason: 'x',
+    source: 'https://example.com',
+    ...extra,
+  });
+
+  it('a first name and a full name starting with it are one person', () => {
+    expect(samePerson('Jorge', 'Jorge Conde-Berrocal')).toBe(true);
+    expect(samePerson('Justin T.', 'Justin Reed')).toBe(false);
+    expect(samePerson('Justin R.', 'Justin Reed')).toBe(true);
+    expect(samePerson('jorge', 'JORGE')).toBe(true);
+    expect(samePerson('Jorge', 'Carlos Conde')).toBe(false);
+    expect(samePerson('Jorge Smith', 'Jorge Conde')).toBe(false);
+  });
+
+  it('the job page’s poster and the AI’s CEO are one card: full name, poster, CEO title, the AI’s contact', () => {
+    let people = addPeople([], [profile('Jorge', 'poster'), profile('Carlos', 'poster')], 'Job page');
+    people = addPeople(
+      people,
+      [
+        profile('Jorge Conde-Berrocal', 'ceo', { title: 'CEO', linkedin: 'https://www.linkedin.com/in/jorge-conde', email: 'jorge@v3cyber.com' }),
+        profile('Carlos Conde', 'founder'),
+      ],
+      'Gemini',
+    );
+    expect(people).toHaveLength(2);
+    expect(people[0]).toMatchObject({ name: 'Jorge Conde-Berrocal', role: 'poster', title: 'CEO', linkedin: 'https://www.linkedin.com/in/jorge-conde' });
+    expect(people[0]!.contact.info).toMatchObject({ email: 'jorge@v3cyber.com' });
+    expect(people[1]).toMatchObject({ name: 'Carlos Conde', role: 'poster', title: 'Founder' });
+  });
+
+  it('cards saved twice before are read as one', () => {
+    const twice = [...addPeople([], [profile('Jorge', 'poster')], 'Job page'), ...addPeople([], [profile('Jorge Conde-Berrocal', 'ceo', { title: 'CEO' })], 'Gemini')];
+    const read = peopleOf(JSON.parse(JSON.stringify(twice)));
+    expect(read).toHaveLength(1);
+    expect(read[0]).toMatchObject({ id: twice[0]!.id, name: 'Jorge Conde-Berrocal', role: 'poster', title: 'CEO' });
   });
 });

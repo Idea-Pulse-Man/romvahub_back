@@ -72,8 +72,8 @@ export const UpworkJobInputSchema = z.object({
   clientCompanySize: text(100),
   source: z.enum(['page', 'watch']).nullish(),
   /**
-   * betaU 1.5.0+: read on the page: the "About the client" box and the client's recent
-   * history (their reviews). Kept on the job (not shown) for Find people and "Copy reviews".
+   * betaU 1.5.0+: read on the page for the quick find's question only, never kept:
+   * the "About the client" box and the client's recent history (their reviews).
    */
   context: z
     .object({ about: text(3_000), reviews: text(10_000) })

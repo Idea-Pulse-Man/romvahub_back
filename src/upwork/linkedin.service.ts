@@ -15,8 +15,6 @@
  *    numbers, and their reviews), and sends the job once, with the answer: the
  *    poster's name, company and city it found fill what the rules missed.
  *    With an API key (or an older betaU) romva asks after the save, as before.
- *    Found nobody: Find people runs once more by itself (`afterQuickFind`), deep,
- *    with the user's Find people AI and the client's reviews kept on the job.
  * 3. "Find people" clicked on romva: the user's AI at the deep level.
  *
  * With the user's API key for that AI, romva asks it here. Without one, betaU
@@ -389,7 +387,6 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
       await reportWorks(userId, ai);
       const status = await applyPeople(target, found, ai, byText(ai, 'api'), userId);
       if (!input.auto) await searchEnded(userId, jobId, 'linkedin', status);
-      if (input.auto) await afterQuickFind(userId, jobId, status, level);
     } catch (error) {
       const keyFailed = error instanceof AiKeyError;
       if (keyFailed) await keyProblem(key, error.message);
@@ -502,26 +499,8 @@ async function fromBetaU(userId: string, jobId: string, given: NonNullable<Saved
     await endLinkedin(target, { status: 'failed', message: reason, by });
     return;
   }
-  const status = await applyPeople(target, parseLinkedinAnswer(given.answer), site, by, userId);
+  await applyPeople(target, parseLinkedinAnswer(given.answer), site, by, userId);
   await reportWorks(userId, site);
-  await afterQuickFind(userId, jobId, status, 'light');
-}
-
-/**
- * The quick find (light) found nobody: Find people runs once more by itself,
- * with the user's Find people AI (else the quick-find AI) at the deep level,
- * and with the client's reviews kept on the job. Only once: that search is
- * deep, so it is never followed by another. Never throws.
- */
-export async function afterQuickFind(userId: string, jobId: string, status: SearchStatus, level: SearchLevel): Promise<void> {
-  if (status !== 'not_found' || level !== 'light') return;
-  try {
-    const ai = (await upworkChoices(userId)).preferredAi ?? (await quickFindAi(userId));
-    if (!ai) return;
-    await (await startLinkedin(userId, jobId, { ai, level: 'deep', auto: true, again: true })).done;
-  } catch (error) {
-    logger.warn({ jobId, why: error instanceof Error ? error.message : String(error) }, 'Upwork: Find people did not run again');
-  }
 }
 
 /**

@@ -135,6 +135,26 @@ describe('Find LinkedIn', () => {
     expect(JSON.stringify((await stranger.agent.get('/api/upwork/jobs').expect(200)).body)).not.toContain('jane-doe-4b2a1c');
   });
 
+  it('a job with only a name and a place: whoever the AI finds is "possible"', async () => {
+    await giveKey(user.id);
+    const id = await save(user, { description: 'Build a dashboard for our sales team.' });
+    replies.push(
+      answerWith([
+        person('Justin Reed', 'https://www.linkedin.com/in/justin-reed-9f8e7d', { company: null, reason: 'same name and city' }),
+        person('Mary Poe', 'https://www.linkedin.com/in/mary-poe-1a2b3c', { company: null }),
+      ]),
+    );
+    const seen = await find(id);
+    expect(seen.people.length).toBeGreaterThanOrEqual(2);
+    for (const p of seen.people) expect(p).toMatchObject({ match: 'possible', reason: expect.stringContaining('the job shows only a name and a place') });
+    expect(seen.people.map((p: { name: string }) => p.name)).toEqual(expect.arrayContaining(['Justin Reed', 'Mary Poe']));
+
+    // With the company's website in the job, the AI's "strong" stands.
+    const sure = await save(user);
+    replies.push(answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]));
+    expect((await find(sure)).people).toEqual([expect.objectContaining({ name: 'Jane Doe', match: 'strong' })]);
+  });
+
   it('asks once more for an answer that is not JSON, then says the search failed', async () => {
     await giveKey(user.id);
     const id = await save(user);

@@ -283,15 +283,31 @@ function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: str
   };
 }
 
-/** The people already there stay (with what was found for them); new ones are added, strongest first, 10 at most. */
-export function addPeople(existing: UpworkPerson[], found: FoundProfile[], foundBy: string): UpworkPerson[] {
+/** Why a person found from a name and a place alone is only "possible". */
+export const GUESS_REASON = 'the job shows only a name and a place';
+
+/**
+ * The people already there stay (with what was found for them); new ones are added, strongest first, 10 at most.
+ * `guess`: the job shows only the client's name and place (no company, no website), so whoever an AI found from
+ * them may be someone else with that name: each is "possible", also a card it gave a profile or a fuller name to.
+ */
+export function addPeople(existing: UpworkPerson[], given: FoundProfile[], foundBy: string, { guess = false } = {}): UpworkPerson[] {
   const people = [...existing];
+  const found = guess
+    ? given.map((profile) => ({ ...profile, match: 'possible' as const, reason: profile.reason.includes(GUESS_REASON) ? profile.reason : `${profile.reason} · ${GUESS_REASON}` }))
+    : given;
   for (const profile of found) {
     const known = people.find((person) => sameProfile(person, profile));
     if (known) {
       // The same person again ("Jorge" from the job page, "Jorge Conde-Berrocal, CEO" from an AI): one card.
+      const before = { name: known.name, linkedin: known.linkedin };
       known.contact = withDetails(known.contact, profile, foundBy);
       mergeInto(known, { ...known, ...profile, id: known.id, foundBy, right: false, addedAt: known.addedAt, contact: known.contact });
+      // "Jorge" from the job page is sure; "Jorge Conde-Berrocal" and his profile, found from a name and a city, are not.
+      if (guess && (known.name !== before.name || known.linkedin !== before.linkedin)) {
+        known.match = 'possible';
+        known.reason = profile.reason;
+      }
       continue;
     }
     people.push({

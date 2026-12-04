@@ -27,6 +27,11 @@ import { accessOf, type Area, type AreaLevel } from '../auth/access.js';
 export const SHARE_WITH = ['me', 'remote', 'upwork', 'all'] as const;
 export type ShareWith = (typeof SHARE_WITH)[number];
 
+/** Prospeo: a search asks for the email only (1 credit) or the phone (10 credits, only when one is found; its email comes free). */
+export const KEY_FINDS = ['email', 'phone'] as const;
+export type KeyFinds = (typeof KEY_FINDS)[number];
+export const keyFinds = (value: string | null | undefined): KeyFinds => (value === 'phone' ? 'phone' : 'email');
+
 export const AREAS: Area[] = ['remote', 'upwork'];
 
 export interface KeyPerson {
@@ -144,6 +149,8 @@ export interface UsableKey {
   limit: number | null;
   unit: string | null;
   problem: string | null;
+  /** Prospeo: email or phone (`KEY_FINDS`). */
+  finds: KeyFinds;
 }
 
 const KIND_ORDER: Record<UsableKind, number> = { own: 0, provided: 1, user: 2 };
@@ -158,6 +165,7 @@ type KeyRow = {
   unit: string | null;
   problem: string | null;
   shareWith: string;
+  finds: string;
   updatedAt: Date;
 };
 
@@ -171,6 +179,7 @@ const keySelect = {
   unit: true,
   problem: true,
   shareWith: true,
+  finds: true,
   updatedAt: true,
 } as const;
 
@@ -221,6 +230,7 @@ function entry(row: KeyRow, kind: UsableKind, owner: KeyPerson): UsableKey {
     limit: row.limit,
     unit: row.unit,
     problem: row.problem,
+    finds: keyFinds(row.finds),
   };
 }
 
@@ -232,6 +242,8 @@ export interface ResolvedKey {
   kind: UsableKind;
   key: string;
   accountEmail: string | null;
+  /** Prospeo: what a search asks for. */
+  finds: KeyFinds;
 }
 
 /**
@@ -255,10 +267,10 @@ export async function keyToUse(actorId: string, area: Area, service: string, key
       usable.find((key) => key.kind === 'provided');
   }
   if (!pick) return null;
-  const row = await prisma.userServiceKey.findUnique({ where: { id: pick.id }, select: { keyEncrypted: true, accountEmail: true } });
+  const row = await prisma.userServiceKey.findUnique({ where: { id: pick.id }, select: { keyEncrypted: true, accountEmail: true, finds: true } });
   const key = decryptSecret(row?.keyEncrypted);
   if (!row || !key) return null;
-  return { id: pick.id, ownerId: pick.ownerId, kind: pick.kind, key, accountEmail: row.accountEmail };
+  return { id: pick.id, ownerId: pick.ownerId, kind: pick.kind, key, accountEmail: row.accountEmail, finds: keyFinds(row.finds) };
 }
 
 /** Whether `actorId` has any key for `service` in `area` (own, provided or chosen). */

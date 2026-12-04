@@ -72,7 +72,7 @@ import {
 import { problemOfAiError, problemOfService, reportProblem, reportWorks } from './problems.js';
 import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
 import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
-import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
+import { keyToUse, type KeyFinds, type ResolvedKey } from '../keys/key-access.js';
 import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
 import type { SaveContactInput } from './upwork.schemas.js';
 
@@ -311,15 +311,22 @@ function missing(service: ContactService, search: Search, where: { domain: strin
   return where.domain || where.company ? null : `${SERVICE_NAMES[service]} needs the client’s company or website. Add it with the pencil.`;
 }
 
-/** Nothing for the service to add: it is not paid for. */
-function nothingToAdd(service: ContactService, c: UpworkContact): boolean {
+/** Nothing for the service to add: it is not paid for. Prospeo: what its key asks for (email or phone). */
+function nothingToAdd(service: ContactService, c: UpworkContact, finds: KeyFinds = 'email'): boolean {
   if (service === 'hunter') return Boolean(c.email);
   if (service === 'tavily') return Boolean(c.linkedin);
-  if (service === 'prospeo') return Boolean(c.phone);
+  if (service === 'prospeo') return Boolean(finds === 'phone' ? c.phone : c.email);
   return Boolean(c.email && c.linkedin);
 }
 
-async function serviceStep(search: Search, userId: string, service: ContactService, key: string, where: { domain: string | null; company: string | null }) {
+async function serviceStep(
+  search: Search,
+  userId: string,
+  service: ContactService,
+  owned: ResolvedKey,
+  where: { domain: string | null; company: string | null },
+) {
+  const { key } = owned;
   const c = search.contact;
   const name = search.person?.name ?? (isFullName(c.name) ? c.name : null);
   switch (service) {
@@ -356,7 +363,11 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
     }
     case 'prospeo': {
       const person = await attempt(search, userId, 'prospeo', () =>
-        prospeoPerson(key, { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin: c.linkedin }),
+        prospeoPerson(
+          key,
+          { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin: c.linkedin },
+          owned.finds,
+        ),
       );
       if (person && (person.phone || person.email || person.linkedin)) take(search, person, 'Prospeo');
       return;
@@ -686,7 +697,7 @@ async function runService(
       const known = savedContact(other?.contact ?? null);
       if (known) {
         search.contact = { ...known, sources: [...known.sources], mode: 'easy' };
-        if (nothingToAdd(service, search.contact)) {
+        if (nothingToAdd(service, search.contact, owned?.finds)) {
           await endContact(target, {
             status: 'found',
             message: 'Already found for another job of this client.',
@@ -718,7 +729,7 @@ async function runService(
     } else if (why) {
       message = why;
       status = 'need_info';
-    } else if (!nothingToAdd(service, search.contact)) {
+    } else if (!nothingToAdd(service, search.contact, owned.finds)) {
       if (!domain && company && service === 'tavily') {
         // The company's website, when only its name is known. Another company may have that name.
         const results = await attempt(search, userId, 'tavily', () => webSearch(owned.key, `${company} official website`));
@@ -728,7 +739,7 @@ async function runService(
           search.contact.sure = false;
         }
       }
-      await serviceStep(search, userId, service, owned.key, { domain, company });
+      await serviceStep(search, userId, service, owned, { domain, company });
     }
     if (search.used && owned) {
       afterUse(owned, service, userId);

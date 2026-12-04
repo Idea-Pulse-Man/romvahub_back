@@ -380,6 +380,8 @@ model UserServiceKey {
   last4        String
   /// Icypeas: the email of its account (its credits are read with it).
   accountEmail String?
+  /// Prospeo: what a search asks for — "email" (1 credit) or "phone" (10 credits, only when a phone is found; its email comes free).
+  finds        String    @default("email")
   /// Credits left (DeepSeek: its balance), and the plan's amount when known.
   remaining    Float?
   limit        Float?

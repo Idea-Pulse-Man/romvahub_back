@@ -111,6 +111,8 @@ describe('Find contact info', () => {
   let user: TestUser;
   let asked: string[];
   let answers: Record<string, { status?: number; body: unknown }>;
+  /** What was sent to each service (the last request's body). */
+  let sent: Record<string, unknown>;
 
   beforeEach(async () => {
     pages.clear();
@@ -123,9 +125,11 @@ describe('Find contact info', () => {
     Object.assign(icypeasWait, { everyMs: 1, maxMs: 2_000 });
     asked = [];
     answers = {};
-    vi.stubGlobal('fetch', async (input: string) => {
+    sent = {};
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
       const url = new URL(input);
       const path = url.hostname + url.pathname;
+      if (typeof init?.body === 'string') sent[path] = JSON.parse(init.body);
       // Signing in looks up the address's place; a used key's credits are read again after: not part of this.
       if (url.hostname !== 'ipwho.is' && !/\/(account|usage|account-information|subscription-information)$/.test(url.pathname)) asked.push(path);
       const answer = answers[path] ?? { body: {} };
@@ -233,6 +237,47 @@ describe('Find contact info', () => {
     const me = await user.agent.get('/api/upwork/me').expect(200);
     expect(me.body.keys.find((k: { service: string }) => k.service === 'hunter').problem).toMatch(/^Hunter refused/);
     expect(JSON.stringify(failed)).not.toContain('test-key');
+  });
+
+  it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile', async () => {
+    const key = await giveKey(user.id, 'prospeo');
+    const id = await addJob();
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Jane Doe' }).expect(200);
+    answers['api.prospeo.io/enrich-person'] = {
+      body: { error: false, person: { full_name: 'Jane Doe', email: { revealed: true, email: 'jane@appsbuiltwithai.com' } } },
+    };
+    const byEmail = await find(id, { service: 'prospeo' });
+    expect(byEmail.info).toMatchObject({ email: 'jane@appsbuiltwithai.com', phone: null });
+    expect(sent['api.prospeo.io/enrich-person']).not.toHaveProperty('enrich_mobile');
+    expect(sent['api.prospeo.io/enrich-person']).not.toHaveProperty('only_verified_mobile');
+
+    // The email is known: an email-only key has nothing to add, so Prospeo is not asked (no credit).
+    asked = [];
+    await find(id, { service: 'prospeo', again: true });
+    expect(asked).not.toContain('api.prospeo.io/enrich-person');
+
+    await user.agent.patch('/api/me/keys/prospeo').send({ finds: 'phone' }).expect(200);
+    expect((await prisma.userServiceKey.findUniqueOrThrow({ where: { id: key.id } })).finds).toBe('phone');
+    answers['api.prospeo.io/enrich-person'] = {
+      body: { error: false, person: { full_name: 'Jane Doe', mobile: { revealed: true, mobile_international: '+1 404-555-0177' } } },
+    };
+    const byPhone = await find(id, { service: 'prospeo', again: true });
+    expect(byPhone.info).toMatchObject({ email: 'jane@appsbuiltwithai.com', phone: '+1 404-555-0177' });
+    expect(sent['api.prospeo.io/enrich-person']).toMatchObject({ enrich_mobile: true, only_verified_mobile: true });
+  });
+
+  it('sets what a Prospeo key finds only for a saved Prospeo key', async () => {
+    await user.agent.patch('/api/me/keys/prospeo').send({ finds: 'phone' }).expect(400);
+    await giveKey(user.id, 'hunter');
+    await user.agent.patch('/api/me/keys/hunter').send({ finds: 'phone' }).expect(400);
+    await user.agent.patch('/api/me/keys/prospeo').send({ finds: 'fax' }).expect(400);
+    await user.agent.patch('/api/me/keys/prospeo').send({}).expect(400);
+    await giveKey(user.id, 'prospeo');
+    const me = await user.agent.get('/api/upwork/me').expect(200);
+    expect(me.body.keys.find((k: { service: string }) => k.service === 'prospeo').finds).toBe('email');
+    expect(me.body.keys.find((k: { service: string }) => k.service === 'hunter').finds).toBeNull();
+    const saved = await user.agent.patch('/api/me/keys/prospeo').send({ finds: 'phone' }).expect(200);
+    expect(saved.body).toMatchObject({ service: 'prospeo', finds: 'phone' });
   });
 
   it('keeps what was typed in by hand, and removes it when emptied', async () => {

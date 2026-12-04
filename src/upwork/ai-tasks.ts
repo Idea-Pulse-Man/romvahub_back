@@ -19,7 +19,7 @@ import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { AI_NAMES, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { applyDetails, claimContact, endContact, factsOf, personFacts, savedContact, searchEnded, type Started } from './contact.service.js';
-import { applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
+import { afterQuickFind, applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
 import { byText, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
 import { problemOfReason, reportProblem, reportWorks } from './problems.js';
 import { contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, retryQuestion, type QuickFindContext } from './questions.js';
@@ -179,6 +179,8 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
   await close(task, status === 'failed' ? 'failed' : 'done', null);
   await reportWorks(userId, site);
   if (!task.auto) await searchEnded(userId, task.jobId, task.kind === 'linkedin' ? 'linkedin' : 'contact', status);
+  // The quick find found nobody: Find people once more, by itself (not awaited: betaU gets its answer now).
+  if (task.kind === 'linkedin' && task.auto) void afterQuickFind(userId, task.jobId, status, task.level === 'light' ? 'light' : 'deep');
   return { done: true, status };
 }
 

@@ -224,6 +224,11 @@ model UpworkJob {
   /// As Upwork shows them: "Sales & Marketing", "Small company (2-9 people)".
   clientIndustry        String?
   clientCompanySize     String?
+  /// What betaU read on the job page (1.5.0+): the "About the client" box, and the client's
+  /// recent history with the freelancers' reviews. Not shown; the job page copies the reviews,
+  /// and Find people asks with them. A save without them keeps the ones known.
+  clientAbout           String?
+  clientReviewText      String?
   /// The betaU version that last saved it (the study log compares its rules with what an AI found).
   betaUVersion          String?
 

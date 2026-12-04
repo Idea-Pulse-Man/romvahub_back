@@ -257,7 +257,14 @@ export function goodPhone(value: string): string | null {
 
 /** A LinkedIn profile or company link, without tracking; null for anything else. */
 export function linkedinUrl(value: string, kind?: 'in' | 'company'): string | null {
-  const m = /^(?:https?:\/\/)?(?:[a-z]+\.)?linkedin\.com\/(in|company)\/([^/?#\s]+)/i.exec(value.trim());
+  // Anywhere in the text: an AI writes "[Jorge](https://linkedin.com/in/…)", or a Google redirect around it.
+  let text = value.trim();
+  try {
+    if (/%2F/i.test(text)) text = decodeURIComponent(text);
+  } catch {
+    // Kept as it is.
+  }
+  const m = /(?:^|[^a-z0-9.-])(?:https?:\/\/)?(?:[a-z]{2,3}\.|www\.)?linkedin\.com\/(in|company)\/([^/?#\s&)\]"'<>,]+)/i.exec(text);
   if (!m || (kind && m[1]!.toLowerCase() !== kind)) return null;
   return `https://www.linkedin.com/${m[1]!.toLowerCase()}/${m[2]}`;
 }

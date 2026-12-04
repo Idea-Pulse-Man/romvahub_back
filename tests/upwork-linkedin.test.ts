@@ -47,7 +47,7 @@ const person = (name: string, linkedin: string, extra: Record<string, unknown> =
 const answerWith = (people: unknown[]) => JSON.stringify({ people });
 
 describe('reading an AI’s answer', () => {
-  it('keeps real profiles with a reason, and drops made-up ones', () => {
+  it('keeps real profiles (without a reason: possible), and drops made-up ones', () => {
     expect(realProfile('https://www.linkedin.com/in/...')).toBeNull();
     expect(realProfile('https://www.linkedin.com/in/username')).toBeNull();
     expect(realProfile('https://linkedin.com/in/jane-doe-1a2b?trk=x')).toBe('https://www.linkedin.com/in/jane-doe-1a2b');
@@ -66,6 +66,8 @@ describe('reading an AI’s answer', () => {
     expect(found).toEqual([
       expect.objectContaining({ name: 'Jane Doe', match: 'strong', linkedin: 'https://www.linkedin.com/in/jane-doe-4b2a1c' }),
       expect.objectContaining({ name: 'Made Up', linkedin: null, source: 'https://appsbuiltwithai.com/about' }),
+      // A real profile without a reason is kept, as a possible match.
+      expect.objectContaining({ name: 'No Reason', match: 'possible', reason: 'LinkedIn profile found', linkedin: 'https://www.linkedin.com/in/noreason' }),
       expect.objectContaining({ name: 'Sam Poe', match: 'possible', source: null, linkedin: 'https://www.linkedin.com/in/sampoe' }),
     ]);
     expect(parseLinkedinAnswer('I could not find anyone.')).toBeNull();

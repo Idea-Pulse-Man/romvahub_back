@@ -7,8 +7,8 @@ import { web } from '../src/upwork/contact-sources.js';
 import { findWithoutAi, quickFind } from '../src/upwork/linkedin.service.js';
 import { missedFacts } from '../src/upwork/study.js';
 import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
-import { EMPTY_CONTACT, withAll } from '../src/upwork/contact-text.js';
-import { parseLinkedinAnswer } from '../src/upwork/questions.js';
+import { EMPTY_CONTACT, linkedinUrl, withAll } from '../src/upwork/contact-text.js';
+import { linkedinQuestion, parseContactAnswer, parseLinkedinAnswer } from '../src/upwork/questions.js';
 import { addPeople, peopleOf, samePerson } from '../src/upwork/people.js';
 import { createUser, request, type TestUser } from './helpers.js';
 
@@ -462,5 +462,33 @@ describe('each person once', () => {
     const read = peopleOf(JSON.parse(JSON.stringify(twice)));
     expect(read).toHaveLength(1);
     expect(read[0]).toMatchObject({ id: twice[0]!.id, name: 'Jorge Conde-Berrocal', role: 'poster', title: 'CEO' });
+  });
+});
+
+describe('LinkedIn from the AI’s answer', () => {
+  it('reads a link in Markdown or a Google redirect, never another site', () => {
+    expect(linkedinUrl('[Jorge](https://www.linkedin.com/in/jorge-conde-123)', 'in')).toBe('https://www.linkedin.com/in/jorge-conde-123');
+    expect(linkedinUrl('https://www.google.com/url?q=https%3A%2F%2Fwww.linkedin.com%2Fin%2Fjorge-conde-123&sa=U', 'in')).toBe('https://www.linkedin.com/in/jorge-conde-123');
+    expect(linkedinUrl('uk.linkedin.com/company/v3-cybersecurity', 'company')).toBe('https://www.linkedin.com/company/v3-cybersecurity');
+    expect(linkedinUrl('https://notlinkedin.com/in/someone', 'in')).toBeNull();
+  });
+
+  it('keeps the company page and a profile without another source page', () => {
+    const found = parseLinkedinAnswer(
+      JSON.stringify({
+        company: { name: 'V3 Cybersecurity', linkedin: { value: 'https://www.linkedin.com/company/v3-cybersecurity', source: '' } },
+        people: [{ name: 'Jorge Conde-Berrocal', role: 'ceo', linkedin: 'https://www.linkedin.com/in/jorge-conde-123', reason: '', source: '' }],
+      }),
+    )!;
+    expect(found.client.companyLinkedin).toBe('https://www.linkedin.com/company/v3-cybersecurity');
+    expect(found.people[0]).toMatchObject({ name: 'Jorge Conde-Berrocal', linkedin: 'https://www.linkedin.com/in/jorge-conde-123' });
+    const plain = parseLinkedinAnswer(JSON.stringify({ company: { linkedin: 'linkedin.com/company/v3-cybersecurity' }, people: [] }))!;
+    expect(plain.client.companyLinkedin).toBe('https://www.linkedin.com/company/v3-cybersecurity');
+
+    const details = parseContactAnswer(
+      JSON.stringify({ name: 'Jorge', linkedin: { value: 'https://www.linkedin.com/in/jorge-conde-123', source: '' }, company_linkedin: 'https://www.linkedin.com/company/v3-cybersecurity' }),
+    )!;
+    expect(details).toMatchObject({ linkedin: 'https://www.linkedin.com/in/jorge-conde-123', companyLinkedin: 'https://www.linkedin.com/company/v3-cybersecurity' });
+    expect(JSON.parse(linkedinQuestion({ title: 't', description: 'd', name: null, city: null, country: null, company: 'V3', website: null, industry: null, companySize: null, memberSince: null })).rules.join(' ')).toContain('site:linkedin.com/in');
   });
 });

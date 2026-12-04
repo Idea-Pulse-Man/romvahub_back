@@ -1612,6 +1612,7 @@ their jobs; the Upwork Admin sees everyone's. A job is removed with its last use
 | `POST` | `/api/upwork/me/keys/:service/refresh` | Reads its credits again |
 | `GET` … | `/api/upwork/me/telegram` (`/bot`, `/connect`, `/test`, `/alerts`) | The user's own bot, Connect, Test, Disconnect, and which Upwork alerts they get |
 | `GET` | `/api/upwork/contact-services` | Which contact services this user has a key for |
+| `POST` | `/api/upwork/quick-find/question` | betaU 1.5.0+ (Upwork token), before it saves a job: `{ job }` (with `context: { about, reviews }`, the client's box and reviews as the page shows them) → `{ ask: { site, level, question, retry } \| null, why }`. `why`: `off`, `searched`, `known` (another job of the client), `key` (romva asks with the user's key after the save), `nothing`. betaU then saves the job once with `quickFind: { site, answer }` or `{ site, failed }` |
 | `GET` | `/api/upwork/ai-tasks/next` | betaU (Upwork token): `{ task: { id, site, auto } | null }`, the next search waiting for it (clicks first, then quick finds; quick finds older than 2 hours are given up) |
 | `GET` | `/api/upwork/ai-tasks/:id` | betaU (Upwork token): the question for the AI in a new tab (with `level`: `light` or `deep`, and `auto`), only the token user's |
 | `POST` | `/api/upwork/ai-tasks/:id/answer` | betaU: `{ answer }` → `{ done, status }`, or `{ again, question }` (not the JSON asked for: once more) |
@@ -1691,7 +1692,12 @@ the question and hands the answer in with its own token. A key that fails says w
 instead"; it never switches by itself. People found for another job of the same client in the last 90 days
 are used again for free.
 
-**The quick find** (`quickFind` in `src/upwork/linkedin.service.ts`). Each job a user saves (a watch's
+**The quick find** (`quickFind` in `src/upwork/linkedin.service.ts`). betaU 1.5.0+ asks it BEFORE the save
+(`quickFindQuestion`): the question has the job's title and description, the client's box ("About the client")
+and numbers (payment, rating, spent, hires, hire rate, average rate, hours) and their reviews, and asks for the
+poster's name, company, city and country too. betaU then sends the job once, with the answer: romva applies it
+(`fromBetaU`), fills the poster's name, company, city and country where betaU's rules found nothing (after the
+study log compared them), and asks nothing more. Otherwise each job a user saves (a watch's
 too) gets, one after another per user: the people known without AI (`findWithoutAi`: the poster's name from
 the job page, the people on the client's own website with the company's email, phone and LinkedIn), then,
 when nobody searched this shared job before, Find people with the user's quick-find AI (Gemini unless they

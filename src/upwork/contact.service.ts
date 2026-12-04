@@ -69,7 +69,7 @@ import {
   type UpworkPerson,
 } from './people.js';
 import { problemOfAiError, problemOfService, reportProblem, reportWorks } from './problems.js';
-import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts } from './questions.js';
+import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
 import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
 import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
 import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
@@ -148,7 +148,7 @@ export function lookupOf(job: JobRow): Lookup {
 }
 
 /** What a question to an AI says about the job (`questions.ts`). */
-export function factsOf(job: JobRow): JobFacts {
+export function factsOf(job: JobRow, context: QuickFindContext | null = null): JobFacts {
   const lookup = lookupOf(job);
   const { domain, company } = resolveLookup(lookup);
   return {
@@ -162,6 +162,17 @@ export function factsOf(job: JobRow): JobFacts {
     industry: job.clientIndustry,
     companySize: job.clientCompanySize,
     memberSince: job.clientMemberSince,
+    paymentVerified: job.clientPaymentVerified,
+    rating: job.clientRating,
+    reviewsCount: job.clientReviews,
+    totalSpent: job.clientSpent,
+    hires: job.clientHires,
+    jobsPosted: job.clientJobsPosted,
+    hireRate: job.clientHireRate,
+    avgHourlyPaid: job.clientAvgHourly,
+    hoursPaid: job.clientHours,
+    about: context?.about ?? null,
+    reviews: context?.reviews ?? null,
   };
 }
 

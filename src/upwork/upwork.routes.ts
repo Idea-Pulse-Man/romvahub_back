@@ -21,6 +21,7 @@ import {
   SaveContactSchema,
   SaveKeySchema,
   SaveUpworkJobsSchema,
+  QuickFindQuestionSchema,
   UpdateUpworkJobSchema,
   UpworkDashboardQuerySchema,
   UpworkJobIdParamsSchema,
@@ -39,6 +40,7 @@ import {
   type SaveKeyInput,
   type SaveUpworkJobsInput,
   type UpdateUpworkJobInput,
+  type UpworkJobInput,
   type UpworkDashboardQuery,
   type WatchBeatInput,
 } from './upwork.schemas.js';
@@ -47,6 +49,7 @@ import * as tokens from './upwork-tokens.js';
 import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
+import { quickFindQuestion } from './linkedin.service.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
@@ -58,6 +61,7 @@ import * as telegram from '../telegram/upwork-alerts.js';
  *
  *   POST   /jobs           { jobs: [...] } from the betaU extension: added, or updated when the user has it
  *   GET    /jobs           the list (own jobs; the Upwork Admin: everyone's, or `userId`); `trash=true`: the Trash
+ *   POST   /quick-find/question  (betaU 1.5.0+, before a save) { job } → { ask: { site, level, question, retry } | null, why }
  *   GET    /jobs/ids       the Upwork ids this user already has, the Trash too (the extension skips them)
  *   GET    /jobs/live      (the website's sign-in, the Qt app) a live stream (Server-Sent Events): `event: jobs`
  *                          `{ events: [{ kind: new|updated|trashed|restored|deleted, id, userId }] }` when a job
@@ -96,7 +100,7 @@ import * as telegram from '../telegram/upwork-alerts.js';
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
  *   DELETE /tokens/:id     (Upwork Admin) revoked: it stops working at once
  *
- * An Upwork token opens only POST /jobs, GET /jobs/ids, GET /token, the AI task routes and /watch
+ * An Upwork token opens only POST /jobs, POST /quick-find/question, GET /jobs/ids, GET /token, the AI task routes and /watch
  * (`upwork-tokens.ts`). The keys (/me) are for the website's sign-in only.
  */
 export const upworkRouter: Router = Router();
@@ -120,6 +124,12 @@ const betaUVersion = (req: Request) => {
 upworkRouter.post('/jobs', validate({ body: SaveUpworkJobsSchema }), async (req, res) => {
   const body = (req as ValidatedRequest<SaveUpworkJobsInput>).valid.body;
   res.json(await upwork.saveJobs(actor(req), body, betaUVersion(req)));
+});
+
+/** betaU, before it saves a job: the quick find's question for its AI window (then it saves once, with the answer). */
+upworkRouter.post('/quick-find/question', validate({ body: QuickFindQuestionSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<{ job: UpworkJobInput }>).valid.body;
+  res.json(await quickFindQuestion(actor(req).id, body.job));
 });
 
 upworkRouter.get('/jobs', validate({ query: ListUpworkJobsQuerySchema }), async (req, res) => {

@@ -6,6 +6,7 @@ import { providers, type SearchLevel, type Turn } from '../src/ai/web-search/ind
 import { web } from '../src/upwork/contact-sources.js';
 import { findWithoutAi, quickFind } from '../src/upwork/linkedin.service.js';
 import { missedFacts } from '../src/upwork/study.js';
+import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
 import { createUser, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
@@ -185,6 +186,84 @@ describe('the quick find', () => {
     await prisma.upworkJob.update({ where: { id: jobId }, data: { linkedinAt: old } });
     expect((await request().get('/api/upwork/ai-tasks/next').set(bearer).expect(200)).body).toEqual({ task: null });
     expect((await viewOf(jobId)).linkedin.status).toBe('failed');
+  });
+
+  describe('betaU 1.5.0: reads the page, asks the AI, then saves once', () => {
+    let bearer: { Authorization: string };
+    let captured: Array<{ jobIds: string[]; extras: Record<string, SavedExtra> }>;
+    let before: typeof jobHooks.saved;
+
+    beforeEach(async () => {
+      const admin = await upworkUser('ADMIN');
+      const token = (await admin.agent.post('/api/upwork/tokens').send({ userId: user.id }).expect(201)).body.token as string;
+      bearer = { Authorization: `Bearer ${token}` };
+      captured = [];
+      before = jobHooks.saved;
+      jobHooks.saved = (_userId, jobIds, extras) => void captured.push({ jobIds, extras });
+    });
+    afterEach(() => {
+      jobHooks.saved = before;
+    });
+
+    const context = {
+      about: 'Payment method verified\n5.0 4.99 of 5 reviews\nUnited States\nJacksonville 10:00 PM\n19 jobs posted\n90% hire rate, 2 open jobs\n$23K total spent\n21 hires, 8 active\n$17.56 /hr avg hourly rate paid\n1,294 hours\nMid-sized company (10-99 people)\nMember since Mar 9, 2020',
+      reviews: 'Client’s recent history (12)\nLanding page\nMar 2025 - Apr 2025\n"Working with Anna was great."\nTo freelancer: Bob Smith\nGreat work, Bob.',
+    };
+    const rich = (extra: Record<string, unknown> = {}) =>
+      job({ clientName: null, clientCity: null, clientSpent: 23000, clientHires: 21, clientHireRate: 90, clientAvgHourly: 17.56, clientHours: 1294, clientPaymentVerified: true, context, ...extra });
+
+    it('the question has the title, description, client box, numbers and reviews', async () => {
+      const { body } = await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200);
+      expect(body).toMatchObject({ why: null, ask: { site: 'gemini', level: 'light' } });
+      const question = JSON.parse(body.ask.question);
+      expect(question.job).toMatchObject({ title: 'React developer for Apps Built With AI', client_reviews: context.reviews });
+      expect(question.job.description).toContain('Apps Built With AI builds apps');
+      expect(question.client).toMatchObject({
+        about_the_client: context.about,
+        upwork_stats: { payment_verified: true, total_spent_usd: 23000, hires: 21, hire_rate_percent: 90, avg_hourly_rate_paid_usd: 17.56, hours_paid: 1294 },
+      });
+      expect(question.answer_format).toMatchObject({ poster_name: '', client_city: '', client_country: '' });
+      expect(body.ask.retry).toContain(body.ask.question);
+    });
+
+    it('asks nothing when romva will: the user’s key, quick find off', async () => {
+      await giveGeminiKey();
+      expect((await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200)).body).toEqual({ ask: null, why: 'key' });
+      await user.agent.put('/api/upwork/me').send({ quickFind: 'off' }).expect(200);
+      expect((await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200)).body).toEqual({ ask: null, why: 'off' });
+    });
+
+    it('one save with the answer: people found, the poster’s name and city filled, nothing queued', async () => {
+      const sent = rich({ quickFind: { site: 'gemini', answer: answer({ poster_name: 'Anna Reed', client_city: 'Jacksonville', client_country: 'United States' }) } });
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      expect(captured[0]!.extras[jobId]).toMatchObject({ context, quickFind: { site: 'gemini' } });
+      await (await quickFind(user.id, jobId, captured[0]!.extras[jobId]!)).done;
+
+      expect(levels).toEqual([]);
+      expect(await prisma.upworkAiTask.count({ where: { jobId } })).toBe(0);
+      const seen = await viewOf(jobId);
+      expect(seen.linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'tab' });
+      expect(seen.people.map((p: { name: string }) => p.name)).toContain('Justin Reed');
+      const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
+      expect(row).toMatchObject({ clientName: 'Anna Reed', clientNames: ['Anna Reed'], clientCity: 'Jacksonville', clientCountry: 'United States' });
+    });
+
+    it('what the rules found stays; a failed ask is the job’s failure, not a second search', async () => {
+      const sent = rich({ clientName: 'Justin', clientCity: 'Atlanta', quickFind: { site: 'gemini', answer: answer({ poster_name: 'Someone Else', client_city: 'Miami' }) } });
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      await (await quickFind(user.id, jobId, captured[0]!.extras[jobId]!)).done;
+      expect(await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({ clientName: 'Justin', clientCity: 'Atlanta' });
+
+      const failed = rich({ quickFind: { site: 'gemini', failed: 'Gemini did not answer in 5 minutes.' } });
+      const id2 = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [failed] }).expect(200)).body.jobs[0].id as string;
+      const jobId2 = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id: id2 } })).jobId;
+      await (await quickFind(user.id, jobId2, captured[1]!.extras[jobId2]!)).done;
+      expect((await viewOf(jobId2)).linkedin).toMatchObject({ status: 'failed', message: 'Gemini did not answer in 5 minutes.' });
+      expect(await prisma.upworkAiTask.count({ where: { jobId: jobId2 } })).toBe(0);
+      expect(levels).toEqual([]);
+    });
   });
 });
 

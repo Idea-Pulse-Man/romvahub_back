@@ -22,7 +22,7 @@ import { applyDetails, claimContact, endContact, factsOf, personFacts, savedCont
 import { applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
 import { byText, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
 import { problemOfReason, reportProblem, reportWorks } from './problems.js';
-import { contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, retryQuestion } from './questions.js';
+import { contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, retryQuestion, type QuickFindContext } from './questions.js';
 
 const KEEP_DAYS = 7;
 
@@ -34,7 +34,7 @@ const targetOf = (task: TaskRow) => ({ jobId: task.jobId, personId: task.personI
 export async function startTabSearch(
   userId: string,
   jobId: string,
-  input: { kind: 'linkedin' | 'contact'; site: AiSite; personId: string | null; level?: SearchLevel; auto?: boolean },
+  input: { kind: 'linkedin' | 'contact'; site: AiSite; personId: string | null; level?: SearchLevel; auto?: boolean; context?: QuickFindContext | null },
 ): Promise<Started> {
   const id = randomUUID();
   const by = byText(input.site, input.auto ? 'queued' : 'tab-wait', id);
@@ -45,7 +45,7 @@ export async function startTabSearch(
     const target = await claimLinkedin(jobId, by);
     if (!target) return { task: null, done: Promise.resolve() };
     at = target.at;
-    question = linkedinQuestion(factsOf(job));
+    question = linkedinQuestion(factsOf(job, input.context ?? null));
   } else {
     const claimed = await claimContact(jobId, input.personId, by);
     if (!claimed) return { task: null, done: Promise.resolve() };

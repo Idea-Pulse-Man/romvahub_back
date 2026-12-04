@@ -331,8 +331,14 @@ async function saveOne(actor: UpworkActor, job: UpworkJobInput, betaUVersion: st
  */
 export const jobHooks: {
   watchSaved?: (userId: string, titles: string[]) => Promise<void>;
-  saved?: (userId: string, jobIds: string[]) => void;
+  saved?: (userId: string, jobIds: string[], extras: Record<string, SavedExtra>) => void;
 } = {};
+
+/** What betaU sent with a job for the quick find (betaU 1.5.0+): the page's context, and the answer it already has. */
+export interface SavedExtra {
+  context: UpworkJobInput['context'];
+  quickFind: UpworkJobInput['quickFind'];
+}
 
 /**
  * The extension's batch: each job is added for this user, or updated when they
@@ -349,6 +355,7 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput, b
   const watched: string[] = [];
   const live: LiveEvent[] = [];
   const kept: string[] = [];
+  const extras: Record<string, SavedExtra> = {};
   for (const job of input.jobs) {
     let result: Awaited<ReturnType<typeof saveOne>>;
     try {
@@ -357,7 +364,10 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput, b
       if (!isPrismaError(error, 'P2002') && !isPrismaError(error, 'P2003') && !isPrismaError(error, 'P2025')) throw error;
       result = await saveOne(actor, job, betaUVersion);
     }
-    if (!result.trashed) kept.push(result.jobId);
+    if (!result.trashed) {
+      kept.push(result.jobId);
+      extras[result.jobId] = { context: job.context ?? null, quickFind: job.quickFind ?? null };
+    }
     if (result.created) created += 1;
     else updated += 1;
     if (result.created && job.source === 'watch') watched.push(job.title);
@@ -369,7 +379,7 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput, b
     }
   }
   publish(live);
-  if (kept.length > 0) jobHooks.saved?.(actor.id, kept);
+  if (kept.length > 0) jobHooks.saved?.(actor.id, kept, extras);
   if (watched.length > 0 && jobHooks.watchSaved) {
     await jobHooks.watchSaved(actor.id, watched).catch((error: unknown) =>
       logger.warn({ why: error instanceof Error ? error.message : String(error) }, 'Upwork: new jobs were not counted for Telegram'),

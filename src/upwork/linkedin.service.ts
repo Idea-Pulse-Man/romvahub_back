@@ -8,9 +8,13 @@
  * 1. Without AI (`findWithoutAi`): the poster's name betaU's rules read on the
  *    job page, and the people on the client's own website (its about and team
  *    pages), with the company's own email, phone and LinkedIn page.
- * 2. The quick find (`quickFind`), on its own after a job is saved: the user's
+ * 2. The quick find (`quickFind`), on its own for each saved job: the user's
  *    quick-find AI (Gemini unless they chose another, or "off") at the light
- *    level: a fast model, a normal search.
+ *    level: a fast model, a normal search. betaU 1.5.0+ asks it BEFORE it saves
+ *    (`quickFindQuestion`: the job title, description, the client's box and
+ *    numbers, and their reviews), and sends the job once, with the answer: the
+ *    poster's name, company and city it found fill what the rules missed.
+ *    With an API key (or an older betaU) romva asks after the save, as before.
  * 3. "Find people" clicked on romva: the user's AI at the deep level.
  *
  * With the user's API key for that AI, romva asks it here. Without one, betaU
@@ -31,13 +35,25 @@ import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Start
 import { clientNames, EMPTY_CONTACT, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
 import { addPeople, byText, isRunning, peopleJson, peopleOf, searchView, withJobLock, type SearchStatus } from './people.js';
-import { problemOfAiError, reportProblem, reportWorks } from './problems.js';
-import { FIX_QUESTION, hasAnything, linkedinQuestion, parseLinkedinAnswer, type FoundProfile, type PeopleAnswer, type PersonRole } from './questions.js';
+import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
+import {
+  FIX_QUESTION,
+  hasAnything,
+  linkedinQuestion,
+  parseLinkedinAnswer,
+  retryQuestion,
+  type FoundProfile,
+  type JobFacts,
+  type PeopleAnswer,
+  type PersonRole,
+  type QuickFindContext,
+} from './questions.js';
 import { afterUse, keyProblem } from './service-keys.js';
 import { recordStudy } from './study.js';
 import { keyToUse } from '../keys/key-access.js';
 import { quickFindAi, upworkChoices } from './upwork-settings.js';
-import { jobHooks } from './upwork.service.js';
+import { jobHooks, type SavedExtra } from './upwork.service.js';
+import type { UpworkJobInput } from './upwork.schemas.js';
 
 const REUSE_MS = 90 * 86_400_000;
 
@@ -130,8 +146,31 @@ export async function applyPeople(
   });
   if (status === null) return 'failed';
   const job = await prisma.upworkJob.findUnique({ where: { id: target.jobId } });
-  if (job) await recordStudy(job, answer, AI_NAMES[site], userId);
+  if (job) {
+    await recordStudy(job, answer, AI_NAMES[site], userId);
+    await fillFromAnswer(job, answer);
+  }
   return status;
+}
+
+/**
+ * The poster's name, company, city and country the AI found, onto the job where
+ * betaU's rules found nothing (after the study log compared the two). A value
+ * the rules found is never changed.
+ */
+async function fillFromAnswer(job: JobRow, answer: PeopleAnswer): Promise<void> {
+  const client = answer.client;
+  const poster = client.posterName?.slice(0, 50) || null;
+  const data: { clientName?: string; clientNames?: string[]; clientCompany?: string; clientCity?: string; clientCountry?: string } = {};
+  if (!job.clientName && poster) {
+    data.clientName = poster;
+    if (job.clientNames.length === 0) data.clientNames = [poster];
+  }
+  if (!job.clientCompany && client.company) data.clientCompany = client.company.slice(0, 100);
+  if (!job.clientCity && client.city) data.clientCity = client.city.slice(0, 100);
+  if (!job.clientCountry && client.country) data.clientCountry = client.country.slice(0, 100);
+  if (Object.keys(data).length === 0) return;
+  await prisma.upworkJob.update({ where: { id: job.id }, data: { ...data, clientKey: job.clientKey || clientKey({ ...job, ...data }) } });
 }
 
 // ------------------------------------------------------------------ step 1: without AI
@@ -285,6 +324,8 @@ export interface StartLinkedinInput {
   level?: SearchLevel;
   /** The quick find, started by itself after a save: waits in betaU's queue, and needs no click. */
   auto?: boolean;
+  /** What betaU read on the page for the question (the client's box, their reviews). */
+  context?: QuickFindContext | null;
 }
 
 /** Starts Find people for the job (`jobId`: the shared job) by `userId`. Returns at once. */
@@ -293,7 +334,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
   if (!ai) throw new BadRequestError('Choose an AI for Find people first.');
   const level: SearchLevel = input.level ?? 'deep';
   const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
-  const facts = factsOf(job);
+  const facts = factsOf(job, input.context ?? null);
   const key = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[ai], input.keyId);
   const via = input.via ?? (key ? 'api' : 'tab');
 
@@ -312,7 +353,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
 
   if (via === 'tab') {
     const { startTabSearch } = await import('./ai-tasks.js');
-    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null, level, auto: input.auto === true });
+    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null, level, auto: input.auto === true, context: input.context ?? null });
   }
 
   const target = await claimLinkedin(jobId, byText(ai, 'api'));
@@ -359,16 +400,118 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
 /** Quick finds waiting for betaU per user at most: a watch that saves many jobs does not pile up windows. */
 const MAX_QUEUED = 10;
 
+/** The facts of a job betaU has read but not saved yet, for its question. */
+function factsOfInput(job: UpworkJobInput): JobFacts {
+  const description = job.description ?? '';
+  const { domain, company } = resolveLookup({
+    name: job.clientName ?? null,
+    company: job.clientCompany ?? null,
+    website: null,
+    city: job.clientCity ?? null,
+    country: job.clientCountry ?? null,
+    description,
+  });
+  return {
+    title: job.title,
+    description,
+    name: job.clientName ?? null,
+    city: job.clientCity ?? null,
+    country: job.clientCountry ?? null,
+    company,
+    website: domain,
+    industry: job.clientIndustry ?? null,
+    companySize: job.clientCompanySize ?? null,
+    memberSince: job.clientMemberSince ?? null,
+    paymentVerified: job.clientPaymentVerified ?? null,
+    rating: job.clientRating ?? null,
+    reviewsCount: job.clientReviews ?? null,
+    totalSpent: job.clientSpent ?? null,
+    hires: job.clientHires ?? null,
+    jobsPosted: job.clientJobsPosted ?? null,
+    hireRate: job.clientHireRate ?? null,
+    avgHourlyPaid: job.clientAvgHourly ?? null,
+    hoursPaid: job.clientHours ?? null,
+    about: job.context?.about ?? null,
+    reviews: job.context?.reviews ?? null,
+  };
+}
+
+export interface QuickFindAsk {
+  site: AiSite;
+  level: SearchLevel;
+  question: string;
+  /** For a new chat when the first answer was not the JSON asked for. */
+  retry: string;
+}
+
+/**
+ * betaU 1.5.0+, before it saves a job: the question for the user's quick-find AI
+ * in betaU's window, or null with why romva asks nothing now — `off` (no quick
+ * find), `searched` (this shared job was searched already), `known` (people
+ * found for another job of this client: copied after the save, free), `key`
+ * (romva asks with the user's API key after the save), `nothing` (no client to
+ * look for).
+ */
+export async function quickFindQuestion(userId: string, job: UpworkJobInput): Promise<{ ask: QuickFindAsk | null; why: string | null }> {
+  const ai = await quickFindAi(userId);
+  if (!ai) return { ask: null, why: 'off' };
+  const row = await prisma.upworkJob.findUnique({ where: { upworkId: job.upworkId }, select: { linkedinStatus: true } });
+  if (row?.linkedinStatus) return { ask: null, why: 'searched' };
+  const facts = factsOfInput(job);
+  if (!hasAnything(facts)) return { ask: null, why: 'nothing' };
+  const key = clientKey({
+    description: facts.description,
+    clientCompany: job.clientCompany ?? null,
+    clientName: job.clientName ?? null,
+    clientCity: job.clientCity ?? null,
+    clientCountry: job.clientCountry ?? null,
+    clientMemberSince: job.clientMemberSince ?? null,
+  });
+  if (key) {
+    const other = await prisma.upworkJob.findFirst({
+      where: { clientKey: key, linkedinStatus: 'found', linkedinAt: { gt: new Date(Date.now() - REUSE_MS) }, upworkId: { not: job.upworkId } },
+      select: { id: true },
+    });
+    if (other) return { ask: null, why: 'known' };
+  }
+  if (await keyToUse(userId, 'upwork', AI_KEY_SERVICE[ai]).catch(() => null)) return { ask: null, why: 'key' };
+  const question = linkedinQuestion(facts);
+  return { ask: { site: ai, level: 'light', question, retry: retryQuestion(question) }, why: null };
+}
+
+/** One line for the job, without links. */
+const shortReason = (reason: string) => reason.replace(/\s+/g, ' ').replace(/https?:\/\/\S+/gi, '(link)').trim().slice(0, 300);
+
+/** The answer betaU got before it saved the job (or why it has none): the job's quick find, asked nothing more. */
+async function fromBetaU(userId: string, jobId: string, given: NonNullable<SavedExtra['quickFind']>): Promise<void> {
+  const site = given.site;
+  const by = byText(site, 'tab');
+  const target = await claimLinkedin(jobId, by);
+  if (!target) return;
+  if (!given.answer?.trim()) {
+    const reason = shortReason(given.failed || '') || `betaU could not ask ${AI_NAMES[site]}.`;
+    // Signed out, a "verify you are human" check, or a limit: the user's Telegram (once until it works again).
+    const problem = problemOfReason(reason);
+    if (problem === 'signout' || problem === 'verify human' || problem === 'limited') await reportProblem(userId, problem, site);
+    await endLinkedin(target, { status: 'failed', message: reason, by });
+    return;
+  }
+  await applyPeople(target, parseLinkedinAnswer(given.answer), site, by, userId);
+  await reportWorks(userId, site);
+}
+
 /**
  * The quick find for a job `userId` just saved: the people known without AI,
- * then — when nobody searched this shared job before — the user's quick-find AI
- * at the light level. Never throws (it runs after the save has answered).
+ * then — when nobody searched this shared job before — the answer betaU sent
+ * with the job, else the user's quick-find AI at the light level. Never throws
+ * (it runs after the save has answered).
  */
-export async function quickFind(userId: string, jobId: string): Promise<Started> {
+export async function quickFind(userId: string, jobId: string, extra: SavedExtra | null = null): Promise<Started> {
   try {
     await findWithoutAi(jobId);
     const job = await prisma.upworkJob.findUnique({ where: { id: jobId }, select: { linkedinStatus: true } });
     if (!job || job.linkedinStatus) return { task: null, done: Promise.resolve() };
+    if (extra?.quickFind) return { task: null, done: fromBetaU(userId, jobId, extra.quickFind) };
     const ai = await quickFindAi(userId);
     if (!ai) return { task: null, done: Promise.resolve() };
     const key = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[ai]).catch(() => null);
@@ -376,7 +519,7 @@ export async function quickFind(userId: string, jobId: string): Promise<Started>
       const queued = await prisma.upworkAiTask.count({ where: { userId, auto: true, status: 'waiting' } });
       if (queued >= MAX_QUEUED) return { task: null, done: Promise.resolve() };
     }
-    return await startLinkedin(userId, jobId, { ai, level: 'light', auto: true, via: key ? 'api' : 'tab' });
+    return await startLinkedin(userId, jobId, { ai, level: 'light', auto: true, via: key ? 'api' : 'tab', context: extra?.context ?? null });
   } catch (error) {
     logger.warn({ jobId, why: error instanceof Error ? error.message : String(error) }, 'Upwork: the quick find did not run');
     return { task: null, done: Promise.resolve() };
@@ -386,10 +529,10 @@ export async function quickFind(userId: string, jobId: string): Promise<Started>
 /** Each user's quick finds run one after another: a watch's batch does not ask an AI many times at once. */
 const queues = new Map<string, Promise<unknown>>();
 
-function queueQuickFind(userId: string, jobIds: string[]) {
+function queueQuickFind(userId: string, jobIds: string[], extras: Record<string, SavedExtra> = {}) {
   let chain = queues.get(userId) ?? Promise.resolve();
   for (const jobId of jobIds) {
-    chain = chain.then(async () => (await quickFind(userId, jobId)).done).catch(() => undefined);
+    chain = chain.then(async () => (await quickFind(userId, jobId, extras[jobId] ?? null)).done).catch(() => undefined);
   }
   const end = chain.finally(() => {
     if (queues.get(userId) === end) queues.delete(userId);
@@ -399,7 +542,7 @@ function queueQuickFind(userId: string, jobIds: string[]) {
 
 /** Turns the quick find on: each job a user saves gets one (the server; tests call `quickFind` themselves). */
 export function startQuickFind(): void {
-  jobHooks.saved = (userId, jobIds) => queueQuickFind(userId, jobIds);
+  jobHooks.saved = (userId, jobIds, extras) => queueQuickFind(userId, jobIds, extras);
 }
 
 // ------------------------------------------------------------------ the people

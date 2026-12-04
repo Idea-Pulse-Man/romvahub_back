@@ -20,7 +20,7 @@ export const UPWORK_TOKEN_PREFIX = 'rmu_';
 const TOUCH_EVERY_MS = 5 * 60_000;
 
 /**
- * What betaU may call: saving jobs, and — for a search the user started on
+ * What betaU may call: saving jobs, the quick find's question before a save, and — for a search the user started on
  * romva or a quick find waits for — the next such task, reading it, handing its
  * answer in, saying why it failed, and its watch's heartbeat. Nothing else (no jobs list, no keys).
  */
@@ -28,6 +28,7 @@ const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/upwork\/token$/ },
   { method: 'GET', path: /^\/api\/upwork\/jobs\/ids$/ },
   { method: 'POST', path: /^\/api\/upwork\/jobs$/ },
+  { method: 'POST', path: /^\/api\/upwork\/quick-find\/question$/ },
   { method: 'GET', path: /^\/api\/upwork\/ai-tasks\/next$/ },
   { method: 'GET', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}$/i },
   { method: 'POST', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}\/(answer|failed)$/i },

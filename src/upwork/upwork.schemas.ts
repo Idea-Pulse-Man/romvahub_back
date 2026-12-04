@@ -10,6 +10,8 @@ const text = (max: number) =>
     .trim()
     .transform((value) => value.slice(0, max))
     .nullish();
+export const AI_SITE_VALUES = ['chatgpt', 'gemini', 'claude', 'deepseek', 'grok'] as const;
+
 const count = z.number().int().min(0).max(1_000_000).nullish();
 const money = z.number().min(0).max(100_000_000).nullish();
 
@@ -69,11 +71,32 @@ export const UpworkJobInputSchema = z.object({
   clientIndustry: text(100),
   clientCompanySize: text(100),
   source: z.enum(['page', 'watch']).nullish(),
+  /**
+   * betaU 1.5.0+: read on the page for the quick find's question only, never kept:
+   * the "About the client" box and the client's recent history (their reviews).
+   */
+  context: z
+    .object({ about: text(3_000), reviews: text(10_000) })
+    .nullish(),
+  /**
+   * betaU 1.5.0+: the quick find it asked before saving (`POST /quick-find/question`):
+   * the AI's answer, or why there is none. romva then asks nothing more for this job.
+   */
+  quickFind: z
+    .object({
+      site: z.enum(AI_SITE_VALUES),
+      answer: z.string().max(100_000).nullish(),
+      failed: z.string().max(2_000).nullish(),
+    })
+    .nullish(),
 });
 
 export const SaveUpworkJobsSchema = z.object({
   jobs: z.array(UpworkJobInputSchema).min(1).max(50),
 });
+
+/** betaU, before it saves a job: what to ask the quick-find AI about it, if anything. */
+export const QuickFindQuestionSchema = z.object({ job: UpworkJobInputSchema });
 
 export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'skipped']);
 
@@ -126,7 +149,6 @@ const linkedin = (kind: 'in' | 'company') =>
     .refine((value) => value === null || linkedinUrl(value, kind) !== null, `Not a LinkedIn link (linkedin.com/${kind}/…).`)
     .transform((value) => (value ? linkedinUrl(value, kind) : null));
 
-export const AI_SITE_VALUES = ['chatgpt', 'gemini', 'claude', 'deepseek', 'grok'] as const;
 export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', ...AI_SITE_VALUES] as const;
 export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const;
 

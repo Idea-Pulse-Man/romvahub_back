@@ -115,7 +115,7 @@ export function linkedinQuestion(job: JobFacts): string {
       },
       rules: [
         'First work out who the client is, from the job title, the description, the client’s box and numbers ("client"), the reviews and the web: the name of the person who posted the job, their company, the company website, and their city and country.',
-        '"client_reviews" is the client’s recent history on Upwork. Each entry is a past job: first the freelancer’s review of the client, which often names the client ("Working with Anna was great"). The text after "To freelancer:" is the client’s review of that freelancer: the name there is the freelancer’s, never the client’s.',
+        '"client_reviews" is the client’s recent history on Upwork. Each entry is a past job with the freelancer’s review of the client, which often names the client ("Working with Anna was great").',
         'Then find the client who posted this Upwork job, and the owner, CEO, founder or co-founder of the client’s company.',
         'For each person give their LinkedIn profile, and their email and phone when a public page shows them.',
         'Search the web. Use only what you find there or in the job text. Never make up a name, a link, an email, a phone or a fact.',

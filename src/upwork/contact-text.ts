@@ -49,6 +49,19 @@ export const squash = (text: string | null | undefined) =>
     .replace(/[^a-z0-9]/gi, '')
     .toLowerCase();
 
+/**
+ * The client's people, newest first: betaU (1.4.6+) sends up to 3 from the
+ * reviews. Older saves have only the name; "Jorge and Carlos" there is two.
+ */
+export function clientNames(job: { clientName: string | null; clientNames?: string[] | null }): string[] {
+  const list = (job.clientNames ?? []).map((name) => name.trim()).filter(Boolean);
+  if (list.length) return list;
+  return (job.clientName ?? '')
+    .split(/\s+(?:and|&)\s+/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 /** A company's name without "Inc", "LLC"…, squashed. */
 export const squashCompany = (text: string | null | undefined) =>
   squash((text ?? '').replace(/[,.]?\s+(inc|llc|ltd|limited|corp|corporation|co|gmbh|pty|plc|bv|sarl|srl|llp|ag)\b\.?/gi, ' '));

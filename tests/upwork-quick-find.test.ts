@@ -108,7 +108,30 @@ describe('the quick find', () => {
       expect.objectContaining({ name: 'Maria Lopez', role: 'cofounder', foundBy: 'Website', linkedin: 'https://www.linkedin.com/in/marialopez' }),
     ]);
     expect(seen.contact.info).toMatchObject({ companyEmail: 'hello@appsbuiltwithai.com' });
-    expect(seen.reach).toMatchObject({ person: 'Justin', email: 'hello@appsbuiltwithai.com', phone: null });
+    // The list's icons: the person with the most found (Maria's LinkedIn), with the company's email.
+    expect(seen.reach).toMatchObject({ person: 'Maria Lopez', linkedin: 'https://www.linkedin.com/in/marialopez', email: 'hello@appsbuiltwithai.com', phone: null });
+  });
+
+  it('the client’s people (newest first, up to 3): the newest is shown, another can be picked', async () => {
+    const jobId = await save(user, { clientName: 'Jorge', clientNames: ['Jorge', 'Carlos', 'Sofia'] });
+    await findWithoutAi(jobId);
+    let seen = await viewOf(jobId);
+    expect(seen.client).toMatchObject({ name: 'Jorge', names: ['Jorge', 'Carlos', 'Sofia'] });
+    const posters = seen.people.filter((p: { role: string }) => p.role === 'poster');
+    expect(posters.map((p: { name: string }) => p.name)).toEqual(['Jorge', 'Carlos', 'Sofia']);
+
+    const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId, userId: user.id } });
+    // Carlos was removed by hand: picking him brings him back.
+    await user.agent.delete(`/api/upwork/jobs/${link.id}/people/${posters[1].id}`).expect(200);
+    seen = (await user.agent.put(`/api/upwork/jobs/${link.id}/client-person`).send({ name: 'carlos' }).expect(200)).body;
+    expect(seen.client).toMatchObject({ name: 'Carlos', names: ['Jorge', 'Carlos', 'Sofia'] });
+    expect(seen.people.find((p: { right: boolean }) => p.right)).toMatchObject({ name: 'Carlos', role: 'poster' });
+    expect(seen.reach.person).toBe('Carlos');
+    await user.agent.put(`/api/upwork/jobs/${link.id}/client-person`).send({ name: 'Maria' }).expect(404);
+
+    // A save from an older betaU ("Jorge and Carlos" in the name): two people too.
+    const old = await save(user, { upworkId: '~01oldbetau123', url: 'https://www.upwork.com/jobs/~01oldbetau123', clientName: 'Jorge and Carlos' });
+    expect((await viewOf(old)).client).toMatchObject({ names: ['Jorge', 'Carlos'] });
   });
 
   it('asks Gemini at the light level with the user’s key (the default), and keeps what it found', async () => {
@@ -175,6 +198,8 @@ describe('the study log', () => {
     expect(missedFacts({ ...text, clientName: 'Justin R.', clientCompany: 'Apps Built With AI' }, { people, client }).missed).toEqual([]);
     // Not in the job's text (the AI found it on the web): nothing to learn.
     expect(missedFacts({ title: 'React developer', description: 'Build an app.', clientName: null, clientCompany: null }, { people, client }).missed).toEqual([]);
+    // Two people on one account: the AI naming either one is what the rules found.
+    expect(missedFacts({ ...text, clientName: 'Maria and Justin', clientCompany: 'Apps Built With AI' }, { people, client }).missed).toEqual([]);
   });
 
   it('is saved when the AI found what the rules missed, and only admins download it (new cases once)', async () => {
@@ -202,5 +227,45 @@ describe('the study log', () => {
     expect(first.body.cases[0]).toMatchObject({ betaUVersion: '1.4.0', foundBy: 'Gemini', missed: expect.arrayContaining(['company', 'name']) });
     expect((await admin.agent.get('/api/upwork/study/download').expect(200)).body.count).toBe(0);
     expect((await admin.agent.get('/api/upwork/study/download?all=1').expect(200)).body.count).toBe(1);
+  });
+});
+
+describe('Find contact info for every person', () => {
+  it('starts one search per person; an AI without a key waits in betaU’s queue, one after another', async () => {
+    const user = await upworkUser();
+    vi.spyOn(web, 'page').mockRejectedValue(new BadGatewayError('no page'));
+    try {
+      const saved = await user.agent.put('/api/upwork/me').send({ contactScope: 'one' }).expect(200);
+      expect(saved.body).toMatchObject({ contactScope: 'one', quickFind: 'gemini' });
+      await user.agent.put('/api/upwork/me').send({ contactScope: 'everyone' }).expect(400);
+
+      const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job()] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      // No people yet: the company's (one search).
+      const first = await user.agent.post(`/api/upwork/jobs/${id}/contact/find-all`).send({ service: 'gemini' }).expect(202);
+      expect(first.body.task).toMatchObject({ site: 'gemini' });
+      expect(await prisma.upworkAiTask.count({ where: { jobId } })).toBe(1);
+      await prisma.upworkAiTask.deleteMany({ where: { jobId } });
+      await prisma.upworkJob.update({ where: { id: jobId }, data: { contactStatus: null } });
+
+      await findWithoutAi(jobId); // the poster
+      await prisma.upworkJob.update({
+        where: { id: jobId },
+        data: {
+          people: [
+            ...((await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).people as object[]),
+            { id: 'p2', name: 'Maria Lopez', title: 'CTO', role: 'cofounder', company: null, location: null, linkedin: null, match: 'strong', reason: 'x', source: null, foundBy: 'Website', right: false, addedAt: new Date().toISOString(), contact: null },
+          ],
+        },
+      });
+      const all = await user.agent.post(`/api/upwork/jobs/${id}/contact/find-all`).send({ service: 'gemini' }).expect(202);
+      const tasks = await prisma.upworkAiTask.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } });
+      expect(tasks).toHaveLength(2);
+      expect(tasks.every((task) => task.auto && task.kind === 'contact')).toBe(true);
+      expect(all.body.task.id).toBe(tasks[0]!.id);
+      expect(all.body.people.map((p: { contact: { status: string } }) => p.contact.status)).toEqual(['finding', 'finding']);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

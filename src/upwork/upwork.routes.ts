@@ -9,6 +9,7 @@ import {
   AiTaskParamsSchema,
   CreateUpworkTokenSchema,
   DeleteUpworkJobsSchema,
+  FindAllContactsSchema,
   FindContactSchema,
   FindLinkedinSchema,
   KeyParamsSchema,
@@ -23,10 +24,12 @@ import {
   UpdateUpworkJobSchema,
   UpworkDashboardQuerySchema,
   UpworkJobIdParamsSchema,
+  ClientPersonSchema,
   UpworkTokenIdParamsSchema,
   WatchBeatSchema,
   type CreateUpworkTokenInput,
   type DeleteUpworkJobsInput,
+  type FindAllContactsInput,
   type FindContactInput,
   type FindLinkedinInput,
   type ListUpworkJobsQuery,
@@ -64,12 +67,14 @@ import * as telegram from '../telegram/upwork-alerts.js';
  *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
  *   POST   /jobs/:id/linkedin/find  { ai?, via?, again? } Find LinkedIn, in the background (`task`: for betaU)
  *   POST   /jobs/:id/contact/find   { service?, personId?, via?, again? } Find contact info, in the background
+ *   POST   /jobs/:id/contact/find-all  { service?, via?, keyId? } every person's contact info (none yet: the company's)
  *   PUT    /jobs/:id/contact  the job's contact typed in by hand (all empty: removed)
  *   PATCH  /jobs/:id/people/:personId          { right } "Right person"
+ *   PUT    /jobs/:id/client-person    { name } shows and contacts another of the client's people
  *   DELETE /jobs/:id/people/:personId          removes a suggested person
  *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
  *   GET    /me             My profile: preferred AI, default service, keys (last 4 characters and credits)
- *   PUT    /me             { preferredAi?, defaultService? }
+ *   PUT    /me             { preferredAi?, defaultService?, quickFind?, contactScope? }
  *   PUT    /me/keys/:service         { key, accountEmail? } saved after its service accepts it
  *   DELETE /me/keys/:service
  *   POST   /me/keys/:service/refresh reads its credits again
@@ -174,6 +179,16 @@ upworkRouter.post(
 );
 
 upworkRouter.post(
+  '/jobs/:id/contact/find-all',
+  validate({ params: UpworkJobIdParamsSchema, body: FindAllContactsSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<FindAllContactsInput, { id: string }>;
+    const { done: _done, ...job } = await upwork.findJobContactAll(actor(req), valid.params.id, valid.body);
+    res.status(202).json(job);
+  },
+);
+
+upworkRouter.post(
   '/jobs/:id/linkedin/find',
   validate({ params: UpworkJobIdParamsSchema, body: FindLinkedinSchema }),
   async (req, res) => {
@@ -189,6 +204,15 @@ upworkRouter.patch(
   async (req, res) => {
     const { valid } = req as ValidatedRequest<{ right: boolean }, { id: string; personId: string }>;
     res.json(await upwork.markJobPerson(actor(req), valid.params.id, valid.params.personId, valid.body.right));
+  },
+);
+
+upworkRouter.put(
+  '/jobs/:id/client-person',
+  validate({ params: UpworkJobIdParamsSchema, body: ClientPersonSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<{ name: string }, { id: string }>;
+    res.json(await upwork.setClientPerson(actor(req), valid.params.id, valid.body.name));
   },
 );
 

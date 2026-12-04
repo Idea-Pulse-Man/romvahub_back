@@ -57,6 +57,12 @@ export const UpworkJobInputSchema = z.object({
   clientPaymentVerified: z.boolean().nullish(),
   clientMemberSince: text(50),
   clientName: text(50),
+  /** The client's people from the reviews, newest first (betaU 1.4.6+). */
+  clientNames: z
+    .array(z.string().trim().min(1).max(50))
+    .max(3)
+    .nullish()
+    .transform((value) => [...new Set(value ?? [])]),
   clientCompany: text(100),
   clientAvgHourly: money,
   clientHours: z.number().int().min(0).max(1_000_000_000).nullish(),
@@ -138,6 +144,13 @@ export const FindContactSchema = z.object({
   keyId: z.uuid().nullish(),
 });
 
+/** Find contact info for every person of the job (none yet: the company's poster, CEO or founder). */
+export const FindAllContactsSchema = z.object({
+  service: z.enum(SEARCH_SERVICE_VALUES).nullish(),
+  via,
+  keyId: z.uuid().nullish(),
+});
+
 /** Find LinkedIn: the AI (else the user's preferred one). */
 export const FindLinkedinSchema = z.object({
   ai: z.enum(AI_SITE_VALUES).nullish(),
@@ -148,6 +161,9 @@ export const FindLinkedinSchema = z.object({
 
 export const PersonParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), personId });
 export const MarkPersonSchema = z.object({ right: z.boolean() });
+
+/** The client's person to show and contact: one of the names the reviews gave. */
+export const ClientPersonSchema = z.object({ name: z.string().trim().min(1).max(50) });
 
 /** The contact typed in by hand: it replaces the one saved. */
 export const SaveContactSchema = z.object({
@@ -188,6 +204,8 @@ export const MyUpworkSchema = z.object({
   defaultService: z.enum(SEARCH_SERVICE_VALUES).nullable().optional(),
   /** The quick find after each saved job: an AI, or "off". */
   quickFind: z.enum([...AI_SITE_VALUES, 'off']).optional(),
+  /** A click on the Jobs list's Contact info: every person's, one person's, or ask. */
+  contactScope: z.enum(['all', 'one', 'ask']).optional(),
 });
 export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) });
 export const SaveKeySchema = z.object({
@@ -223,6 +241,7 @@ export type ListUpworkJobsQuery = z.infer<typeof ListUpworkJobsQuerySchema>;
 export type UpdateUpworkJobInput = z.infer<typeof UpdateUpworkJobSchema>;
 export type FindContactInput = z.infer<typeof FindContactSchema>;
 export type FindLinkedinInput = z.infer<typeof FindLinkedinSchema>;
+export type FindAllContactsInput = z.infer<typeof FindAllContactsSchema>;
 export type PersonContactInput = z.infer<typeof PersonContactSchema>;
 export type WatchBeatInput = z.infer<typeof WatchBeatSchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;

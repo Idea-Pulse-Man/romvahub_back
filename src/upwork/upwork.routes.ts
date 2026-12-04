@@ -55,6 +55,7 @@ import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
 import { openStream } from './live.js';
 import * as telegram from '../telegram/upwork-alerts.js';
+import { MODEL_OPTIONS } from './ai-models.js';
 
 /**
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
@@ -261,7 +262,7 @@ upworkRouter.get('/contact-services', async (req, res) => {
 
 upworkRouter.get('/me', async (req, res) => {
   const id = actor(req).id;
-  res.json({ ...(await upworkChoices(id)), keys: await keys.keysView(id) });
+  res.json({ ...(await upworkChoices(id)), keys: await keys.keysView(id), modelOptions: MODEL_OPTIONS });
 });
 
 upworkRouter.put('/me', validate({ body: MyUpworkSchema }), async (req, res) => {

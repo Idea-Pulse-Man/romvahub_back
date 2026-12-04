@@ -445,6 +445,10 @@ model UpworkUserSettings {
   quickFind         String?
   /// A click on the Jobs list's Contact info: "all" people (null: the default), "one" person, or "ask".
   contactScope      String?
+  /// The model and effort per search (light: the quick find; deep: Find people / contact info
+  /// clicked) and per AI: { light: { chatgpt: { window, api } … }, deep: … } (`upwork/ai-models.ts`).
+  /// Null or missing: the defaults.
+  aiModels          Json?
   /// The AI and key problems already sent to Telegram ("signout:gemini", "no credits:hunter"),
   /// each with when: sent once, cleared when that AI or key works again.
   problemsSent      Json?

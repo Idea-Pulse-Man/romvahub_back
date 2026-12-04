@@ -124,9 +124,9 @@ describe('My profile: keys and credits', () => {
 
     await user.agent.put('/api/upwork/me').send({ preferredAi: 'perplexity' }).expect(400);
     const saved = await user.agent.put('/api/upwork/me').send({ preferredAi: 'gemini', defaultService: 'icypeas' }).expect(200);
-    expect(saved.body).toEqual({ preferredAi: 'gemini', defaultService: 'icypeas', quickFind: 'gemini', contactScope: 'all' });
+    expect(saved.body).toMatchObject({ preferredAi: 'gemini', defaultService: 'icypeas', quickFind: 'gemini', contactScope: 'all' });
     const cleared = await user.agent.put('/api/upwork/me').send({ defaultService: null }).expect(200);
-    expect(cleared.body).toEqual({ preferredAi: 'gemini', defaultService: null, quickFind: 'gemini', contactScope: 'all' });
+    expect(cleared.body).toMatchObject({ preferredAi: 'gemini', defaultService: null, quickFind: 'gemini', contactScope: 'all' });
   });
 
   it('is closed to betaU’s token', async () => {

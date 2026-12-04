@@ -83,9 +83,19 @@ export interface KeyCheck {
   balance?: { amount: number; currency: string } | null;
 }
 
-export async function askWithWebSearch(site: AiSite, apiKey: string, turns: Turn[], level: SearchLevel = 'deep'): Promise<string> {
+/**
+ * The model and effort the user chose for this search (Upwork → My profile,
+ * `upwork/ai-models.ts`). Left out: the level's own (`WEB_SEARCH_MODELS`).
+ * `none`: thinking off (Gemini's minimal, DeepSeek's off).
+ */
+export interface ApiChoice {
+  model?: string;
+  effort?: 'none' | 'low' | 'medium' | 'high';
+}
+
+export async function askWithWebSearch(site: AiSite, apiKey: string, turns: Turn[], level: SearchLevel = 'deep', choice?: ApiChoice): Promise<string> {
   const ai = await provider(site);
-  const text = (await ai.ask(apiKey, turns, level)).trim();
+  const text = (await ai.ask(apiKey, turns, level, choice)).trim();
   if (!text) throw new AiError(`${AI_NAMES[site]} gave an empty answer.`);
   return text;
 }
@@ -95,7 +105,7 @@ export async function checkAiKey(site: AiSite, apiKey: string): Promise<KeyCheck
 }
 
 export interface WebSearchAi {
-  ask(apiKey: string, turns: Turn[], level: SearchLevel): Promise<string>;
+  ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice): Promise<string>;
   check(apiKey: string): Promise<KeyCheck>;
 }
 

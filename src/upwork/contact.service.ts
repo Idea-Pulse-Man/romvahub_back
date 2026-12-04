@@ -72,6 +72,7 @@ import {
 import { problemOfAiError, problemOfService, reportProblem, reportWorks } from './problems.js';
 import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
 import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
+import { modelsFor } from './upwork-settings.js';
 import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
 import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
 import type { SaveContactInput } from './upwork.schemas.js';
@@ -603,14 +604,22 @@ export async function startContact(userId: string, jobId: string, input: StartCo
         return;
       }
       try {
-        let answer = await askWithWebSearch(service, key.key, [{ role: 'user', text: question }]);
+        // Find contact info clicked: the model and effort chosen for Find people (deep).
+        const { api } = await modelsFor(userId, service, 'deep');
+        let answer = await askWithWebSearch(service, key.key, [{ role: 'user', text: question }], 'deep', api);
         let details = parseContactAnswer(answer);
         if (!details) {
-          answer = await askWithWebSearch(service, key.key, [
-            { role: 'user', text: question },
-            { role: 'assistant', text: answer },
-            { role: 'user', text: FIX_QUESTION },
-          ]);
+          answer = await askWithWebSearch(
+            service,
+            key.key,
+            [
+              { role: 'user', text: question },
+              { role: 'assistant', text: answer },
+              { role: 'user', text: FIX_QUESTION },
+            ],
+            'deep',
+            api,
+          );
           details = parseContactAnswer(answer);
         }
         afterUse(key, AI_KEY_SERVICE[service], userId);

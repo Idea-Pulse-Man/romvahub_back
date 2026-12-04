@@ -53,7 +53,8 @@ import {
 import { afterUse, keyProblem } from './service-keys.js';
 import { recordStudy } from './study.js';
 import { keyToUse } from '../keys/key-access.js';
-import { quickFindAi, upworkChoices } from './upwork-settings.js';
+import { modelsFor, quickFindAi, upworkChoices } from './upwork-settings.js';
+import type { WindowPick } from './ai-models.js';
 import { jobHooks, type SavedExtra } from './upwork.service.js';
 import type { UpworkJobInput } from './upwork.schemas.js';
 
@@ -370,7 +371,8 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
       return;
     }
     try {
-      let answer = await askWithWebSearch(ai, key.key, [{ role: 'user', text: question }], level);
+      const { api } = await modelsFor(userId, ai, level);
+      let answer = await askWithWebSearch(ai, key.key, [{ role: 'user', text: question }], level, api);
       let found = parseLinkedinAnswer(answer);
       if (!found) {
         answer = await askWithWebSearch(
@@ -382,6 +384,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
             { role: 'user', text: FIX_QUESTION },
           ],
           level,
+          api,
         );
         found = parseLinkedinAnswer(answer);
       }
@@ -447,6 +450,8 @@ export interface QuickFindAsk {
   question: string;
   /** For a new chat when the first answer was not the JSON asked for. */
   retry: string;
+  /** What betaU picks in the AI's page (betaU 1.5.2+): the user's choice for the quick find. */
+  choice: WindowPick;
 }
 
 /**
@@ -481,7 +486,8 @@ export async function quickFindQuestion(userId: string, job: UpworkJobInput): Pr
   }
   if (await keyToUse(userId, 'upwork', AI_KEY_SERVICE[ai]).catch(() => null)) return { ask: null, why: 'key' };
   const question = linkedinQuestion(facts);
-  return { ask: { site: ai, level: 'light', question, retry: retryQuestion(question) }, why: null };
+  const { window: choice } = await modelsFor(userId, ai, 'light');
+  return { ask: { site: ai, level: 'light', question, retry: retryQuestion(question), choice }, why: null };
 }
 
 /** One line for the job, without links. */

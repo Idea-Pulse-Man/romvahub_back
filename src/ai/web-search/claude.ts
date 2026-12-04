@@ -7,7 +7,7 @@
  * in the question: the answer's citations do not go with a forced JSON format.
  */
 import Anthropic from '@anthropic-ai/sdk';
-import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
+import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
 
 /** Paused turns sent back at most this often (each resumes up to 10 server steps). */
 const MAX_CONTINUATIONS = 3;
@@ -27,18 +27,19 @@ function translate(error: unknown): Error {
 const client = (apiKey: string) => new Anthropic({ apiKey, timeout: WEB_SEARCH_TIMEOUT_MS, maxRetries: 1 });
 
 export const claudeSearch: WebSearchAi = {
-  async ask(apiKey: string, turns: Turn[], level: SearchLevel): Promise<string> {
+  async ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice): Promise<string> {
+    const effort = choice?.effort && choice.effort !== 'none' ? choice.effort : level === 'light' ? 'low' : 'high';
     const claude = client(apiKey);
     const messages: Anthropic.Beta.BetaMessageParam[] = turns.map((turn) => ({ role: turn.role, content: turn.text }));
     try {
       for (let step = 0; step <= MAX_CONTINUATIONS; step += 1) {
         const response = await claude.beta.messages.create({
-          model: WEB_SEARCH_MODELS.claude[level],
+          model: choice?.model ?? WEB_SEARCH_MODELS.claude[level],
           max_tokens: 16_000,
           betas: ['server-side-fallback-2026-07-01'],
           fallbacks: 'default',
           // Light: few, consolidated searches. Deep: a thorough look.
-          output_config: { effort: level === 'light' ? 'low' : 'high' },
+          output_config: { effort },
           tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5 }],
           messages,
         });

@@ -228,6 +228,22 @@ export const MyUpworkSchema = z.object({
   quickFind: z.enum([...AI_SITE_VALUES, 'off']).optional(),
   /** A click on the Jobs list's Contact info: every person's, one person's, or ask. */
   contactScope: z.enum(['all', 'one', 'ask']).optional(),
+  /**
+   * The model and effort per search and AI (`ai-models.ts`), as a whole: what one
+   * AI's page or API cannot take is read as its default.
+   */
+  aiModels: z
+    .partialRecord(
+      z.enum(['light', 'deep']),
+      z.partialRecord(
+        z.enum(AI_SITE_VALUES),
+        z.object({
+          window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
+          api: z.object({ model: z.string().max(60).optional(), effort: z.string().max(10).optional() }).optional(),
+        }),
+      ),
+    )
+    .optional(),
 });
 export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) });
 export const SaveKeySchema = z.object({

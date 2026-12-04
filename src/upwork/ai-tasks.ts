@@ -19,6 +19,7 @@ import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { AI_NAMES, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { applyDetails, claimContact, endContact, factsOf, personFacts, savedContact, searchEnded, type Started } from './contact.service.js';
+import { modelsFor } from './upwork-settings.js';
 import { applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
 import { byText, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
 import { problemOfReason, reportProblem, reportWorks } from './problems.js';
@@ -108,14 +109,17 @@ export async function taskForBetaU(userId: string, id: string) {
       `Asking ${AI_NAMES[task.site as AiSite] ?? task.site} in a new window…`,
     );
   }
+  const level: SearchLevel = task.level === 'light' ? 'light' : 'deep';
   return {
     id: task.id,
     site: task.site as AiSite,
     kind: task.kind,
     question: task.question,
     attempt: task.attempt,
-    level: task.level === 'light' ? 'light' : 'deep',
+    level,
     auto: task.auto,
+    /** What betaU picks in the AI's page (betaU 1.5.2+): the user's choice for this search (My profile). */
+    choice: (await modelsFor(task.userId, task.site as AiSite, level)).window,
   };
 }
 

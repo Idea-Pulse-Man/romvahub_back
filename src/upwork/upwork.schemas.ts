@@ -87,6 +87,8 @@ export const UpworkJobInputSchema = z.object({
       site: z.enum(AI_SITE_VALUES),
       answer: z.string().max(100_000).nullish(),
       failed: z.string().max(2_000).nullish(),
+      /** betaU 1.6.7+: `api` when romva asked with the user's key (`POST /quick-find/run`); left out: betaU's window. */
+      via: z.enum(['api', 'tab']).nullish(),
     })
     .nullish(),
 });

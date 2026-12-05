@@ -269,6 +269,52 @@ describe('the quick find', () => {
       expect((await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200)).body).toEqual({ ask: null, why: 'off' });
     });
 
+    it('betaU 1.6.7, with the user’s key: romva asks before the save, betaU asks for the answer, then one save via the API', async () => {
+      // No key: betaU's window asks, romva runs nothing.
+      expect((await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich() }).expect(200)).body).toEqual({ run: null, why: 'window' });
+      await giveGeminiKey();
+      const started = (await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich() }).expect(200)).body;
+      expect(started).toMatchObject({ why: null, run: { site: 'gemini' } });
+      let run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      for (let i = 0; i < 50 && run.status === 'running'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      }
+      expect(run).toMatchObject({ status: 'done', site: 'gemini' });
+      expect(JSON.parse(run.answer).people.length).toBeGreaterThan(0);
+      expect(levels).toEqual(['light']);
+      // Asked again (a reply betaU missed): the same answer, no second search.
+      expect((await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body).toEqual(run);
+      // An unknown id (or one gone after 15 minutes) is a 404.
+      await request().get('/api/upwork/quick-find/run/00000000-0000-0000-0000-000000000000').set(bearer).expect(404);
+
+      const sent = rich({ quickFind: { site: 'gemini', answer: run.answer, via: 'api' } });
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      await (await quickFind(user.id, jobId, captured[0]!.extras[jobId]!)).done;
+      expect(levels).toEqual(['light']);
+      expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'api' });
+    });
+
+    it('betaU 1.6.7: the key’s search failed: the job saved with the reason, no second search', async () => {
+      await giveGeminiKey();
+      providers.gemini!.ask = async () => {
+        throw new Error('boom');
+      };
+      const started = (await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich() }).expect(200)).body;
+      let run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      for (let i = 0; i < 50 && run.status === 'running'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      }
+      expect(run).toEqual({ status: 'done', site: 'gemini', failed: 'The search failed.' });
+      const sent = rich({ quickFind: { site: 'gemini', failed: run.failed, via: 'api' } });
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      await (await quickFind(user.id, jobId, captured[0]!.extras[jobId]!)).done;
+      expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'failed', service: 'gemini', via: 'api' });
+    });
+
     it('one save with the answer: people found, the poster’s name and city filled, nothing queued', async () => {
       const sent = rich({ quickFind: { site: 'gemini', answer: answer({ poster_name: 'Anna Reed', client_city: 'Jacksonville', client_country: 'United States' }) } });
       const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;

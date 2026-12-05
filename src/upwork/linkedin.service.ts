@@ -27,6 +27,7 @@
  * same people. What the AI found that betaU's rules missed goes to the study
  * log (`study.ts`).
  */
+import { randomUUID } from 'node:crypto';
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
@@ -52,7 +53,7 @@ import {
 } from './questions.js';
 import { afterUse, keyProblem } from './service-keys.js';
 import { recordStudy } from './study.js';
-import { keyToUse } from '../keys/key-access.js';
+import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
 import { modelsFor, quickFindAi, upworkChoices } from './upwork-settings.js';
 import type { WindowPick } from './ai-models.js';
 import { jobHooks, type SavedExtra } from './upwork.service.js';
@@ -336,6 +337,34 @@ export interface StartLinkedinInput {
   context?: QuickFindContext | null;
 }
 
+/**
+ * Find people's question to `ai` with the user's key (a second turn when the
+ * answer was not the JSON asked for); the key's use and the AI working are noted.
+ * Throws AiKeyError / AiError as the AI's API does.
+ */
+async function askApi(userId: string, ai: AiSite, key: ResolvedKey, question: string, level: SearchLevel): Promise<{ answer: string; found: PeopleAnswer | null }> {
+  const { api } = await modelsFor(userId, ai, level);
+  let answer = await askWithWebSearch(ai, key.key, [{ role: 'user', text: question }], level, api);
+  let found = parseLinkedinAnswer(answer);
+  if (!found) {
+    answer = await askWithWebSearch(
+      ai,
+      key.key,
+      [
+        { role: 'user', text: question },
+        { role: 'assistant', text: answer },
+        { role: 'user', text: FIX_QUESTION },
+      ],
+      level,
+      api,
+    );
+    found = parseLinkedinAnswer(answer);
+  }
+  afterUse(key, AI_KEY_SERVICE[ai], userId);
+  await reportWorks(userId, ai);
+  return { answer, found };
+}
+
 /** Starts Find people for the job (`jobId`: the shared job) by `userId`. Returns at once. */
 export async function startLinkedin(userId: string, jobId: string, input: StartLinkedinInput): Promise<Started> {
   const ai = input.ai ?? (await upworkChoices(userId)).preferredAi;
@@ -373,25 +402,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
       return;
     }
     try {
-      const { api } = await modelsFor(userId, ai, level);
-      let answer = await askWithWebSearch(ai, key.key, [{ role: 'user', text: question }], level, api);
-      let found = parseLinkedinAnswer(answer);
-      if (!found) {
-        answer = await askWithWebSearch(
-          ai,
-          key.key,
-          [
-            { role: 'user', text: question },
-            { role: 'assistant', text: answer },
-            { role: 'user', text: FIX_QUESTION },
-          ],
-          level,
-          api,
-        );
-        found = parseLinkedinAnswer(answer);
-      }
-      afterUse(key, AI_KEY_SERVICE[ai], userId);
-      await reportWorks(userId, ai);
+      const { found } = await askApi(userId, ai, key, question, level);
       const status = await applyPeople(target, found, ai, byText(ai, 'api'), userId);
       if (!input.auto) await searchEnded(userId, jobId, 'linkedin', status);
     } catch (error) {
@@ -465,12 +476,25 @@ export interface QuickFindAsk {
  * look for).
  */
 export async function quickFindQuestion(userId: string, job: UpworkJobInput): Promise<{ ask: QuickFindAsk | null; why: string | null }> {
+  const plan = await quickFindPlan(userId, job);
+  if (plan.why) return { ask: null, why: plan.why };
+  const { window: choice } = await modelsFor(userId, plan.ai, 'light');
+  return { ask: { site: plan.ai, level: 'light', question: plan.question, retry: retryQuestion(plan.question), choice }, why: null };
+}
+
+type QuickFindPlan =
+  | { why: 'off' | 'searched' | 'nothing' | 'known' }
+  | { why: 'key'; ai: AiSite; key: ResolvedKey; question: string }
+  | { why: null; ai: AiSite; question: string };
+
+/** What the quick find of a job betaU has read (not saved yet) needs: nothing (`why`), romva with the user's key, or betaU's window. */
+async function quickFindPlan(userId: string, job: UpworkJobInput): Promise<QuickFindPlan> {
   const ai = await quickFindAi(userId);
-  if (!ai) return { ask: null, why: 'off' };
+  if (!ai) return { why: 'off' };
   const row = await prisma.upworkJob.findUnique({ where: { upworkId: job.upworkId }, select: { linkedinStatus: true } });
-  if (row?.linkedinStatus) return { ask: null, why: 'searched' };
+  if (row?.linkedinStatus) return { why: 'searched' };
   const facts = factsOfInput(job);
-  if (!hasAnything(facts)) return { ask: null, why: 'nothing' };
+  if (!hasAnything(facts)) return { why: 'nothing' };
   const key = clientKey({
     description: facts.description,
     clientCompany: job.clientCompany ?? null,
@@ -484,12 +508,69 @@ export async function quickFindQuestion(userId: string, job: UpworkJobInput): Pr
       where: { clientKey: key, linkedinStatus: 'found', linkedinAt: { gt: new Date(Date.now() - REUSE_MS) }, upworkId: { not: job.upworkId } },
       select: { id: true },
     });
-    if (other) return { ask: null, why: 'known' };
+    if (other) return { why: 'known' };
   }
-  if (await keyToUse(userId, 'upwork', AI_KEY_SERVICE[ai]).catch(() => null)) return { ask: null, why: 'key' };
   const question = linkedinQuestion(facts);
-  const { window: choice } = await modelsFor(userId, ai, 'light');
-  return { ask: { site: ai, level: 'light', question, retry: retryQuestion(question), choice }, why: null };
+  const apiKey = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[ai]).catch(() => null);
+  if (apiKey) return { why: 'key', ai, key: apiKey, question };
+  return { why: null, ai, question };
+}
+
+/**
+ * The quick find with the user's API key BEFORE the save (betaU 1.6.7+), so a
+ * watch's job that the AI found nothing about is never sent: romva starts the
+ * search and answers at once with its id; betaU asks `quickFindRun` every few
+ * seconds (a request of an extension's worker may not wait 30 s), then saves
+ * the job once with the answer (`quickFind.via: 'api'`) or skips it. Kept in
+ * memory 15 minutes: after a restart betaU saves the job and romva searches then.
+ */
+interface QuickFindRun {
+  userId: string;
+  site: AiSite;
+  at: number;
+  answer?: string;
+  failed?: string;
+}
+const runs = new Map<string, QuickFindRun>();
+const RUN_KEEP_MS = 15 * 60_000;
+/** Searches running at once per user at most (a watch opens up to 5 tabs); more: saved, romva searches after. */
+const MAX_RUNS = 10;
+
+export async function startQuickFindRun(
+  userId: string,
+  job: UpworkJobInput,
+): Promise<{ run: { id: string; site: AiSite } | null; why: string | null }> {
+  const now = Date.now();
+  for (const [id, run] of runs) if (now - run.at > RUN_KEEP_MS) runs.delete(id);
+  const plan = await quickFindPlan(userId, job);
+  if (plan.why !== 'key') return { run: null, why: plan.why ?? 'window' };
+  const running = [...runs.values()].filter((run) => run.userId === userId && run.answer === undefined && run.failed === undefined).length;
+  if (running >= MAX_RUNS) return { run: null, why: 'busy' };
+  const id = randomUUID();
+  const run: QuickFindRun = { userId, site: plan.ai, at: now };
+  runs.set(id, run);
+  void (async () => {
+    try {
+      run.answer = (await askApi(userId, plan.ai, plan.key, plan.question, 'light')).answer;
+    } catch (error) {
+      if (error instanceof AiKeyError) await keyProblem(plan.key, error.message);
+      const problem = problemOfAiError(error);
+      if (problem) await reportProblem(userId, problem, plan.ai);
+      const known = error instanceof AiKeyError || error instanceof AiError;
+      if (!known) logger.error({ err: error }, 'Upwork: the quick find with a key failed');
+      run.failed = known ? error.message : 'The search failed.';
+    }
+  })().catch(() => undefined);
+  return { run: { id, site: plan.ai }, why: null };
+}
+
+/** A run of `startQuickFindRun`: still searching, or its answer / why it has none; null: unknown (or another user's). */
+export function quickFindRun(userId: string, id: string): { status: 'running' | 'done'; site: AiSite; answer?: string; failed?: string } | null {
+  const run = runs.get(id);
+  if (!run || run.userId !== userId) return null;
+  if (run.answer === undefined && run.failed === undefined) return { status: 'running', site: run.site };
+  // Kept until it is 15 minutes old: a reply betaU did not get is asked for again.
+  return run.answer !== undefined ? { status: 'done', site: run.site, answer: run.answer } : { status: 'done', site: run.site, failed: run.failed };
 }
 
 /** One line for the job, without links. */
@@ -498,19 +579,21 @@ const shortReason = (reason: string) => reason.replace(/\s+/g, ' ').replace(/htt
 /** The answer betaU got before it saved the job (or why it has none): the job's quick find, asked nothing more. */
 async function fromBetaU(userId: string, jobId: string, given: NonNullable<SavedExtra['quickFind']>): Promise<void> {
   const site = given.site;
-  const by = byText(site, 'tab');
+  // `api`: romva asked with the user's key before the save (startQuickFindRun), which noted the key's use and problems.
+  const api = given.via === 'api';
+  const by = byText(site, api ? 'api' : 'tab');
   const target = await claimLinkedin(jobId, by);
   if (!target) return;
   if (!given.answer?.trim()) {
     const reason = shortReason(given.failed || '') || `betaU could not ask ${AI_NAMES[site]}.`;
     // Signed out, a "verify you are human" check, or a limit: the user's Telegram (once until it works again).
-    const problem = problemOfReason(reason);
+    const problem = api ? null : problemOfReason(reason);
     if (problem === 'signout' || problem === 'verify human' || problem === 'limited') await reportProblem(userId, problem, site);
     await endLinkedin(target, { status: 'failed', message: reason, by });
     return;
   }
   await applyPeople(target, parseLinkedinAnswer(given.answer), site, by, userId);
-  await reportWorks(userId, site);
+  if (!api) await reportWorks(userId, site);
 }
 
 /**

@@ -50,7 +50,7 @@ import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
 import { AI_SITES, type AiSite } from '../ai/web-search/index.js';
-import { quickFindQuestion } from './linkedin.service.js';
+import { quickFindQuestion, quickFindRun, startQuickFindRun } from './linkedin.service.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
@@ -64,6 +64,8 @@ import { MODEL_OPTIONS } from './ai-models.js';
  *   POST   /jobs           { jobs: [...] } from the betaU extension: added, or updated when the user has it
  *   GET    /jobs           the list (own jobs; the Upwork Admin: everyone's, or `userId`); `trash=true`: the Trash
  *   POST   /quick-find/question  (betaU 1.5.0+, before a save) { job } → { ask: { site, level, question, retry } | null, why }
+ *   POST   /quick-find/run       (betaU 1.6.7+, before a save, `why: 'key'` above) { job } → { run: { id, site } | null, why }:
+ *                                romva asks with the user's API key; GET /quick-find/run/:id → { status: running | done, site, answer?, failed? }
  *   GET    /jobs/ids       the Upwork ids this user already has, the Trash too (the extension skips them)
  *   GET    /jobs/live      (the website's sign-in, the Qt app) a live stream (Server-Sent Events): `event: jobs`
  *                          `{ events: [{ kind: new|updated|trashed|restored|deleted, id, userId }] }` when a job
@@ -102,7 +104,7 @@ import { MODEL_OPTIONS } from './ai-models.js';
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
  *   DELETE /tokens/:id     (Upwork Admin) revoked: it stops working at once
  *
- * An Upwork token opens only POST /jobs, POST /quick-find/question, GET /jobs/ids, GET /token, the AI task routes and /watch
+ * An Upwork token opens only POST /jobs, POST /quick-find/question, /quick-find/run, GET /jobs/ids, GET /token, the AI task routes and /watch
  * (`upwork-tokens.ts`). The keys (/me) are for the website's sign-in only.
  */
 export const upworkRouter: Router = Router();
@@ -132,6 +134,19 @@ upworkRouter.post('/jobs', validate({ body: SaveUpworkJobsSchema }), async (req,
 upworkRouter.post('/quick-find/question', validate({ body: QuickFindQuestionSchema }), async (req, res) => {
   const body = (req as ValidatedRequest<{ job: UpworkJobInput }>).valid.body;
   res.json(await quickFindQuestion(actor(req).id, body.job));
+});
+
+/** betaU 1.6.7+, before it saves a job: romva's quick find with the user's API key, started (then asked for below). */
+upworkRouter.post('/quick-find/run', validate({ body: QuickFindQuestionSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<{ job: UpworkJobInput }>).valid.body;
+  res.json(await startQuickFindRun(actor(req).id, body.job));
+});
+
+/** Where that search is: `running`, or `done` with the answer or why there is none; 404 once it is gone (15 minutes). */
+upworkRouter.get('/quick-find/run/:id', async (req, res) => {
+  const run = quickFindRun(actor(req).id, String(req.params.id));
+  if (!run) throw new NotFoundError('This quick find is not known (any more).');
+  res.json(run);
 });
 
 upworkRouter.get('/jobs', validate({ query: ListUpworkJobsQuerySchema }), async (req, res) => {

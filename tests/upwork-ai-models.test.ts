@@ -3,14 +3,15 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
 import { providers, type ApiChoice, type SearchLevel } from '../src/ai/web-search/index.js';
 import { resolveModels } from '../src/upwork/ai-models.js';
+import { clearKeyModelCache, keyModelLister, listKeyModels } from '../src/ai/key-models.js';
 import { quickFind, startLinkedin } from '../src/upwork/linkedin.service.js';
 import { createUser, request, type TestUser } from './helpers.js';
 
 describe('the model and effort per search (My profile)', () => {
   it('defaults to what was used before there was a choice; what an AI cannot take is its default', () => {
     const none = resolveModels(null);
-    expect(none.light.chatgpt).toEqual({ window: { model: 'GPT-6', effort: 'low' }, api: { model: 'gpt-6-luna', effort: 'low' } });
-    expect(none.deep.chatgpt).toEqual({ window: { model: 'GPT-6', effort: 'high' }, api: { model: 'gpt-6.2-astra', effort: 'high' } });
+    expect(none.light.chatgpt).toEqual({ window: { model: 'GPT-6.2 Sol', effort: 'low' }, api: { model: 'gpt-6-luna', effort: 'low' } });
+    expect(none.deep.chatgpt).toEqual({ window: { model: 'GPT-6.2 Sol', effort: 'high' }, api: { model: 'gpt-6.2-sol', effort: 'high' } });
     expect(none.light.gemini).toEqual({ window: {}, api: { model: 'gemini-3.5-flash-lite', effort: 'none' } });
     expect(none.deep.claude.window).toEqual({ thinking: true });
     expect(none.light.deepseek.window).toEqual({ deepThink: false, search: true });
@@ -18,11 +19,16 @@ describe('the model and effort per search (My profile)', () => {
     const odd = resolveModels({
       deep: {
         chatgpt: { window: { model: 'GPT-99', effort: 'medium' }, api: { model: 'gpt-6-luna', effort: 'extreme' } },
+        gemini: { api: { model: 'gemini-5-from-my-key' } },
+        deepseek: { api: { model: 'no spaces <allowed>' } },
         claude: { window: { model: 'Sonnet 5.5', thinking: false }, api: { effort: 'none' } },
         grok: { api: { effort: 'medium' } },
       },
     });
-    expect(odd.deep.chatgpt).toEqual({ window: { model: 'GPT-6', effort: 'medium' }, api: { model: 'gpt-6-luna', effort: 'high' } });
+    expect(odd.deep.chatgpt).toEqual({ window: { model: 'GPT-6.2 Sol', effort: 'medium' }, api: { model: 'gpt-6-luna', effort: 'high' } });
+    // Any model the key lists may be saved; what is not a model name is the default.
+    expect(odd.deep.gemini.api.model).toBe('gemini-5-from-my-key');
+    expect(odd.deep.deepseek.api.model).toBe('deepseek-flash');
     expect(odd.deep.claude).toEqual({ window: { model: 'Sonnet 5.5', thinking: false }, api: { model: 'claude-opus-5-5', effort: 'high' } });
     expect(odd.deep.grok.api.effort).toBe('high');
   });
@@ -68,6 +74,42 @@ describe('the model and effort per search (My profile)', () => {
         .expect(200);
       expect(saved.body.aiModels.light.gemini.api).toEqual({ model: 'gemini-4-carbon', effort: 'medium' });
       expect(saved.body.aiModels.deep.gemini.api).toEqual({ model: 'gemini-4-carbon', effort: 'high' });
+    });
+
+    it('lists the models the user’s key can use, else the defaults', async () => {
+      const seen: string[] = [];
+      keyModelLister.list = async (service, key) => {
+        seen.push(`${service}:${key}`);
+        if (key === 'bad-key-0000') throw Object.assign(new Error('no'), { status: 401 });
+        return ['gpt-7-preview', 'gpt-6.2-sol', 'gpt-6-luna'];
+      };
+      try {
+        const none = (await user.agent.get('/api/upwork/me/ai-models/chatgpt').expect(200)).body;
+        expect(none).toEqual({ site: 'chatgpt', source: 'default', models: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna'] });
+        expect(seen).toEqual([]);
+
+        await prisma.userServiceKey.create({ data: { userId: user.id, service: 'openai', keyEncrypted: encryptSecret('sk-mine-1234'), last4: '1234' } });
+        const mine = (await user.agent.get('/api/upwork/me/ai-models/chatgpt').expect(200)).body;
+        // romva's choices the key has first, then the rest of the key's own list.
+        expect(mine).toEqual({ site: 'chatgpt', source: 'key', models: ['gpt-6.2-sol', 'gpt-6-luna', 'gpt-7-preview'] });
+        await user.agent.get('/api/upwork/me/ai-models/chatgpt').expect(200);
+        expect(seen).toEqual(['openai:sk-mine-1234']); // asked once, then remembered
+        expect(JSON.stringify(mine)).not.toContain('sk-mine');
+
+        await prisma.userServiceKey.create({ data: { userId: user.id, service: 'xai', keyEncrypted: encryptSecret('bad-key-0000'), last4: '0000' } });
+        const refused = (await user.agent.get('/api/upwork/me/ai-models/grok').expect(200)).body;
+        expect(refused).toMatchObject({ site: 'grok', source: 'default', models: ['grok-4.3', 'grok-4.7'] });
+        expect(refused.error).toMatch(/refused the key/);
+
+        const saved = await user.agent
+          .put('/api/upwork/me')
+          .send({ aiModels: { deep: { chatgpt: { api: { model: 'gpt-7-preview', effort: 'high' } } } } })
+          .expect(200);
+        expect(saved.body.aiModels.deep.chatgpt.api).toEqual({ model: 'gpt-7-preview', effort: 'high' });
+      } finally {
+        keyModelLister.list = listKeyModels;
+        clearKeyModelCache();
+      }
     });
 
     it('with an API key: the quick find asks with the light choice, Find people with the deep one', async () => {

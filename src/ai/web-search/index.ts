@@ -28,7 +28,8 @@ export type SearchLevel = 'light' | 'deep';
 
 /**
  * The model each AI is asked with, per level, from each one's docs (2026-12-03).
- * - ChatGPT: GPT-6 Luna (its cheapest, with web search) / GPT-6.2 Astra.
+ * - ChatGPT: GPT-6 Luna (its cheapest, with web search) / GPT-6.2 Sol (the
+ *   default for ChatGPT and an OpenAI key since 2026-12-05).
  * - Gemini: 3.5 Flash-Lite / 4 Carbon. Google Search grounding: 5,000 free
  *   searches a month across Gemini 3 and newer, then paid.
  * - Claude: Opus 5.5 for both; the level is its effort (low / high).
@@ -37,7 +38,7 @@ export type SearchLevel = 'light' | 'deep';
  * - Grok: grok-4.3 / grok-4.7, with the Responses API's web search.
  */
 export const WEB_SEARCH_MODELS: Record<AiSite, Record<SearchLevel, string>> = {
-  chatgpt: { light: 'gpt-6-luna', deep: 'gpt-6.2-astra' },
+  chatgpt: { light: 'gpt-6-luna', deep: 'gpt-6.2-sol' },
   gemini: { light: 'gemini-3.5-flash-lite', deep: 'gemini-4-carbon' },
   claude: { light: 'claude-opus-5-5', deep: 'claude-opus-5-5' },
   deepseek: { light: 'deepseek-flash', deep: 'deepseek-flash' },

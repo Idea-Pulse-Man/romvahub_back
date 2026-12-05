@@ -2,7 +2,7 @@
  * ChatGPT's models with their web search tool (the Responses API), through the
  * OpenAI SDK and the user's own key. The answer is asked for as JSON text in the
  * question; `output_text` is all of the answer's text. Light: GPT-6 Luna at low
- * effort; deep: GPT-6.2 Astra at high effort (its docs' choice for research).
+ * effort; deep: GPT-6.2 Sol at high effort (the default since 2026-12-05).
  */
 import OpenAI from 'openai';
 import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type SearchLevel, type Turn, type WebSearchAi } from './index.js';

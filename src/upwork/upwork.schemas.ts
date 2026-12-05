@@ -245,7 +245,7 @@ export const MyUpworkSchema = z.object({
         z.enum(AI_SITE_VALUES),
         z.object({
           window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
-          api: z.object({ model: z.string().max(60).optional(), effort: z.string().max(10).optional() }).optional(),
+          api: z.object({ model: z.string().max(100).optional(), effort: z.string().max(10).optional() }).optional(),
         }),
       ),
     )

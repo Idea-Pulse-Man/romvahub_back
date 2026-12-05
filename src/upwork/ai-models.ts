@@ -17,9 +17,14 @@ export const SEARCH_LEVELS = ['light', 'deep'] as const satisfies readonly Searc
 export const API_EFFORTS = ['none', 'low', 'medium', 'high'] as const;
 export type ApiEffort = (typeof API_EFFORTS)[number];
 
-/** The API models each AI can search with: the ones romva's web search was built and checked on (2026-12-03). */
+/**
+ * The API models each AI's menu shows with no key: the ones romva's web search
+ * was built and checked on (2026-12-03), GPT-6.2 Sol the default since
+ * 2026-12-05. With a key, the menu shows what that key can use
+ * (`ai/key-models.ts`), and any of those can be saved.
+ */
 export const API_MODELS: Record<AiSite, string[]> = {
-  chatgpt: ['gpt-6-luna', 'gpt-6.2-astra'],
+  chatgpt: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna'],
   gemini: ['gemini-3.5-flash-lite', 'gemini-4-carbon'],
   claude: ['claude-opus-5-5'],
   deepseek: ['deepseek-flash'],
@@ -35,8 +40,8 @@ export const API_EFFORT_CHOICES: Record<AiSite, ApiEffort[]> = {
   grok: ['low', 'high'],
 };
 
-/** The names chatgpt.com's model menu shows in a temporary chat (no Chat / Work switch there). */
-export const WINDOW_CHATGPT_MODELS = ['GPT-6', 'GPT-6.2', 'GPT-5.6 Sol'];
+/** The names chatgpt.com's model menu shows in a temporary chat (no Chat / Work switch there); GPT-6.2 Sol the default since 2026-12-05. */
+export const WINDOW_CHATGPT_MODELS = ['GPT-6.2 Sol', 'GPT-6.2 Astra', 'GPT-6.2', 'GPT-6', 'GPT-5.6 Sol'];
 /** claude.ai's model menu (a newer version of the family is taken when one is gone). */
 export const WINDOW_CLAUDE_MODELS = ['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.2'];
 export const WINDOW_EFFORTS = ['low', 'medium', 'high'] as const;
@@ -63,7 +68,7 @@ export type AiModels = Record<SearchLevel, Record<AiSite, SiteModels>>;
 function defaults(site: AiSite, level: SearchLevel): SiteModels {
   const deep = level === 'deep';
   const window: Record<AiSite, WindowPick> = {
-    chatgpt: { model: 'GPT-6', effort: deep ? 'high' : 'low' },
+    chatgpt: { model: 'GPT-6.2 Sol', effort: deep ? 'high' : 'low' },
     claude: { thinking: deep },
     deepseek: { deepThink: deep, search: true },
     gemini: {},
@@ -78,6 +83,9 @@ function defaults(site: AiSite, level: SearchLevel): SiteModels {
   };
   return { window: window[site], api: { model: WEB_SEARCH_MODELS[site][level], effort: effort[site] } };
 }
+
+/** A model id as an AI's model list gives it (`gpt-6.2-sol`, `models/…` dropped, `grok-4.7`): any of the key's models may be saved. */
+const isModelId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][\w.:\/-]{0,99}$/.test(value);
 
 const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -111,7 +119,7 @@ export function resolveModels(saved: unknown): AiModels {
       out[level][site] = {
         window: windowOf(site, obj(mine['window']), base.window),
         api: {
-          model: typeof api['model'] === 'string' && API_MODELS[site].includes(api['model']) ? api['model'] : base.api.model,
+          model: isModelId(api['model']) ? api['model'] : base.api.model,
           effort:
             typeof api['effort'] === 'string' && (API_EFFORT_CHOICES[site] as string[]).includes(api['effort'])
               ? (api['effort'] as ApiEffort)

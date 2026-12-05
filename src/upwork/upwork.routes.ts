@@ -49,14 +49,15 @@ import * as tokens from './upwork-tokens.js';
 import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
-import { AI_SITES, type AiSite } from '../ai/web-search/index.js';
+import { AI_KEY_SERVICE, AI_SITES, type AiSite } from '../ai/web-search/index.js';
 import { quickFindQuestion, quickFindRun, startQuickFindRun } from './linkedin.service.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
 import { openStream } from './live.js';
 import * as telegram from '../telegram/upwork-alerts.js';
-import { MODEL_OPTIONS } from './ai-models.js';
+import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
+import { modelsForUser } from '../ai/key-models.js';
 
 /**
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
@@ -279,6 +280,13 @@ upworkRouter.get('/contact-services', async (req, res) => {
 upworkRouter.get('/me', async (req, res) => {
   const id = actor(req).id;
   res.json({ ...(await upworkChoices(id)), keys: await keys.keysView(id), modelOptions: MODEL_OPTIONS });
+});
+
+/** The models the user's key for one AI can use (its own list), else the defaults: My profile → AI models. */
+const AiSiteParams = z.object({ site: z.enum(AI_SITES) });
+upworkRouter.get('/me/ai-models/:site', validate({ params: AiSiteParams }), async (req, res) => {
+  const { site } = (req as ValidatedRequest<unknown, z.infer<typeof AiSiteParams>>).valid.params;
+  res.json({ site, ...(await modelsForUser(actor(req).id, 'upwork', AI_KEY_SERVICE[site], API_MODELS[site])) });
 });
 
 upworkRouter.put('/me', validate({ body: MyUpworkSchema }), async (req, res) => {

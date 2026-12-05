@@ -137,7 +137,7 @@ export async function applyPeople(
       data: {
         people: peopleJson(people),
         linkedinStatus: status,
-        linkedinMessage: found.length > 0 ? null : 'No strong match was found.',
+        linkedinMessage: status === 'found' ? null : 'No strong match was found.',
         linkedinBy: by,
         linkedinAt: new Date(),
         clientKey: job.clientKey || clientKey(job),

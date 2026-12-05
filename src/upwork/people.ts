@@ -286,15 +286,27 @@ function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: str
 /** Why a person found from a name and a place alone is only "possible". */
 export const GUESS_REASON = 'the job shows only a name and a place';
 
+const DEVELOPER = /\b(developers?|dev|engineers?|engineering|programmers?|coders?|freelancers?|freelance|designers?|full[- ]?stack|front[- ]?end|back[- ]?end|software|web\s*dev\w*|devops|qa)\b/i;
+const BUSINESS = /\b(owner|co-?owner|founder|co-?founder|ceo|cto|coo|cfo|cmo|chief|president|partner|director|head|vp|vice president|manager|principal|proprietor|entrepreneur|executive|chair\w*)\b/i;
+
+/**
+ * A client hires on Upwork: a business person, not a developer (the user's rule). A title that says developer,
+ * engineer, freelancer… with no business role in it ("Full Stack Developer"; not "Founder & Lead Developer").
+ */
+export const developerOnly = (title: string | null | undefined) => Boolean(title && DEVELOPER.test(title) && !BUSINESS.test(title));
+
 /**
  * The people already there stay (with what was found for them); new ones are added, strongest first, 10 at most.
  * `guess`: the job shows only the client's name and place (no company, no website), so whoever an AI found from
  * them may be someone else with that name: each is "possible", also a card it gave a profile or a fuller name to.
+ * A developer who only shares the client's name is left out then: the client is a business person.
  */
 export function addPeople(existing: UpworkPerson[], given: FoundProfile[], foundBy: string, { guess = false } = {}): UpworkPerson[] {
   const people = [...existing];
   const found = guess
-    ? given.map((profile) => ({ ...profile, match: 'possible' as const, reason: profile.reason.includes(GUESS_REASON) ? profile.reason : `${profile.reason} · ${GUESS_REASON}` }))
+    ? given
+        .filter((profile) => !developerOnly(profile.title))
+        .map((profile) => ({ ...profile, match: 'possible' as const, reason: profile.reason.includes(GUESS_REASON) ? profile.reason : `${profile.reason} · ${GUESS_REASON}` }))
     : given;
   for (const profile of found) {
     const known = people.find((person) => sameProfile(person, profile));

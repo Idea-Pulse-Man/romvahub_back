@@ -142,12 +142,23 @@ describe('Find LinkedIn', () => {
       answerWith([
         person('Justin Reed', 'https://www.linkedin.com/in/justin-reed-9f8e7d', { company: null, reason: 'same name and city' }),
         person('Mary Poe', 'https://www.linkedin.com/in/mary-poe-1a2b3c', { company: null }),
+        // The client hires: a developer who only shares the name is left out; a founder who codes is not.
+        person('Justin Coder', 'https://www.linkedin.com/in/justin-coder-5c4b3a', { company: null, title: 'Full Stack Developer' }),
+        person('Justin Lead', 'https://www.linkedin.com/in/justin-lead-7d6e5f', { company: 'Lead Labs', title: 'Founder & Lead Developer' }),
       ]),
     );
     const seen = await find(id);
-    expect(seen.people.length).toBeGreaterThanOrEqual(2);
+    expect(seen.people.length).toBeGreaterThanOrEqual(3);
     for (const p of seen.people) expect(p).toMatchObject({ match: 'possible', reason: expect.stringContaining('the job shows only a name and a place') });
-    expect(seen.people.map((p: { name: string }) => p.name)).toEqual(expect.arrayContaining(['Justin Reed', 'Mary Poe']));
+    const names = seen.people.map((p: { name: string }) => p.name);
+    expect(names).toEqual(expect.arrayContaining(['Justin Reed', 'Mary Poe', 'Justin Lead']));
+    expect(names).not.toContain('Justin Coder');
+    // The person's role at their company is kept for the card.
+    expect(seen.people.find((p: { name: string }) => p.name === 'Justin Lead')).toMatchObject({ title: 'Founder & Lead Developer', company: 'Lead Labs' });
+    // The question says the client is a business person, and asks for each person's role at their company.
+    const rules: string[] = JSON.parse(questions.at(-1)![0]!.text).rules;
+    expect(rules.join(' ')).toMatch(/business person .*not a developer/);
+    expect(rules.join(' ')).toMatch(/"title": the person’s role at their company/);
 
     // With the company's website in the job, the AI's "strong" stands.
     const sure = await save(user);

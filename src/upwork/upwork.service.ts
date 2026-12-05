@@ -19,10 +19,10 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
-import { clientNames, companyByDomain, domainOf, ownWebsite } from './contact-text.js';
+import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { contactTarget, peopleOf, personView, type UpworkPerson } from './people.js';
+import { peopleOf, personView, samePerson, type UpworkPerson } from './people.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import type {
@@ -143,24 +143,34 @@ export function clientCompany(
 }
 
 /**
- * The list's three icons (LinkedIn, email, phone) and its phone number: the
- * person the user picked (else the poster, else the one strong match), and what
- * is known for them; what is missing comes from the job's own contact (the
- * person's first, then the company's).
+ * The list's three icons (LinkedIn, email, phone): ONE person, the best match —
+ * the person the user picked, else the first (the job poster, then strong
+ * matches: the people's own order) — and only what is known for them, never
+ * the company's email or phone. `personId`: whom the list's click searches.
+ * With no people yet: the person on the job's own contact, if any.
  */
 export function reachOf(people: UpworkPerson[], contact: UpworkContact | null) {
-  // The person marked right; else (every person searched) the one with the most found; else the usual one.
-  const found = (p: UpworkPerson) => [p.linkedin ?? p.contact.info?.linkedin, p.contact.info?.email, p.contact.info?.phone].filter(Boolean).length;
-  const best = [...people].sort((a, b) => found(b) - found(a))[0];
-  const person =
-    people.find((p) => p.right) ?? (best && found(best) > 0 ? best : null) ?? contactTarget(people) ?? people.find((p) => p.role === 'poster') ?? null;
+  const person = people.find((p) => p.right) ?? people[0] ?? null;
   const info = person?.contact.info ?? null;
-  const own = !person || !contact?.name || contact.name.toLowerCase() === person.name.toLowerCase() ? contact : null;
+  // The job's own contact counts only for the same person, and only its person's details.
+  const own = contact?.name && (!person || samePerson(contact.name, person.name)) ? contact : null;
+  const company = new Set([contact?.companyEmail, contact?.companyPhone, info?.companyEmail, info?.companyPhone].filter(Boolean));
+  // Every email and phone of that person (5 each at most). Shown on hover.
+  const all = (lists: Array<string | null | undefined>, key: (value: string) => string) => {
+    const out: string[] = [];
+    for (const value of lists) if (value && !company.has(value) && !out.some((known) => key(known) === key(value))) out.push(value);
+    return out.slice(0, MAX_EACH);
+  };
+  const emails = all([info?.email, ...(info?.emails ?? []), own?.email, ...(own?.emails ?? [])], (value) => value.toLowerCase());
+  const phones = all([info?.phone, ...(info?.phones ?? []), own?.phone, ...(own?.phones ?? [])], (value) => value.replace(/\D/g, ''));
   return {
-    person: person?.name ?? contact?.name ?? null,
-    linkedin: person?.linkedin ?? info?.linkedin ?? own?.linkedin ?? contact?.companyLinkedin ?? null,
-    email: info?.email ?? own?.email ?? contact?.companyEmail ?? null,
-    phone: info?.phone ?? own?.phone ?? contact?.companyPhone ?? null,
+    person: person?.name ?? own?.name ?? null,
+    personId: person?.id ?? null,
+    linkedin: person?.linkedin ?? info?.linkedin ?? own?.linkedin ?? null,
+    email: emails[0] ?? null,
+    phone: phones[0] ?? null,
+    emails,
+    phones,
   };
 }
 
@@ -175,7 +185,13 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     upworkId: row.upworkId,
     url: row.url,
     title: row.title,
-    ...(full ? { description: row.description } : { snippet: row.description.slice(0, 300) }),
+    ...(full
+      ? {
+          description: row.description,
+          /** The client's reviews as betaU read them on the job page (not shown: the page copies them). */
+          reviewText: row.clientReviewText,
+        }
+      : { snippet: row.description.slice(0, 300) }),
     category: row.category,
     skills: row.skills,
     experienceLevel: row.experienceLevel,
@@ -220,6 +236,8 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
     notes: link.notes,
     source: link.source,
+    /** Read by this user since (null: unread): the list shows it faded. */
+    readAt: link.readAt?.toISOString() ?? null,
     /** In the Trash since (null: not deleted), and when it is removed for good. */
     deletedAt: link.deletedAt?.toISOString() ?? null,
     purgeAt: link.deletedAt ? new Date(link.deletedAt.getTime() + TRASH_MS).toISOString() : null,
@@ -273,6 +291,8 @@ function scraped(job: UpworkJobInput) {
     clientHours: job.clientHours ?? null,
     clientIndustry: job.clientIndustry || null,
     clientCompanySize: job.clientCompanySize || null,
+    clientAbout: job.context?.about?.trim() || null,
+    clientReviewText: job.context?.reviews?.trim() || null,
   };
 }
 
@@ -420,11 +440,22 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       { clientIndustry: { contains: q, mode: 'insensitive' } },
     ];
   }
+  // The list's headers (Client, Country, Company, Published): A–Z / newest first, or the other way round.
+  // A job with nothing there is always last.
+  const az = (field: 'clientName' | 'clientCountry' | 'clientCompany'): Prisma.UpworkJobUserOrderByWithRelationInput => ({
+    job: { [field]: { sort: query.dir ?? 'asc', nulls: 'last' } },
+  });
   const orderBy: Prisma.UpworkJobUserOrderByWithRelationInput[] =
     query.sort === 'oldest'
       ? [{ createdAt: 'asc' }]
+      : query.sort === 'client'
+        ? [az('clientName'), { createdAt: 'desc' }]
+      : query.sort === 'country'
+        ? [az('clientCountry'), { job: { clientCity: { sort: query.dir ?? 'asc', nulls: 'last' } } }, { createdAt: 'desc' }]
+      : query.sort === 'company'
+        ? [az('clientCompany'), { createdAt: 'desc' }]
       : query.sort === 'posted'
-        ? [{ job: { postedAt: { sort: 'desc', nulls: 'last' } } }, { createdAt: 'desc' }]
+        ? [{ job: { postedAt: { sort: query.dir ?? 'desc', nulls: 'last' } } }, { createdAt: 'desc' }]
         : query.sort === 'budget'
           ? [{ job: { fixedBudget: { sort: 'desc', nulls: 'last' } } }, { job: { hourlyMax: { sort: 'desc', nulls: 'last' } } }]
           : query.sort === 'spent'
@@ -472,6 +503,7 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
     data: {
       ...(input.status ? { status: input.status.toUpperCase() as 'NEW' } : {}),
       ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
+      ...(input.read !== undefined ? { readAt: input.read ? new Date() : null } : {}),
     },
     include,
   });
@@ -618,16 +650,21 @@ export async function listUpworkUsers() {
       upworkRole: true,
       superAdmin: true,
       profile: { select: { firstName: true, lastName: true } },
+      // The jobs on the user's list (not the ones in the Trash), for the admin's User box.
+      _count: { select: { upworkJobs: { where: { deletedAt: null } } } },
     },
     orderBy: { email: 'asc' },
   });
-  return rows.map((row) => ({
-    id: row.id,
-    email: row.email,
-    name: [row.profile?.firstName, row.profile?.lastName].filter(Boolean).join(' ') || row.email,
-    /** May use Upwork now (and so have a token); off: only its saved jobs are left. */
-    active: row.status === 'ACTIVE' && (row.superAdmin || row.upworkRole !== 'NONE'),
-  }));
+  return rows
+    .map((row) => ({
+      id: row.id,
+      email: row.email,
+      name: [row.profile?.firstName, row.profile?.lastName].filter(Boolean).join(' ') || row.email,
+      /** May use Upwork now (and so have a token); off: only its saved jobs are left. */
+      active: row.status === 'ACTIVE' && (row.superAdmin || row.upworkRole !== 'NONE'),
+      jobs: row._count.upworkJobs,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
 }
 
 // ------------------------------------------------------------------ dashboard

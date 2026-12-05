@@ -28,7 +28,8 @@ export type SearchLevel = 'light' | 'deep';
 
 /**
  * The model each AI is asked with, per level, from each one's docs (2026-12-03).
- * - ChatGPT: GPT-6 Luna (its cheapest, with web search) / GPT-6.2 Astra.
+ * - ChatGPT: GPT-6 Luna (its cheapest, with web search) / GPT-6.2 Sol (the
+ *   default for ChatGPT and an OpenAI key since 2026-12-05).
  * - Gemini: 3.5 Flash-Lite / 4 Carbon. Google Search grounding: 5,000 free
  *   searches a month across Gemini 3 and newer, then paid.
  * - Claude: Opus 5.5 for both; the level is its effort (low / high).
@@ -37,7 +38,7 @@ export type SearchLevel = 'light' | 'deep';
  * - Grok: grok-4.3 / grok-4.7, with the Responses API's web search.
  */
 export const WEB_SEARCH_MODELS: Record<AiSite, Record<SearchLevel, string>> = {
-  chatgpt: { light: 'gpt-6-luna', deep: 'gpt-6.2-astra' },
+  chatgpt: { light: 'gpt-6-luna', deep: 'gpt-6.2-sol' },
   gemini: { light: 'gemini-3.5-flash-lite', deep: 'gemini-4-carbon' },
   claude: { light: 'claude-opus-5-5', deep: 'claude-opus-5-5' },
   deepseek: { light: 'deepseek-flash', deep: 'deepseek-flash' },
@@ -83,9 +84,19 @@ export interface KeyCheck {
   balance?: { amount: number; currency: string } | null;
 }
 
-export async function askWithWebSearch(site: AiSite, apiKey: string, turns: Turn[], level: SearchLevel = 'deep'): Promise<string> {
+/**
+ * The model and effort the user chose for this search (Upwork → My profile,
+ * `upwork/ai-models.ts`). Left out: the level's own (`WEB_SEARCH_MODELS`).
+ * `none`: thinking off (Gemini's minimal, DeepSeek's off).
+ */
+export interface ApiChoice {
+  model?: string;
+  effort?: 'none' | 'low' | 'medium' | 'high';
+}
+
+export async function askWithWebSearch(site: AiSite, apiKey: string, turns: Turn[], level: SearchLevel = 'deep', choice?: ApiChoice): Promise<string> {
   const ai = await provider(site);
-  const text = (await ai.ask(apiKey, turns, level)).trim();
+  const text = (await ai.ask(apiKey, turns, level, choice)).trim();
   if (!text) throw new AiError(`${AI_NAMES[site]} gave an empty answer.`);
   return text;
 }
@@ -95,7 +106,7 @@ export async function checkAiKey(site: AiSite, apiKey: string): Promise<KeyCheck
 }
 
 export interface WebSearchAi {
-  ask(apiKey: string, turns: Turn[], level: SearchLevel): Promise<string>;
+  ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice): Promise<string>;
   check(apiKey: string): Promise<KeyCheck>;
 }
 

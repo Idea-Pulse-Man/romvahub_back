@@ -7,6 +7,9 @@ import { web } from '../src/upwork/contact-sources.js';
 import { findWithoutAi, quickFind } from '../src/upwork/linkedin.service.js';
 import { missedFacts } from '../src/upwork/study.js';
 import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
+import { EMPTY_CONTACT, linkedinUrl, samePhone, withAll } from '../src/upwork/contact-text.js';
+import { linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, questionData } from '../src/upwork/questions.js';
+import { addPeople, peopleOf, samePerson } from '../src/upwork/people.js';
 import { createUser, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
@@ -109,8 +112,12 @@ describe('the quick find', () => {
       expect.objectContaining({ name: 'Maria Lopez', role: 'cofounder', foundBy: 'Website', linkedin: 'https://www.linkedin.com/in/marialopez' }),
     ]);
     expect(seen.contact.info).toMatchObject({ companyEmail: 'hello@appsbuiltwithai.com' });
-    // The list's icons: the person with the most found (Maria's LinkedIn), with the company's email.
-    expect(seen.reach).toMatchObject({ person: 'Maria Lopez', linkedin: 'https://www.linkedin.com/in/marialopez', email: 'hello@appsbuiltwithai.com', phone: null });
+    // The list's icons: one person, the first (the poster), with only their own details: never the company's email.
+    expect(seen.reach).toMatchObject({ person: 'Justin', personId: seen.people[0].id, linkedin: null, email: null, phone: null, emails: [] });
+    // Maria picked: her LinkedIn.
+    const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId, userId: user.id } });
+    const picked = (await user.agent.patch(`/api/upwork/jobs/${link.id}/people/${seen.people[1].id}`).send({ right: true }).expect(200)).body;
+    expect(picked.reach).toMatchObject({ person: 'Maria Lopez', personId: seen.people[1].id, linkedin: 'https://www.linkedin.com/in/marialopez', email: null });
   });
 
   it('the client’s people (newest first, up to 3): the newest is shown, another can be picked', async () => {
@@ -140,11 +147,13 @@ describe('the quick find', () => {
     const jobId = await save(user);
     await (await quickFind(user.id, jobId)).done;
     expect(levels).toEqual(['light']);
-    expect(JSON.parse(questions[0]![0]!.text)).toMatchObject({ task: 'find_people' });
+    expect(questionData(questions[0]![0]!.text)).toMatchObject({ task: 'find_people' });
     const seen = await viewOf(jobId);
     expect(seen.linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'api' });
     const justin = seen.people.find((p: { name: string }) => p.name === 'Justin Reed');
-    expect(justin).toMatchObject({ role: 'ceo', foundBy: 'Gemini', linkedin: 'https://www.linkedin.com/in/justin-reed-1a2b' });
+    // The job page's poster "Justin" and Gemini's CEO "Justin Reed" are one card.
+    expect(justin).toMatchObject({ role: 'poster', title: 'CEO', linkedin: 'https://www.linkedin.com/in/justin-reed-1a2b' });
+    expect(seen.people.filter((p: { name: string }) => p.name.startsWith('Justin'))).toHaveLength(1);
     expect(justin.contact.info).toMatchObject({ email: 'justin@appsbuiltwithai.com' });
 
     // Saved again (another user): already searched, nobody asks again.
@@ -177,6 +186,13 @@ describe('the quick find', () => {
     expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'finding', via: 'tab', queued: true });
     const next = (await request().get('/api/upwork/ai-tasks/next').set(bearer).expect(200)).body.task;
     expect(next).toEqual({ id: started.task!.id, site: 'gemini', auto: true });
+    // betaU has a Gemini window open: Gemini's searches wait; another AI's would come.
+    expect((await request().get('/api/upwork/ai-tasks/next?busy=gemini,nope').set(bearer).expect(200)).body).toEqual({ task: null });
+    expect((await request().get('/api/upwork/ai-tasks/next?busy=chatgpt').set(bearer).expect(200)).body.task).toEqual(next);
+    // A peek says which AI, and leaves the search waiting.
+    const peek = await request().get(`/api/upwork/ai-tasks/${next.id}?peek=1`).set(bearer).expect(200);
+    expect(peek.body).toEqual({ id: next.id, site: 'gemini', auto: true, status: 'waiting' });
+    expect((await request().get('/api/upwork/ai-tasks/next').set(bearer).expect(200)).body.task).toEqual(next);
     const read = await request().get(`/api/upwork/ai-tasks/${next.id}`).set(bearer).expect(200);
     expect(read.body).toMatchObject({ level: 'light', auto: true });
 
@@ -186,6 +202,26 @@ describe('the quick find', () => {
     await prisma.upworkJob.update({ where: { id: jobId }, data: { linkedinAt: old } });
     expect((await request().get('/api/upwork/ai-tasks/next').set(bearer).expect(200)).body).toEqual({ task: null });
     expect((await viewOf(jobId)).linkedin.status).toBe('failed');
+  });
+
+  it('found nobody: the status says so and nothing runs by itself; Find people clicked searches again, deep', async () => {
+    await giveGeminiKey();
+    providers.gemini!.ask = async (_key, turns, level = 'deep') => {
+      levels.push(level);
+      questions.push(turns);
+      return level === 'light' ? JSON.stringify({ client_name: null, people: [] }) : answer();
+    };
+    const jobId = await save(user, { clientName: null, description: 'A React app for a startup.' });
+    pages.clear();
+    await (await quickFind(user.id, jobId)).done;
+    expect(levels).toEqual(['light']);
+    expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'not_found', message: 'No strong match was found.', service: 'gemini' });
+
+    const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId, userId: user.id } });
+    await user.agent.post(`/api/upwork/jobs/${link.id}/linkedin/find`).send({ ai: 'gemini', again: true }).expect(202);
+    for (let i = 0; i < 50 && (await viewOf(jobId)).linkedin.status === 'finding'; i += 1) await new Promise((r) => setTimeout(r, 20));
+    expect(levels).toEqual(['light', 'deep']);
+    expect((await viewOf(jobId)).people.map((p: { name: string }) => p.name)).toContain('Justin Reed');
   });
 
   describe('betaU 1.5.0: reads the page, asks the AI, then saves once', () => {
@@ -215,14 +251,15 @@ describe('the quick find', () => {
     it('the question has the title, description, client box, numbers and reviews', async () => {
       const { body } = await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200);
       expect(body).toMatchObject({ why: null, ask: { site: 'gemini', level: 'light' } });
-      const question = JSON.parse(body.ask.question);
+      // A written prompt: the job's data in its first JSON block, the answer's shape after it.
+      const question = questionData(body.ask.question) as { job: Record<string, string>; client: Record<string, unknown> };
       expect(question.job).toMatchObject({ title: 'React developer for Apps Built With AI', client_reviews: context.reviews });
       expect(question.job.description).toContain('Apps Built With AI builds apps');
       expect(question.client).toMatchObject({
         about_the_client: context.about,
         upwork_stats: { payment_verified: true, total_spent_usd: 23000, hires: 21, hire_rate_percent: 90, avg_hourly_rate_paid_usd: 17.56, hours_paid: 1294 },
       });
-      expect(question.answer_format).toMatchObject({ poster_name: '', client_city: '', client_country: '' });
+      for (const key of ['poster_name', 'client_city', 'client_country']) expect(body.ask.question).toContain(`"${key}": ""`);
       expect(body.ask.retry).toContain(body.ask.question);
     });
 
@@ -231,6 +268,52 @@ describe('the quick find', () => {
       expect((await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200)).body).toEqual({ ask: null, why: 'key' });
       await user.agent.put('/api/upwork/me').send({ quickFind: 'off' }).expect(200);
       expect((await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200)).body).toEqual({ ask: null, why: 'off' });
+    });
+
+    it('betaU 1.6.7, with the user’s key: romva asks before the save, betaU asks for the answer, then one save via the API', async () => {
+      // No key: betaU's window asks, romva runs nothing.
+      expect((await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich() }).expect(200)).body).toEqual({ run: null, why: 'window' });
+      await giveGeminiKey();
+      const started = (await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich() }).expect(200)).body;
+      expect(started).toMatchObject({ why: null, run: { site: 'gemini' } });
+      let run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      for (let i = 0; i < 50 && run.status === 'running'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      }
+      expect(run).toMatchObject({ status: 'done', site: 'gemini' });
+      expect(JSON.parse(run.answer).people.length).toBeGreaterThan(0);
+      expect(levels).toEqual(['light']);
+      // Asked again (a reply betaU missed): the same answer, no second search.
+      expect((await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body).toEqual(run);
+      // An unknown id (or one gone after 15 minutes) is a 404.
+      await request().get('/api/upwork/quick-find/run/00000000-0000-0000-0000-000000000000').set(bearer).expect(404);
+
+      const sent = rich({ quickFind: { site: 'gemini', answer: run.answer, via: 'api' } });
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      await (await quickFind(user.id, jobId, captured[0]!.extras[jobId]!)).done;
+      expect(levels).toEqual(['light']);
+      expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'api' });
+    });
+
+    it('betaU 1.6.7: the key’s search failed: the job saved with the reason, no second search', async () => {
+      await giveGeminiKey();
+      providers.gemini!.ask = async () => {
+        throw new Error('boom');
+      };
+      const started = (await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich() }).expect(200)).body;
+      let run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      for (let i = 0; i < 50 && run.status === 'running'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      }
+      expect(run).toEqual({ status: 'done', site: 'gemini', failed: 'The search failed.' });
+      const sent = rich({ quickFind: { site: 'gemini', failed: run.failed, via: 'api' } });
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      await (await quickFind(user.id, jobId, captured[0]!.extras[jobId]!)).done;
+      expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'failed', service: 'gemini', via: 'api' });
     });
 
     it('one save with the answer: people found, the poster’s name and city filled, nothing queued', async () => {
@@ -247,6 +330,35 @@ describe('the quick find', () => {
       expect(seen.people.map((p: { name: string }) => p.name)).toContain('Justin Reed');
       const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
       expect(row).toMatchObject({ clientName: 'Anna Reed', clientNames: ['Anna Reed'], clientCity: 'Jacksonville', clientCountry: 'United States' });
+    });
+
+    it('keeps the client’s reviews (not shown, copied on the job page); a save without them keeps them', async () => {
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [rich()] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      expect(await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({ clientAbout: context.about, clientReviewText: context.reviews });
+      const again = await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [{ ...rich(), upworkId: (await viewOf(jobId)).upworkId, context: undefined }] }).expect(200);
+      expect(again.body.jobs[0].created).toBe(false);
+      const seen = await viewOf(jobId);
+      expect(seen.reviewText).toBe(context.reviews);
+      const list = (await user.agent.get('/api/upwork/jobs').expect(200)).body.items[0];
+      expect(list).not.toHaveProperty('reviewText');
+    });
+
+    it('betaU’s quick find found nobody: no second search by itself; Find people clicked asks with the kept reviews', async () => {
+      await user.agent.put('/api/upwork/me').send({ preferredAi: 'chatgpt' }).expect(200);
+      const sent = rich({ quickFind: { site: 'gemini', answer: JSON.stringify({ client_name: null, people: [] }) } });
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      pages.clear();
+      await (await quickFind(user.id, jobId, captured[0]!.extras[jobId]!)).done;
+      expect(await prisma.upworkAiTask.count({ where: { jobId } })).toBe(0);
+      expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'not_found', service: 'gemini' });
+
+      // Clicked: ChatGPT in betaU's window, deep, with the reviews kept from the save.
+      await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ again: true }).expect(202);
+      const task = await prisma.upworkAiTask.findFirstOrThrow({ where: { jobId } });
+      expect(task).toMatchObject({ site: 'chatgpt', level: 'deep', auto: false, kind: 'linkedin' });
+      expect((questionData(task.question)?.['job'] as { client_reviews?: string }).client_reviews).toBe(context.reviews);
     });
 
     it('what the rules found stays; a failed ask is the job’s failure, not a second search', async () => {
@@ -346,5 +458,156 @@ describe('Find contact info for every person', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe('every email and phone (5 each at most)', () => {
+  it('keeps the main ones first, each once', () => {
+    const contact = withAll({ ...EMPTY_CONTACT, email: 'anna@acme.com', companyEmail: 'hello@acme.com', phone: '+1 (833) 932-7383', sources: [] }, {
+      emails: ['ANNA@acme.com', 'sales@acme.com', 'jobs@acme.com', 'press@acme.com', 'billing@acme.com', 'more@acme.com'],
+      phones: ['+18339327383', '+1 904 555 0101'],
+    });
+    expect(contact.emails).toEqual(['anna@acme.com', 'hello@acme.com', 'sales@acme.com', 'jobs@acme.com', 'press@acme.com']);
+    expect(contact.phones).toEqual(['+1 (833) 932-7383', '+1 904 555 0101']);
+  });
+
+  it('keeps a phone once with or without its country code or trunk 0', () => {
+    const contact = withAll({ ...EMPTY_CONTACT, sources: [] }, {
+      phones: ['+1 470-712-4625', '470-712-4625', '(470) 712 4625', '+44 20 7946 0018', '020 7946 0018', '712-4625'],
+    });
+    expect(contact.phones).toEqual(['+1 470-712-4625', '+44 20 7946 0018', '712-4625']);
+    expect(samePhone('+1 470-712-4625', '470-712-4625')).toBe(true);
+    expect(samePhone('470-712-4625', '470-712-4626')).toBe(false);
+    expect(samePhone('712-4625', '+1 470-712-4625')).toBe(false);
+    expect(samePhone(null, '')).toBe(false);
+  });
+
+  it('reads the AI’s other emails and phones (the company’s only with a source page)', () => {
+    const found = parseLinkedinAnswer(
+      JSON.stringify({
+        client_name: 'Anna',
+        company: {
+          name: 'Acme',
+          email: { value: 'hello@acme.com', source: 'https://acme.com/contact' },
+          more_emails: [{ value: 'sales@acme.com', source: 'https://acme.com/contact' }, { value: 'nosource@acme.com', source: '' }],
+          more_phones: [{ value: '+1 904 555 0101', source: 'https://acme.com/contact' }],
+        },
+        people: [
+          {
+            name: 'Anna Reed',
+            role: 'poster',
+            email: 'anna@acme.com',
+            more_emails: ['anna.reed@gmail.com', 'not an email'],
+            more_phones: ['+1 904 555 0199'],
+            match: 'strong',
+            reason: 'Same company',
+            source: 'https://acme.com/team',
+          },
+        ],
+      }),
+    )!;
+    expect(found.people[0]).toMatchObject({ email: 'anna@acme.com', moreEmails: ['anna.reed@gmail.com'], morePhones: ['+1 904 555 0199'] });
+    expect(found.client).toMatchObject({ companyEmails: ['sales@acme.com'], companyPhones: ['+1 904 555 0101'] });
+  });
+
+  it('a website with many emails: all kept on the job (5), shown on hover', async () => {
+    const user = await upworkUser();
+    const page = `<html><head><meta property="og:site_name" content="Many Mail Co"></head><body>
+      <p>hello@manymail.com sales@manymail.com jobs@manymail.com press@manymail.com billing@manymail.com support@manymail.com</p></body></html>`;
+    vi.spyOn(web, 'page').mockImplementation(async (url) => {
+      if (url !== 'https://manymail.com/') throw new BadGatewayError('no page');
+      return { finalUrl: url, html: page };
+    });
+    vi.spyOn(web, 'rendered').mockResolvedValue(null);
+    try {
+      const sent = job({ description: 'Many Mail Co. Our site: https://manymail.com/', clientName: 'Justin' });
+      const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      await findWithoutAi(jobId);
+      const seen = (await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body;
+      expect(seen.contact.info.emails).toHaveLength(5);
+      expect(seen.contact.info.emails).toEqual(expect.arrayContaining(['hello@manymail.com', 'sales@manymail.com']));
+      // The company's emails are not the poster's: the list's icons stay grey for them.
+      expect(seen.reach).toMatchObject({ person: 'Justin', email: null, emails: [] });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe('each person once', () => {
+  const profile = (name: string, role: 'poster' | 'ceo' | 'founder', extra: Record<string, unknown> = {}) => ({
+    name,
+    title: null,
+    role,
+    company: null,
+    location: null,
+    linkedin: null,
+    email: null,
+    phone: null,
+    match: 'strong' as const,
+    reason: 'x',
+    source: 'https://example.com',
+    ...extra,
+  });
+
+  it('a first name and a full name starting with it are one person', () => {
+    expect(samePerson('Jorge', 'Jorge Conde-Berrocal')).toBe(true);
+    expect(samePerson('Justin T.', 'Justin Reed')).toBe(false);
+    expect(samePerson('Justin R.', 'Justin Reed')).toBe(true);
+    expect(samePerson('jorge', 'JORGE')).toBe(true);
+    expect(samePerson('Jorge', 'Carlos Conde')).toBe(false);
+    expect(samePerson('Jorge Smith', 'Jorge Conde')).toBe(false);
+  });
+
+  it('the job page’s poster and the AI’s CEO are one card: full name, poster, CEO title, the AI’s contact', () => {
+    let people = addPeople([], [profile('Jorge', 'poster'), profile('Carlos', 'poster')], 'Job page');
+    people = addPeople(
+      people,
+      [
+        profile('Jorge Conde-Berrocal', 'ceo', { title: 'CEO', linkedin: 'https://www.linkedin.com/in/jorge-conde', email: 'jorge@v3cyber.com' }),
+        profile('Carlos Conde', 'founder'),
+      ],
+      'Gemini',
+    );
+    expect(people).toHaveLength(2);
+    expect(people[0]).toMatchObject({ name: 'Jorge Conde-Berrocal', role: 'poster', title: 'CEO', linkedin: 'https://www.linkedin.com/in/jorge-conde' });
+    expect(people[0]!.contact.info).toMatchObject({ email: 'jorge@v3cyber.com' });
+    expect(people[1]).toMatchObject({ name: 'Carlos Conde', role: 'poster', title: 'Founder' });
+  });
+
+  it('cards saved twice before are read as one', () => {
+    const twice = [...addPeople([], [profile('Jorge', 'poster')], 'Job page'), ...addPeople([], [profile('Jorge Conde-Berrocal', 'ceo', { title: 'CEO' })], 'Gemini')];
+    const read = peopleOf(JSON.parse(JSON.stringify(twice)));
+    expect(read).toHaveLength(1);
+    expect(read[0]).toMatchObject({ id: twice[0]!.id, name: 'Jorge Conde-Berrocal', role: 'poster', title: 'CEO' });
+  });
+});
+
+describe('LinkedIn from the AI’s answer', () => {
+  it('reads a link in Markdown or a Google redirect, never another site', () => {
+    expect(linkedinUrl('[Jorge](https://www.linkedin.com/in/jorge-conde-123)', 'in')).toBe('https://www.linkedin.com/in/jorge-conde-123');
+    expect(linkedinUrl('https://www.google.com/url?q=https%3A%2F%2Fwww.linkedin.com%2Fin%2Fjorge-conde-123&sa=U', 'in')).toBe('https://www.linkedin.com/in/jorge-conde-123');
+    expect(linkedinUrl('uk.linkedin.com/company/v3-cybersecurity', 'company')).toBe('https://www.linkedin.com/company/v3-cybersecurity');
+    expect(linkedinUrl('https://notlinkedin.com/in/someone', 'in')).toBeNull();
+  });
+
+  it('keeps the company page and a profile without another source page', () => {
+    const found = parseLinkedinAnswer(
+      JSON.stringify({
+        company: { name: 'V3 Cybersecurity', linkedin: { value: 'https://www.linkedin.com/company/v3-cybersecurity', source: '' } },
+        people: [{ name: 'Jorge Conde-Berrocal', role: 'ceo', linkedin: 'https://www.linkedin.com/in/jorge-conde-123', reason: '', source: '' }],
+      }),
+    )!;
+    expect(found.client.companyLinkedin).toBe('https://www.linkedin.com/company/v3-cybersecurity');
+    expect(found.people[0]).toMatchObject({ name: 'Jorge Conde-Berrocal', linkedin: 'https://www.linkedin.com/in/jorge-conde-123' });
+    const plain = parseLinkedinAnswer(JSON.stringify({ company: { linkedin: 'linkedin.com/company/v3-cybersecurity' }, people: [] }))!;
+    expect(plain.client.companyLinkedin).toBe('https://www.linkedin.com/company/v3-cybersecurity');
+
+    const details = parseContactAnswer(
+      JSON.stringify({ name: 'Jorge', linkedin: { value: 'https://www.linkedin.com/in/jorge-conde-123', source: '' }, company_linkedin: 'https://www.linkedin.com/company/v3-cybersecurity' }),
+    )!;
+    expect(details).toMatchObject({ linkedin: 'https://www.linkedin.com/in/jorge-conde-123', companyLinkedin: 'https://www.linkedin.com/company/v3-cybersecurity' });
+    expect(linkedinQuestion({ title: 't', description: 'd', name: null, city: null, country: null, company: 'V3', website: null, industry: null, companySize: null, memberSince: null })).toContain('site:linkedin.com/in');
   });
 });

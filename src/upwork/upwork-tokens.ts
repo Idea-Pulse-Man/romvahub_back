@@ -29,6 +29,8 @@ const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/upwork\/jobs\/ids$/ },
   { method: 'POST', path: /^\/api\/upwork\/jobs$/ },
   { method: 'POST', path: /^\/api\/upwork\/quick-find\/question$/ },
+  { method: 'POST', path: /^\/api\/upwork\/quick-find\/run$/ },
+  { method: 'GET', path: /^\/api\/upwork\/quick-find\/run\/[0-9a-f-]{36}$/i },
   { method: 'GET', path: /^\/api\/upwork\/ai-tasks\/next$/ },
   { method: 'GET', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}$/i },
   { method: 'POST', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}\/(answer|failed)$/i },

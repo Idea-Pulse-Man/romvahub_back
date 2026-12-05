@@ -110,7 +110,7 @@ export interface AiPlatform {
  * waiting for this table to be edited.
  */
 export const DEFAULT_MODEL: Record<AiProvider, string> = {
-  openai: 'gpt-5',
+  openai: 'gpt-6.2-astra',
   anthropic: 'claude-opus-5',
   gemini: 'gemini-2.5-pro',
   deepseek: 'deepseek-chat',

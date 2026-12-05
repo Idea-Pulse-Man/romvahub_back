@@ -40,9 +40,11 @@ import {
   isSharedHost,
   linkedinUrl,
   ownWebsite,
+  samePhone,
   squash,
   squashCompany,
   titleRank,
+  withAll,
   type UpworkContact,
 } from './contact-text.js';
 import {
@@ -71,6 +73,7 @@ import {
 import { problemOfAiError, problemOfService, reportProblem, reportWorks } from './problems.js';
 import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
 import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
+import { modelsFor } from './upwork-settings.js';
 import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
 import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
 import type { SaveContactInput } from './upwork.schemas.js';
@@ -88,7 +91,10 @@ interface ContactRow {
 
 export const savedContact = (value: Prisma.JsonValue | UpworkContact | null | undefined): UpworkContact | null =>
   value && typeof value === 'object' && !Array.isArray(value)
-    ? { ...EMPTY_CONTACT, ...(value as unknown as Partial<UpworkContact>) }
+    ? withAll({ ...EMPTY_CONTACT, ...(value as unknown as Partial<UpworkContact>), emails: [], phones: [] }, {
+        emails: (value as { emails?: unknown }).emails,
+        phones: (value as { phones?: unknown }).phones,
+      })
     : null;
 
 /** The job's own contact as the API sends it. `none`: never looked for. */
@@ -102,7 +108,7 @@ export function contactView(row: ContactRow) {
 export const reachable = (c: UpworkContact | null) =>
   Boolean(c && (c.email || c.phone || c.linkedin || c.companyEmail || c.companyPhone || c.companyLinkedin));
 
-const asJson = (contact: UpworkContact) => contact as unknown as Prisma.InputJsonObject;
+const asJson = (contact: UpworkContact) => withAll(contact) as unknown as Prisma.InputJsonObject;
 
 // ------------------------------------------------------------------ what is looked for
 
@@ -171,8 +177,9 @@ export function factsOf(job: JobRow, context: QuickFindContext | null = null): J
     hireRate: job.clientHireRate,
     avgHourlyPaid: job.clientAvgHourly,
     hoursPaid: job.clientHours,
-    about: context?.about ?? null,
-    reviews: context?.reviews ?? null,
+    // What betaU sent with this save, else what it read when the job was saved before.
+    about: context?.about ?? job.clientAbout ?? null,
+    reviews: context?.reviews ?? job.clientReviewText ?? null,
   };
 }
 
@@ -212,15 +219,26 @@ function add(contact: UpworkContact, source: string) {
   if (!contact.sources.includes(source)) contact.sources.push(source);
 }
 
-/** A person found, or (the same person) what is still missing. Another person's details are not taken. */
-function take(search: Search, person: Partial<FoundPerson> & { name: string }, source: string) {
+/**
+ * A person found, or (the same person) what is still missing. Another person's details are not taken.
+ * Every email and phone found is kept (5 each). `newest`: what this service found becomes the
+ * email and phone shown (Prospeo: a phone comes with its email), the ones known before stay in the lists.
+ */
+function take(search: Search, person: Partial<FoundPerson> & { name: string }, source: string, newest = false) {
   const c = search.contact;
   if (c.name && !sameName(c.name, person.name)) return false;
+  const before = { email: c.email, phone: c.phone };
   c.name ??= person.name;
   c.title ??= person.title ?? null;
-  c.email ??= person.email ?? null;
-  c.phone ??= person.phone ?? null;
+  if (newest) {
+    c.email = person.email ?? c.email;
+    c.phone = person.phone ?? c.phone;
+  } else {
+    c.email ??= person.email ?? null;
+    c.phone ??= person.phone ?? null;
+  }
   c.linkedin ??= person.linkedin ?? null;
+  withAll(c, { emails: [before.email, person.email], phones: [before.phone, person.phone] });
   add(c, source);
   return true;
 }
@@ -257,6 +275,8 @@ async function websiteStep(search: Search, userId: string, domain: string) {
   c.companyEmail ??= own.find(isGenericEmail) ?? own.find((address) => address !== c.email) ?? null;
   c.companyPhone ??= site.phones[0] ?? null;
   c.companyLinkedin ??= site.companyLinkedin;
+  // The company's other emails and phones on its website, kept too (5 each at most).
+  if (!search.person) withAll(c, { emails: own, phones: site.phones });
   if (!search.person && (c.companyEmail || c.companyPhone || c.companyLinkedin)) add(c, 'Website');
   return site;
 }
@@ -305,15 +325,25 @@ function missing(service: ContactService, search: Search, where: { domain: strin
   return where.domain || where.company ? null : `${SERVICE_NAMES[service]} needs the client’s company or website. Add it with the pencil.`;
 }
 
-/** Nothing for the service to add: it is not paid for. */
+/**
+ * Nothing for the service to add: it is not paid for. Prospeo always runs again when asked: it may
+ * find another email or phone (all are kept), and the same person again within 90 days is free.
+ */
 function nothingToAdd(service: ContactService, c: UpworkContact): boolean {
   if (service === 'hunter') return Boolean(c.email);
   if (service === 'tavily') return Boolean(c.linkedin);
-  if (service === 'prospeo') return Boolean(c.phone);
+  if (service === 'prospeo') return false;
   return Boolean(c.email && c.linkedin);
 }
 
-async function serviceStep(search: Search, userId: string, service: ContactService, key: string, where: { domain: string | null; company: string | null }) {
+async function serviceStep(
+  search: Search,
+  userId: string,
+  service: ContactService,
+  owned: ResolvedKey,
+  where: { domain: string | null; company: string | null },
+) {
+  const { key } = owned;
   const c = search.contact;
   const name = search.person?.name ?? (isFullName(c.name) ? c.name : null);
   switch (service) {
@@ -350,9 +380,14 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
     }
     case 'prospeo': {
       const person = await attempt(search, userId, 'prospeo', () =>
-        prospeoPerson(key, { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin: c.linkedin }),
+        prospeoPerson(
+          key,
+          { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin: c.linkedin },
+          owned.finds,
+        ),
       );
-      if (person && (person.phone || person.email || person.linkedin)) take(search, person, 'Prospeo');
+      // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
+      if (person && (person.phone || person.email || person.linkedin)) take(search, person, 'Prospeo', true);
       return;
     }
   }
@@ -360,7 +395,7 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
 
 /** What an AI found, kept as "not checked": it fills only what is empty. */
 export function takeDetails(contact: UpworkContact, details: FoundDetails, site: AiSite, forPerson: boolean): boolean {
-  const before = JSON.stringify(contact);
+  const before = JSON.stringify(withAll(contact));
   if (!forPerson) {
     if (details.name && (!contact.name || sameName(contact.name, details.name))) contact.name ??= details.name;
     contact.title ??= details.title;
@@ -373,6 +408,7 @@ export function takeDetails(contact: UpworkContact, details: FoundDetails, site:
     contact.companyPhone ??= details.companyPhone;
     contact.companyLinkedin ??= details.companyLinkedin;
   }
+  withAll(contact, { emails: details.moreEmails, phones: details.morePhones });
   const changed = JSON.stringify(contact) !== before;
   if (changed) add(contact, `${AI_NAMES[site]} (not checked)`);
   return changed;
@@ -386,12 +422,14 @@ export function keepManual(before: UpworkContact | null, found: UpworkContact): 
   const same = !before.name || !found.name || sameName(before.name, found.name);
   const base: UpworkContact = same ? found : { ...found, name: null, title: null, email: null, phone: null, linkedin: null };
   const kept = Object.fromEntries(Object.entries(before).filter(([, value]) => value !== null)) as Partial<UpworkContact>;
-  return {
+  return withAll({
     ...base,
     ...kept,
+    emails: [...(before.emails ?? []), ...(base.emails ?? [])],
+    phones: [...(before.phones ?? []), ...(base.phones ?? [])],
     sure: before.sure && found.sure,
     sources: [...new Set([...before.sources, ...base.sources])],
-  };
+  });
 }
 
 // ------------------------------------------------------------------ starting, and ending
@@ -567,14 +605,22 @@ export async function startContact(userId: string, jobId: string, input: StartCo
         return;
       }
       try {
-        let answer = await askWithWebSearch(service, key.key, [{ role: 'user', text: question }]);
+        // Find contact info clicked: the model and effort chosen for Find people (deep).
+        const { api } = await modelsFor(userId, service, 'deep');
+        let answer = await askWithWebSearch(service, key.key, [{ role: 'user', text: question }], 'deep', api);
         let details = parseContactAnswer(answer);
         if (!details) {
-          answer = await askWithWebSearch(service, key.key, [
-            { role: 'user', text: question },
-            { role: 'assistant', text: answer },
-            { role: 'user', text: FIX_QUESTION },
-          ]);
+          answer = await askWithWebSearch(
+            service,
+            key.key,
+            [
+              { role: 'user', text: question },
+              { role: 'assistant', text: answer },
+              { role: 'user', text: FIX_QUESTION },
+            ],
+            'deep',
+            api,
+          );
           details = parseContactAnswer(answer);
         }
         afterUse(key, AI_KEY_SERVICE[service], userId);
@@ -625,7 +671,8 @@ export async function applyDetails(
   const status: SearchStatus = reachable(contact) ? 'found' : 'not_found';
   await endContact(target, {
     status,
-    message: changed ? `From ${AI_NAMES[site]}: check the details before using them.` : `${AI_NAMES[site]} found nothing new.`,
+    // The warning about AI details is on My profile, not on each job.
+    message: changed ? null : `${AI_NAMES[site]} found nothing new.`,
     by,
     contact,
   });
@@ -718,7 +765,7 @@ async function runService(
           search.contact.sure = false;
         }
       }
-      await serviceStep(search, userId, service, owned.key, { domain, company });
+      await serviceStep(search, userId, service, owned, { domain, company });
     }
     if (search.used && owned) {
       afterUse(owned, service, userId);
@@ -728,6 +775,9 @@ async function runService(
     search.contact.company = person ? null : company;
     search.contact.website = person ? null : domain ? `https://${domain}` : null;
     if (person) {
+      // A person's contact keeps only their own: the company's go from the lists too.
+      search.contact.emails = (search.contact.emails ?? []).filter((email) => email.toLowerCase() !== search.contact.companyEmail?.toLowerCase());
+      search.contact.phones = (search.contact.phones ?? []).filter((phone) => !samePhone(phone, search.contact.companyPhone));
       search.contact.companyEmail = null;
       search.contact.companyPhone = null;
       search.contact.companyLinkedin = null;

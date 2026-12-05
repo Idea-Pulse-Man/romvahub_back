@@ -16,7 +16,7 @@ import { BadRequestError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { AI_KEY_SERVICE, AiKeyError, checkAiKey, type AiKeyService, type AiSite } from '../ai/web-search/index.js';
-import { effectiveShare, loadPerson, markUsed, shareChoices, type KeyPerson, type ShareWith } from '../keys/key-access.js';
+import { effectiveShare, keyFinds, loadPerson, markUsed, shareChoices, type KeyFinds, type KeyPerson, type ShareWith } from '../keys/key-access.js';
 
 export const CONTACT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas'] as const;
 export type ContactService = (typeof CONTACT_SERVICES)[number];
@@ -164,6 +164,8 @@ export interface KeyView {
   saved: boolean;
   last4: string | null;
   accountEmail: string | null;
+  /** Prospeo: what a search asks for (email: 1 credit; phone: 10, only when one is found). Null for the others. */
+  finds: KeyFinds | null;
   remaining: number | null;
   limit: number | null;
   unit: string | null;
@@ -187,7 +189,8 @@ function view(service: KeyService, row: KeyRow | undefined, owner?: KeyPerson | 
   const kind = (CONTACT_SERVICES as readonly string[]).includes(service) ? 'contact' : 'ai';
   if (!row) {
     return {
-      id: null, service, name: SERVICE_NAMES[service], kind, saved: false, last4: null, accountEmail: null, remaining: null,
+      id: null, service, name: SERVICE_NAMES[service], kind, saved: false, last4: null, accountEmail: null,
+      finds: service === 'prospeo' ? 'email' : null, remaining: null,
       limit: null, unit: null, resetAt: null, checkedAt: null, problem: null, low: false, empty: false,
       shareWith: 'me', lastUsedBy: null, lastUsedAt: null,
     };
@@ -200,6 +203,7 @@ function view(service: KeyService, row: KeyRow | undefined, owner?: KeyPerson | 
     saved: true,
     last4: row.last4,
     accountEmail: row.accountEmail,
+    finds: service === 'prospeo' ? keyFinds(row.finds) : null,
     remaining: row.remaining,
     limit: row.limit,
     unit: row.unit,
@@ -319,6 +323,14 @@ export async function saveKey(
 export async function shareKey(userId: string, service: KeyService, shareWith: ShareWith): Promise<KeyView> {
   await checkShare(userId, shareWith);
   const { count } = await prisma.userServiceKey.updateMany({ where: { userId, service }, data: { shareWith } });
+  if (count === 0) throw new BadRequestError(`No ${SERVICE_NAMES[service]} key is saved.`);
+  return viewOne(userId, service, await prisma.userServiceKey.findUnique({ where: { userId_service: { userId, service } } }));
+}
+
+/** Prospeo: what a search with this key asks for. */
+export async function setFinds(userId: string, service: KeyService, finds: KeyFinds): Promise<KeyView> {
+  if (service !== 'prospeo') throw new BadRequestError('Only a Prospeo key finds the email or the phone.');
+  const { count } = await prisma.userServiceKey.updateMany({ where: { userId, service }, data: { finds } });
   if (count === 0) throw new BadRequestError(`No ${SERVICE_NAMES[service]} key is saved.`);
   return viewOne(userId, service, await prisma.userServiceKey.findUnique({ where: { userId_service: { userId, service } } }));
 }

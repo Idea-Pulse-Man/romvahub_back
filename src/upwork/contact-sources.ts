@@ -184,20 +184,28 @@ export async function webSearch(key: string, query: string, domains?: string[]):
 
 // ------------------------------------------------------------------ Prospeo
 
-/** One person's mobile number and email: 10 credits with a mobile, 1 with an email only, 0 when not found. */
-export async function prospeoPerson(key: string, who: {
-  name: string;
-  domain: string | null;
-  company: string | null;
-  linkedin: string | null;
-}): Promise<FoundPerson | null> {
+/**
+ * One person, as the key is set: `email` — the email only, 1 credit; `phone` —
+ * only a person with a mobile (Prospeo's only_verified_mobile), 10 credits, the
+ * email free with it; no mobile: NO_MATCH, nothing spent. 0 when not found.
+ */
+export async function prospeoPerson(
+  key: string,
+  who: {
+    name: string;
+    domain: string | null;
+    company: string | null;
+    linkedin: string | null;
+  },
+  finds: 'email' | 'phone' = 'email',
+): Promise<FoundPerson | null> {
   const { body } = await call(
     'Prospeo',
     'https://api.prospeo.io/enrich-person',
     post(
       { 'X-KEY': key },
       {
-        enrich_mobile: true,
+        ...(finds === 'phone' ? { enrich_mobile: true, only_verified_mobile: true } : {}),
         data: {
           full_name: who.name,
           ...(who.domain ? { company_website: who.domain } : {}),

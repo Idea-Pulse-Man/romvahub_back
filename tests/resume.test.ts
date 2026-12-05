@@ -703,7 +703,7 @@ describe('POST /api/resume/models', () => {
       .expect(200);
 
     expect(response.body.models).toHaveLength(2);
-    expect(response.body.defaultModel).toBe('gpt-5');
+    expect(response.body.defaultModel).toBe('gpt-6.2-astra');
     // The key from the body is what the platform is called with, not the
     // environment's -- that is the whole point of the admin flow.
     expect(listModels).toHaveBeenCalledWith('sk-typed-into-the-form');

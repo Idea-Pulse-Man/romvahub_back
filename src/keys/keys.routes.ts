@@ -8,6 +8,7 @@ import { AI_PROVIDERS } from '../resume/providers/index.js';
 import * as keys from '../upwork/service-keys.js';
 import { KEY_SERVICE_VALUES } from '../upwork/upwork.schemas.js';
 import {
+  KEY_FINDS,
   SHARE_WITH,
   choicesView,
   chooseKey,
@@ -26,7 +27,8 @@ import {
  *   GET    /api/me/keys                     own keys (last 4, credits, share, last use), the keys
  *                                           usable per area, the picks, the share choices, the Remote AI
  *   PUT    /api/me/keys/:service            { key, accountEmail?, shareWith? } saved after its service accepts it
- *   PATCH  /api/me/keys/:service            { shareWith } who else uses it (an admin of the area)
+ *   PATCH  /api/me/keys/:service            { shareWith?, finds? } who else uses it (an admin of the area);
+ *                                           Prospeo: what a search asks for (email or phone)
  *   DELETE /api/me/keys/:service
  *   POST   /api/me/keys/:service/refresh    reads its credits again
  *   PUT    /api/me/key-choices/:service     { keyId | null } the key used for this service
@@ -60,7 +62,9 @@ const SaveKeyBody = z.object({
   accountEmail: z.email().max(200).nullish(),
   shareWith: z.enum(SHARE_WITH).nullish(),
 });
-const ShareBody = z.object({ shareWith: z.enum(SHARE_WITH) });
+const ShareBody = z
+  .object({ shareWith: z.enum(SHARE_WITH).optional(), finds: z.enum(KEY_FINDS).optional() })
+  .refine((body) => body.shareWith || body.finds, 'Nothing to change.');
 const ChoiceBody = z.object({ keyId: z.uuid().nullable() });
 const RemoteAiBody = z.object({ ai: z.enum(AI_PROVIDERS).nullable() });
 const UsableQuery = z.object({ area: z.enum(['remote', 'upwork']), service: z.enum(KEY_SERVICE_VALUES).optional() });
@@ -97,7 +101,10 @@ meKeysRouter.put('/keys/:service', validate({ params: ServiceParams, body: SaveK
 
 meKeysRouter.patch('/keys/:service', validate({ params: ServiceParams, body: ShareBody }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof ShareBody>, { service: Service }>;
-  res.json(await keys.shareKey(currentUserId(req), valid.params.service, valid.body.shareWith));
+  const userId = currentUserId(req);
+  let view = valid.body.shareWith ? await keys.shareKey(userId, valid.params.service, valid.body.shareWith) : null;
+  if (valid.body.finds) view = await keys.setFinds(userId, valid.params.service, valid.body.finds);
+  res.json(view);
 });
 
 meKeysRouter.delete('/keys/:service', validate({ params: ServiceParams }), async (req, res) => {

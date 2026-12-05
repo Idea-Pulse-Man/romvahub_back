@@ -176,6 +176,13 @@ describe('Upwork jobs', () => {
 
     const search = await b.agent.get('/api/upwork/jobs?q=dashboard').expect(200);
     expect(search.body.total).toBe(2);
+
+    // The admin's User box: every Upwork user with the jobs on their list (the Trash not counted).
+    await b.agent.delete(`/api/upwork/jobs/${listB.body.items[0].id}`).expect(204);
+    const users = await admin.agent.get('/api/upwork/users').expect(200);
+    const count = (id: string) => users.body.find((u: { id: string }) => u.id === id)?.jobs;
+    expect([count(a.id), count(b.id), count(admin.id)]).toEqual([1, 1, 0]);
+    await a.agent.get('/api/upwork/users').expect(403);
   });
 
   it('moves deleted jobs to the Trash, puts them back, and deletes them for good', async () => {
@@ -294,6 +301,47 @@ describe('one job, shared by the users who saved it', () => {
     await a.agent.post('/api/upwork/jobs/purge').send({ ids: [idA] }).expect(200);
     expect((await b.agent.get('/api/upwork/jobs').expect(200)).body.total).toBe(1);
     expect(await prisma.upworkJob.count()).toBe(1);
+  });
+
+  it('sorts by client, country, company and posted, both ways, with empty ones last', async () => {
+    const a = await upworkUser();
+    await a.agent
+      .post('/api/upwork/jobs')
+      .send({
+        jobs: [
+          job('61', { clientName: 'Matt', clientCountry: 'Sweden', clientCompany: 'Shoperator', postedAt: '2026-12-01T10:00:00.000Z' }),
+          job('62', { clientName: 'Allan', clientCountry: 'United States', clientCompany: null, postedAt: '2026-12-03T10:00:00.000Z' }),
+          job('63', { clientName: null, clientCountry: 'Italy', clientCompany: 'Apps Built With AI', postedAt: '2026-12-02T10:00:00.000Z' }),
+        ],
+      })
+      .expect(200);
+    const order = async (query: string) =>
+      ((await a.agent.get(`/api/upwork/jobs?${query}`).expect(200)).body.items as Array<{ upworkId: string }>).map((j) => j.upworkId);
+    const [m, al, it_] = ['61', '62', '63'].map((n) => job(n).upworkId);
+    expect(await order('sort=client')).toEqual([al, m, it_]);
+    expect(await order('sort=client&dir=desc')).toEqual([m, al, it_]);
+    expect(await order('sort=country')).toEqual([it_, m, al]);
+    expect(await order('sort=company')).toEqual([it_, m, al]);
+    expect(await order('sort=posted')).toEqual([al, it_, m]);
+    expect(await order('sort=posted&dir=asc')).toEqual([m, it_, al]);
+  });
+
+  it('marks a job read and unread again, for that user only', async () => {
+    const a = await upworkUser();
+    const b = await upworkUser();
+    const idA = (await a.agent.post('/api/upwork/jobs').send({ jobs: [job('51')] }).expect(200)).body.jobs[0].id as string;
+    const idB = (await b.agent.post('/api/upwork/jobs').send({ jobs: [job('51')] }).expect(200)).body.jobs[0].id as string;
+    expect((await a.agent.get('/api/upwork/jobs').expect(200)).body.items[0].readAt).toBeNull();
+
+    const read = await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ read: true }).expect(200);
+    expect(read.body.readAt).toEqual(expect.any(String));
+    expect(read.body.status).toBe('new');
+    expect((await a.agent.get('/api/upwork/jobs').expect(200)).body.items[0].readAt).toEqual(expect.any(String));
+    expect((await b.agent.get(`/api/upwork/jobs/${idB}`).expect(200)).body.readAt).toBeNull();
+
+    const unread = await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ read: false }).expect(200);
+    expect(unread.body.readAt).toBeNull();
+    await a.agent.patch(`/api/upwork/jobs/${idA}`).send({}).expect(400);
   });
 
   it('shows a contact found by one user to the other users of the job, and to nobody else', async () => {

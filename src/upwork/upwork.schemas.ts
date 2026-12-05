@@ -72,8 +72,8 @@ export const UpworkJobInputSchema = z.object({
   clientCompanySize: text(100),
   source: z.enum(['page', 'watch']).nullish(),
   /**
-   * betaU 1.5.0+: read on the page for the quick find's question only, never kept:
-   * the "About the client" box and the client's recent history (their reviews).
+   * betaU 1.5.0+: read on the page: the "About the client" box and the client's recent
+   * history (their reviews). Kept on the job (not shown) for Find people and "Copy reviews".
    */
   context: z
     .object({ about: text(3_000), reviews: text(10_000) })
@@ -87,6 +87,8 @@ export const UpworkJobInputSchema = z.object({
       site: z.enum(AI_SITE_VALUES),
       answer: z.string().max(100_000).nullish(),
       failed: z.string().max(2_000).nullish(),
+      /** betaU 1.6.7+: `api` when romva asked with the user's key (`POST /quick-find/run`); left out: betaU's window. */
+      via: z.enum(['api', 'tab']).nullish(),
     })
     .nullish(),
 });
@@ -114,7 +116,9 @@ export const ListUpworkJobsQuerySchema = z.object({
   userId: z.uuid().optional(),
   /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
   trash: z.enum(['true', 'false']).optional(),
-  sort: z.enum(['newest', 'oldest', 'posted', 'budget', 'spent']).default('newest'),
+  sort: z.enum(['newest', 'oldest', 'posted', 'budget', 'spent', 'client', 'country', 'company']).default('newest'),
+  /** For posted / client / country / company (a header clicked once more): the other way round. Default: newest first, A–Z. */
+  dir: z.enum(['asc', 'desc']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   tz: z.string().max(60).default('America/New_York'),
@@ -124,9 +128,11 @@ export const UpdateUpworkJobSchema = z
   .object({
     status: UpworkJobStatusSchema.optional(),
     notes: z.string().max(5000).nullable().optional(),
+    /** Read (the eye in the list, or opening the job) or unread again. */
+    read: z.boolean().optional(),
   })
-  .refine((value) => value.status !== undefined || value.notes !== undefined, {
-    message: 'Supply status or notes.',
+  .refine((value) => value.status !== undefined || value.notes !== undefined || value.read !== undefined, {
+    message: 'Supply status, notes or read.',
   });
 
 const optional = (max: number) =>
@@ -228,6 +234,22 @@ export const MyUpworkSchema = z.object({
   quickFind: z.enum([...AI_SITE_VALUES, 'off']).optional(),
   /** A click on the Jobs list's Contact info: every person's, one person's, or ask. */
   contactScope: z.enum(['all', 'one', 'ask']).optional(),
+  /**
+   * The model and effort per search and AI (`ai-models.ts`), as a whole: what one
+   * AI's page or API cannot take is read as its default.
+   */
+  aiModels: z
+    .partialRecord(
+      z.enum(['light', 'deep']),
+      z.partialRecord(
+        z.enum(AI_SITE_VALUES),
+        z.object({
+          window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
+          api: z.object({ model: z.string().max(100).optional(), effort: z.string().max(10).optional() }).optional(),
+        }),
+      ),
+    )
+    .optional(),
 });
 export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) });
 export const SaveKeySchema = z.object({

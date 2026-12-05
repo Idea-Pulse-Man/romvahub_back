@@ -111,6 +111,8 @@ describe('Find contact info', () => {
   let user: TestUser;
   let asked: string[];
   let answers: Record<string, { status?: number; body: unknown }>;
+  /** What was sent to each service (the last request's body). */
+  let sent: Record<string, unknown>;
 
   beforeEach(async () => {
     pages.clear();
@@ -123,9 +125,11 @@ describe('Find contact info', () => {
     Object.assign(icypeasWait, { everyMs: 1, maxMs: 2_000 });
     asked = [];
     answers = {};
-    vi.stubGlobal('fetch', async (input: string) => {
+    sent = {};
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
       const url = new URL(input);
       const path = url.hostname + url.pathname;
+      if (typeof init?.body === 'string') sent[path] = JSON.parse(init.body);
       // Signing in looks up the address's place; a used key's credits are read again after: not part of this.
       if (url.hostname !== 'ipwho.is' && !/\/(account|usage|account-information|subscription-information)$/.test(url.pathname)) asked.push(path);
       const answer = answers[path] ?? { body: {} };
@@ -233,6 +237,73 @@ describe('Find contact info', () => {
     const me = await user.agent.get('/api/upwork/me').expect(200);
     expect(me.body.keys.find((k: { service: string }) => k.service === 'hunter').problem).toMatch(/^Hunter refused/);
     expect(JSON.stringify(failed)).not.toContain('test-key');
+  });
+
+  it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile; keeps every email and phone', async () => {
+    const key = await giveKey(user.id, 'prospeo');
+    const id = await addJob();
+    const jobId = await jobOf(id);
+    await prisma.upworkJob.update({
+      where: { id: jobId },
+      data: {
+        people: [
+          {
+            id: 'jane', name: 'Jane Doe', title: 'Founder', company: 'Apps Built With AI', location: null, linkedin: 'https://www.linkedin.com/in/janedoe',
+            match: 'strong', reason: 'same company', source: null, foundBy: 'ChatGPT', right: true, addedAt: new Date().toISOString(),
+            contact: { status: 'none', message: null, at: null, by: null, info: null },
+          },
+        ],
+      },
+    });
+    // The picked person's contact, as the job page shows it.
+    const find = async (_id: string, input: StartContactInput) => {
+      await (await startContact(user.id, jobId, { ...input, personId: 'jane' })).done;
+      return (await view(id)).people[0].contact;
+    };
+    const prospeo = (person: Record<string, unknown>) => {
+      answers['api.prospeo.io/enrich-person'] = { body: { error: false, person: { full_name: 'Jane Doe', ...person } } };
+    };
+    prospeo({ email: { revealed: true, email: 'jane@appsbuiltwithai.com' } });
+    const byEmail = await find(id, { service: 'prospeo' });
+    expect(byEmail.info).toMatchObject({ email: 'jane@appsbuiltwithai.com', phone: null });
+    expect(sent['api.prospeo.io/enrich-person']).not.toHaveProperty('enrich_mobile');
+    expect(sent['api.prospeo.io/enrich-person']).not.toHaveProperty('only_verified_mobile');
+
+    // Found again with another email: it is the one shown, and the first one is kept.
+    prospeo({ email: { revealed: true, email: 'jane.doe@appsbuiltwithai.com' } });
+    const again = await find(id, { service: 'prospeo', again: true });
+    expect(again.info.email).toBe('jane.doe@appsbuiltwithai.com');
+    expect(again.info.emails).toEqual(['jane.doe@appsbuiltwithai.com', 'jane@appsbuiltwithai.com']);
+
+    // The key set to phone: the phone comes with its email, which becomes the email shown.
+    await user.agent.patch('/api/me/keys/prospeo').send({ finds: 'phone' }).expect(200);
+    expect((await prisma.userServiceKey.findUniqueOrThrow({ where: { id: key.id } })).finds).toBe('phone');
+    prospeo({ mobile: { revealed: true, mobile_international: '+1 404-555-0177' }, email: { revealed: true, email: 'jd@appsbuiltwithai.com' } });
+    const byPhone = await find(id, { service: 'prospeo', again: true });
+    expect(sent['api.prospeo.io/enrich-person']).toMatchObject({ enrich_mobile: true, only_verified_mobile: true });
+    expect(byPhone.info).toMatchObject({ email: 'jd@appsbuiltwithai.com', phone: '+1 404-555-0177' });
+    expect(byPhone.info.emails).toEqual(['jd@appsbuiltwithai.com', 'jane.doe@appsbuiltwithai.com', 'jane@appsbuiltwithai.com']);
+
+    // Another phone later: shown, the first one kept.
+    prospeo({ mobile: { revealed: true, mobile_international: '+1 404-555-0188' } });
+    const second = await find(id, { service: 'prospeo', again: true });
+    expect(second.info.phone).toBe('+1 404-555-0188');
+    expect(second.info.phones).toEqual(['+1 404-555-0188', '+1 404-555-0177']);
+    expect(second.info.email).toBe('jd@appsbuiltwithai.com');
+  });
+
+  it('sets what a Prospeo key finds only for a saved Prospeo key', async () => {
+    await user.agent.patch('/api/me/keys/prospeo').send({ finds: 'phone' }).expect(400);
+    await giveKey(user.id, 'hunter');
+    await user.agent.patch('/api/me/keys/hunter').send({ finds: 'phone' }).expect(400);
+    await user.agent.patch('/api/me/keys/prospeo').send({ finds: 'fax' }).expect(400);
+    await user.agent.patch('/api/me/keys/prospeo').send({}).expect(400);
+    await giveKey(user.id, 'prospeo');
+    const me = await user.agent.get('/api/upwork/me').expect(200);
+    expect(me.body.keys.find((k: { service: string }) => k.service === 'prospeo').finds).toBe('email');
+    expect(me.body.keys.find((k: { service: string }) => k.service === 'hunter').finds).toBeNull();
+    const saved = await user.agent.patch('/api/me/keys/prospeo').send({ finds: 'phone' }).expect(200);
+    expect(saved.body).toMatchObject({ service: 'prospeo', finds: 'phone' });
   });
 
   it('keeps what was typed in by hand, and removes it when emptied', async () => {

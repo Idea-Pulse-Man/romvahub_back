@@ -49,12 +49,15 @@ import * as tokens from './upwork-tokens.js';
 import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
-import { quickFindQuestion } from './linkedin.service.js';
+import { AI_KEY_SERVICE, AI_SITES, type AiSite } from '../ai/web-search/index.js';
+import { quickFindQuestion, quickFindRun, startQuickFindRun } from './linkedin.service.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
 import { openStream } from './live.js';
 import * as telegram from '../telegram/upwork-alerts.js';
+import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
+import { modelsForUser } from '../ai/key-models.js';
 
 /**
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
@@ -62,12 +65,14 @@ import * as telegram from '../telegram/upwork-alerts.js';
  *   POST   /jobs           { jobs: [...] } from the betaU extension: added, or updated when the user has it
  *   GET    /jobs           the list (own jobs; the Upwork Admin: everyone's, or `userId`); `trash=true`: the Trash
  *   POST   /quick-find/question  (betaU 1.5.0+, before a save) { job } → { ask: { site, level, question, retry } | null, why }
+ *   POST   /quick-find/run       (betaU 1.6.7+, before a save, `why: 'key'` above) { job } → { run: { id, site } | null, why }:
+ *                                romva asks with the user's API key; GET /quick-find/run/:id → { status: running | done, site, answer?, failed? }
  *   GET    /jobs/ids       the Upwork ids this user already has, the Trash too (the extension skips them)
  *   GET    /jobs/live      (the website's sign-in, the Qt app) a live stream (Server-Sent Events): `event: jobs`
  *                          `{ events: [{ kind: new|updated|trashed|restored|deleted, id, userId }] }` when a job
  *                          of this user (the Upwork Admin: anyone's) changes; the page reads the rows itself
  *   GET    /jobs/:id       one job, in full
- *   PATCH  /jobs/:id       { status?, notes? }
+ *   PATCH  /jobs/:id       { status?, notes?, read? } (read: the eye; this user's own mark)
  *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
  *   POST   /jobs/:id/linkedin/find  { ai?, via?, again? } Find LinkedIn, in the background (`task`: for betaU)
  *   POST   /jobs/:id/contact/find   { service?, personId?, via?, again? } Find contact info, in the background
@@ -100,7 +105,7 @@ import * as telegram from '../telegram/upwork-alerts.js';
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
  *   DELETE /tokens/:id     (Upwork Admin) revoked: it stops working at once
  *
- * An Upwork token opens only POST /jobs, POST /quick-find/question, GET /jobs/ids, GET /token, the AI task routes and /watch
+ * An Upwork token opens only POST /jobs, POST /quick-find/question, /quick-find/run, GET /jobs/ids, GET /token, the AI task routes and /watch
  * (`upwork-tokens.ts`). The keys (/me) are for the website's sign-in only.
  */
 export const upworkRouter: Router = Router();
@@ -130,6 +135,19 @@ upworkRouter.post('/jobs', validate({ body: SaveUpworkJobsSchema }), async (req,
 upworkRouter.post('/quick-find/question', validate({ body: QuickFindQuestionSchema }), async (req, res) => {
   const body = (req as ValidatedRequest<{ job: UpworkJobInput }>).valid.body;
   res.json(await quickFindQuestion(actor(req).id, body.job));
+});
+
+/** betaU 1.6.7+, before it saves a job: romva's quick find with the user's API key, started (then asked for below). */
+upworkRouter.post('/quick-find/run', validate({ body: QuickFindQuestionSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<{ job: UpworkJobInput }>).valid.body;
+  res.json(await startQuickFindRun(actor(req).id, body.job));
+});
+
+/** Where that search is: `running`, or `done` with the answer or why there is none; 404 once it is gone (15 minutes). */
+upworkRouter.get('/quick-find/run/:id', async (req, res) => {
+  const run = quickFindRun(actor(req).id, String(req.params.id));
+  if (!run) throw new NotFoundError('This quick find is not known (any more).');
+  res.json(run);
 });
 
 upworkRouter.get('/jobs', validate({ query: ListUpworkJobsQuerySchema }), async (req, res) => {
@@ -261,7 +279,14 @@ upworkRouter.get('/contact-services', async (req, res) => {
 
 upworkRouter.get('/me', async (req, res) => {
   const id = actor(req).id;
-  res.json({ ...(await upworkChoices(id)), keys: await keys.keysView(id) });
+  res.json({ ...(await upworkChoices(id)), keys: await keys.keysView(id), modelOptions: MODEL_OPTIONS });
+});
+
+/** The models the user's key for one AI can use (its own list), else the defaults: My profile → AI models. */
+const AiSiteParams = z.object({ site: z.enum(AI_SITES) });
+upworkRouter.get('/me/ai-models/:site', validate({ params: AiSiteParams }), async (req, res) => {
+  const { site } = (req as ValidatedRequest<unknown, z.infer<typeof AiSiteParams>>).valid.params;
+  res.json({ site, ...(await modelsForUser(actor(req).id, 'upwork', AI_KEY_SERVICE[site], API_MODELS[site])) });
 });
 
 upworkRouter.put('/me', validate({ body: MyUpworkSchema }), async (req, res) => {
@@ -326,12 +351,16 @@ upworkRouter.put('/me/telegram/alerts', validate({ body: UpworkAlertsSchema }), 
 
 /** betaU, after each save and every minute: the next search waiting for it (a quick find, or one a page started). */
 upworkRouter.get('/ai-tasks/next', async (req, res) => {
-  res.json({ task: await nextTask(actor(req).id) });
+  // ?busy=chatgpt,gemini: the AIs betaU is asking now; their searches wait for the next look.
+  const busy = String(req.query['busy'] ?? '')
+    .split(',')
+    .filter((site): site is AiSite => (AI_SITES as readonly string[]).includes(site));
+  res.json({ task: await nextTask(actor(req).id, busy) });
 });
 
 upworkRouter.get('/ai-tasks/:id', validate({ params: AiTaskParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { id: string }>;
-  res.json(await taskForBetaU(actor(req).id, valid.params.id));
+  res.json(await taskForBetaU(actor(req).id, valid.params.id, { peek: req.query['peek'] === '1' }));
 });
 
 upworkRouter.post('/ai-tasks/:id/answer', validate({ params: AiTaskParamsSchema, body: AiTaskAnswerSchema }), async (req, res) => {

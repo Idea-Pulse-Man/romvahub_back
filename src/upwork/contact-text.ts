@@ -19,6 +19,13 @@ export interface UpworkContact {
   companyEmail: string | null;
   companyPhone: string | null;
   companyLinkedin: string | null;
+  /**
+   * Every email and phone known for this contact, at most 5 each: the main ones
+   * above first (the person's, then the company's), then the others found with
+   * them (a website's, an AI's "more_emails"). Kept up to date by `withAll`.
+   */
+  emails: string[];
+  phones: string[];
   /** Where it came from: "Website", "Hunter", "Web search", "Prospeo", "By hand". */
   sources: string[];
   /** False: the company was matched by its name only, so check it is the right one. */
@@ -37,10 +44,50 @@ export const EMPTY_CONTACT: UpworkContact = {
   companyEmail: null,
   companyPhone: null,
   companyLinkedin: null,
+  emails: [],
+  phones: [],
   sources: [],
   sure: true,
   mode: 'easy',
 };
+
+/** At most this many emails, and as many phones, per contact. */
+export const MAX_EACH = 5;
+
+const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : []);
+
+/**
+ * One number however it is written: "+1 470-712-4625", "470-712-4625" and
+ * "(470) 712 4625" are the same, and so are "+44 20 7946 0018" and
+ * "020 7946 0018". Digits only, leading zeros (a trunk 0) off; then equal, or
+ * the longer is the shorter (8+ digits) with 1–3 more in front: a country code.
+ */
+export function samePhone(a: string | null | undefined, b: string | null | undefined): boolean {
+  const national = (phone: string | null | undefined) => (phone ?? '').replace(/\D/g, '').replace(/^0+/, '');
+  const [x, y] = [national(a), national(b)].sort((p, q) => p.length - q.length) as [string, string];
+  if (!x) return false;
+  if (x === y) return true;
+  return x.length >= 8 && y.length - x.length <= 3 && y.endsWith(x);
+}
+
+/**
+ * The contact's `emails` and `phones`: its main email and phone (the person's,
+ * then the company's) first, then those it had, then `more`; each once, at most
+ * 5. Changes `contact` and returns it.
+ */
+export function withAll(contact: UpworkContact, more: { emails?: unknown; phones?: unknown } = {}): UpworkContact {
+  const emails: string[] = [];
+  for (const email of strings([contact.email, contact.companyEmail, ...strings(contact.emails), ...strings(more.emails)])) {
+    if (!emails.some((known) => known.toLowerCase() === email.toLowerCase())) emails.push(email);
+  }
+  const phones: string[] = [];
+  for (const phone of strings([contact.phone, contact.companyPhone, ...strings(contact.phones), ...strings(more.phones)])) {
+    if (!phones.some((known) => samePhone(known, phone))) phones.push(phone);
+  }
+  contact.emails = emails.slice(0, MAX_EACH);
+  contact.phones = phones.slice(0, MAX_EACH);
+  return contact;
+}
 
 /** Letters and digits only, lower case: "Apps Built With AI" → "appsbuiltwithai". */
 export const squash = (text: string | null | undefined) =>
@@ -223,7 +270,14 @@ export function goodPhone(value: string): string | null {
 
 /** A LinkedIn profile or company link, without tracking; null for anything else. */
 export function linkedinUrl(value: string, kind?: 'in' | 'company'): string | null {
-  const m = /^(?:https?:\/\/)?(?:[a-z]+\.)?linkedin\.com\/(in|company)\/([^/?#\s]+)/i.exec(value.trim());
+  // Anywhere in the text: an AI writes "[Jorge](https://linkedin.com/in/…)", or a Google redirect around it.
+  let text = value.trim();
+  try {
+    if (/%2F/i.test(text)) text = decodeURIComponent(text);
+  } catch {
+    // Kept as it is.
+  }
+  const m = /(?:^|[^a-z0-9.-])(?:https?:\/\/)?(?:[a-z]{2,3}\.|www\.)?linkedin\.com\/(in|company)\/([^/?#\s&)\]"'<>,]+)/i.exec(text);
   if (!m || (kind && m[1]!.toLowerCase() !== kind)) return null;
   return `https://www.linkedin.com/${m[1]!.toLowerCase()}/${m[2]}`;
 }

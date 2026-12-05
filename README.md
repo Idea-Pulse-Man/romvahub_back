@@ -1608,6 +1608,7 @@ their jobs; the Upwork Admin sees everyone's. A job is removed with its last use
 | `PATCH` / `DELETE` | `/api/upwork/jobs/:id/people/:personId` | `{ right }` "Right person" (one per job) / removes a suggested person |
 | `PUT` | `/api/upwork/jobs/:id/people/:personId/contact` | A person's contact by hand: `title`, `email`, `phone`, `linkedin` |
 | `GET` / `PUT` | `/api/upwork/me` | My profile: `{ preferredAi, defaultService, quickFind, keys }` (each key: last 4 characters, credits, renewal, problem, never the key) / `{ preferredAi?, defaultService?, quickFind?, contactScope? }` (`quickFind`: an AI or `off`; Gemini when never chosen. `contactScope`: what a click on the Jobs list's Contact info finds, `all` people (default), `one` person, or `ask`) |
+| `GET` | `/api/upwork/me/ai-models/:site` | My profile → AI models, one AI's API model menu: `{ site, source, models, error? }`. With the user's key (`source: "key"`), the models that key can use, asked from the AI (romva's defaults it has first, then the rest; remembered 10 minutes per key). With no key, or when the AI cannot be asked, `source: "default"`: romva's list (ChatGPT `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-luna`). Any listed model can be saved in `aiModels` |
 | `PUT` / `DELETE` | `/api/upwork/me/keys/:service` | `{ key, accountEmail? }`, saved only when its service accepts it (Icypeas also needs its account's email) / removed |
 | `POST` | `/api/upwork/me/keys/:service/refresh` | Reads its credits again |
 | `GET` … | `/api/upwork/me/telegram` (`/bot`, `/connect`, `/test`, `/alerts`) | The user's own bot, Connect, Test, Disconnect, and which Upwork alerts they get |
@@ -1706,7 +1707,9 @@ one the search waits for betaU (`via` `queued`, at most 10 per user, given up af
 on the page are `deep` (high effort, thinking on). Find people asks for the poster and the company's CEO,
 founders or owner with LinkedIn, email and phone (each only with the page it was on); what it finds is put on
 the person's card, "not checked". The list shows `reach`: the chosen person's (else the poster's) LinkedIn,
-email and phone. An AI or key that cannot be used sends the Telegram alert `problems` once ("signout gemini",
+email and phone (the number only on hover), with `emails` and `phones`: every one found, 5 each at most. Each
+contact keeps them too (`UpworkContact.emails` / `phones`, `withAll`): the main ones first, then the others a
+website or an AI (`more_emails` / `more_phones`, each with its page) gave. An AI or key that cannot be used sends the Telegram alert `problems` once ("signout gemini",
 "no credits prospeo"), until it works again (`src/upwork/problems.ts`). Grok asks with the user's xAI key.
 
 **The study log** (`upwork_study_cases`, `src/upwork/study.ts`). When an AI finds the client's name,

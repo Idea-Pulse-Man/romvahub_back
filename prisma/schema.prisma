@@ -290,6 +290,8 @@ model UpworkJobUser {
   source String?
   /// In the Trash since then (null: not deleted). Removed for good 5 days later.
   deletedAt DateTime?
+  /// Read by this user since then (the eye in the list, or opening the job); null: unread.
+  readAt    DateTime?
 
   /// When this user saved it.
   createdAt DateTime @default(now())

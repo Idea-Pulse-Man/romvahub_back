@@ -303,6 +303,24 @@ describe('one job, shared by the users who saved it', () => {
     expect(await prisma.upworkJob.count()).toBe(1);
   });
 
+  it('marks a job read and unread again, for that user only', async () => {
+    const a = await upworkUser();
+    const b = await upworkUser();
+    const idA = (await a.agent.post('/api/upwork/jobs').send({ jobs: [job('51')] }).expect(200)).body.jobs[0].id as string;
+    const idB = (await b.agent.post('/api/upwork/jobs').send({ jobs: [job('51')] }).expect(200)).body.jobs[0].id as string;
+    expect((await a.agent.get('/api/upwork/jobs').expect(200)).body.items[0].readAt).toBeNull();
+
+    const read = await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ read: true }).expect(200);
+    expect(read.body.readAt).toEqual(expect.any(String));
+    expect(read.body.status).toBe('new');
+    expect((await a.agent.get('/api/upwork/jobs').expect(200)).body.items[0].readAt).toEqual(expect.any(String));
+    expect((await b.agent.get(`/api/upwork/jobs/${idB}`).expect(200)).body.readAt).toBeNull();
+
+    const unread = await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ read: false }).expect(200);
+    expect(unread.body.readAt).toBeNull();
+    await a.agent.patch(`/api/upwork/jobs/${idA}`).send({}).expect(400);
+  });
+
   it('shows a contact found by one user to the other users of the job, and to nobody else', async () => {
     const a = await upworkUser();
     const b = await upworkUser();

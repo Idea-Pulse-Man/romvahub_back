@@ -124,9 +124,11 @@ export const UpdateUpworkJobSchema = z
   .object({
     status: UpworkJobStatusSchema.optional(),
     notes: z.string().max(5000).nullable().optional(),
+    /** Read (the eye in the list, or opening the job) or unread again. */
+    read: z.boolean().optional(),
   })
-  .refine((value) => value.status !== undefined || value.notes !== undefined, {
-    message: 'Supply status or notes.',
+  .refine((value) => value.status !== undefined || value.notes !== undefined || value.read !== undefined, {
+    message: 'Supply status, notes or read.',
   });
 
 const optional = (max: number) =>

@@ -69,7 +69,7 @@ import { MODEL_OPTIONS } from './ai-models.js';
  *                          `{ events: [{ kind: new|updated|trashed|restored|deleted, id, userId }] }` when a job
  *                          of this user (the Upwork Admin: anyone's) changes; the page reads the rows itself
  *   GET    /jobs/:id       one job, in full
- *   PATCH  /jobs/:id       { status?, notes? }
+ *   PATCH  /jobs/:id       { status?, notes?, read? } (read: the eye; this user's own mark)
  *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
  *   POST   /jobs/:id/linkedin/find  { ai?, via?, again? } Find LinkedIn, in the background (`task`: for betaU)
  *   POST   /jobs/:id/contact/find   { service?, personId?, via?, again? } Find contact info, in the background

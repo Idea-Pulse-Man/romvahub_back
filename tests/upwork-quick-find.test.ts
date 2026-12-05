@@ -8,7 +8,7 @@ import { findWithoutAi, quickFind } from '../src/upwork/linkedin.service.js';
 import { missedFacts } from '../src/upwork/study.js';
 import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
 import { EMPTY_CONTACT, linkedinUrl, samePhone, withAll } from '../src/upwork/contact-text.js';
-import { linkedinQuestion, parseContactAnswer, parseLinkedinAnswer } from '../src/upwork/questions.js';
+import { linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, questionData } from '../src/upwork/questions.js';
 import { addPeople, peopleOf, samePerson } from '../src/upwork/people.js';
 import { createUser, request, type TestUser } from './helpers.js';
 
@@ -147,7 +147,7 @@ describe('the quick find', () => {
     const jobId = await save(user);
     await (await quickFind(user.id, jobId)).done;
     expect(levels).toEqual(['light']);
-    expect(JSON.parse(questions[0]![0]!.text)).toMatchObject({ task: 'find_people' });
+    expect(questionData(questions[0]![0]!.text)).toMatchObject({ task: 'find_people' });
     const seen = await viewOf(jobId);
     expect(seen.linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'api' });
     const justin = seen.people.find((p: { name: string }) => p.name === 'Justin Reed');
@@ -251,14 +251,15 @@ describe('the quick find', () => {
     it('the question has the title, description, client box, numbers and reviews', async () => {
       const { body } = await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200);
       expect(body).toMatchObject({ why: null, ask: { site: 'gemini', level: 'light' } });
-      const question = JSON.parse(body.ask.question);
+      // A written prompt: the job's data in its first JSON block, the answer's shape after it.
+      const question = questionData(body.ask.question) as { job: Record<string, string>; client: Record<string, unknown> };
       expect(question.job).toMatchObject({ title: 'React developer for Apps Built With AI', client_reviews: context.reviews });
       expect(question.job.description).toContain('Apps Built With AI builds apps');
       expect(question.client).toMatchObject({
         about_the_client: context.about,
         upwork_stats: { payment_verified: true, total_spent_usd: 23000, hires: 21, hire_rate_percent: 90, avg_hourly_rate_paid_usd: 17.56, hours_paid: 1294 },
       });
-      expect(question.answer_format).toMatchObject({ poster_name: '', client_city: '', client_country: '' });
+      for (const key of ['poster_name', 'client_city', 'client_country']) expect(body.ask.question).toContain(`"${key}": ""`);
       expect(body.ask.retry).toContain(body.ask.question);
     });
 
@@ -357,7 +358,7 @@ describe('the quick find', () => {
       await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ again: true }).expect(202);
       const task = await prisma.upworkAiTask.findFirstOrThrow({ where: { jobId } });
       expect(task).toMatchObject({ site: 'chatgpt', level: 'deep', auto: false, kind: 'linkedin' });
-      expect(JSON.parse(task.question).job.client_reviews).toBe(context.reviews);
+      expect((questionData(task.question)?.['job'] as { client_reviews?: string }).client_reviews).toBe(context.reviews);
     });
 
     it('what the rules found stays; a failed ask is the job’s failure, not a second search', async () => {
@@ -607,6 +608,6 @@ describe('LinkedIn from the AI’s answer', () => {
       JSON.stringify({ name: 'Jorge', linkedin: { value: 'https://www.linkedin.com/in/jorge-conde-123', source: '' }, company_linkedin: 'https://www.linkedin.com/company/v3-cybersecurity' }),
     )!;
     expect(details).toMatchObject({ linkedin: 'https://www.linkedin.com/in/jorge-conde-123', companyLinkedin: 'https://www.linkedin.com/company/v3-cybersecurity' });
-    expect(JSON.parse(linkedinQuestion({ title: 't', description: 'd', name: null, city: null, country: null, company: 'V3', website: null, industry: null, companySize: null, memberSince: null })).rules.join(' ')).toContain('site:linkedin.com/in');
+    expect(linkedinQuestion({ title: 't', description: 'd', name: null, city: null, country: null, company: 'V3', website: null, industry: null, companySize: null, memberSince: null })).toContain('site:linkedin.com/in');
   });
 });

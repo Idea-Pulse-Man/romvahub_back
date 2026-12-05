@@ -5,7 +5,7 @@ import { AiKeyError, providers, type Turn } from '../src/ai/web-search/index.js'
 import { startLinkedin } from '../src/upwork/linkedin.service.js';
 import { checkSilentWatches, watchHooks } from '../src/upwork/watch.js';
 import { tokenHooks } from '../src/upwork/upwork-tokens.js';
-import { parseLinkedinAnswer, realProfile } from '../src/upwork/questions.js';
+import { parseLinkedinAnswer, questionData, realProfile } from '../src/upwork/questions.js';
 import { createUser, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
@@ -124,8 +124,8 @@ describe('Find LinkedIn', () => {
       expect.objectContaining({ name: 'Invented', linkedin: null, contact: expect.objectContaining({ status: 'none' }) }),
     ]);
     expect(seen.people[0].contact.info.sources).toEqual(['ChatGPT (not checked)']);
-    // The question is JSON, and the job's text is in it as data; never the user's notes.
-    const question = JSON.parse(questions[0]![0]!.text);
+    // The question is a written prompt with the job's text in it as JSON data; never the user's notes.
+    const question = questionData(questions[0]![0]!.text);
     expect(question).toMatchObject({ task: 'find_people', client: { name: 'Justin', city: 'Atlanta', company: 'Apps Built With AI', website: 'appsbuiltwithai.com' } });
 
     const other = await upworkUser();
@@ -156,9 +156,10 @@ describe('Find LinkedIn', () => {
     // The person's role at their company is kept for the card.
     expect(seen.people.find((p: { name: string }) => p.name === 'Justin Lead')).toMatchObject({ title: 'Founder & Lead Developer', company: 'Lead Labs' });
     // The question says the client is a business person, and asks for each person's role at their company.
-    const rules: string[] = JSON.parse(questions.at(-1)![0]!.text).rules;
-    expect(rules.join(' ')).toMatch(/business person .*not a developer/);
-    expect(rules.join(' ')).toMatch(/"title": the person’s role at their company/);
+    const prompt = questions.at(-1)![0]!.text;
+    expect(prompt).toMatch(/business person .*not a developer/);
+    expect(prompt).toContain('The job shows NO company and NO website');
+    expect(prompt).toMatch(/role at the company exactly as their profile or a page shows it .* in "title"/);
 
     // With the company's website in the job, the AI's "strong" stands.
     const sure = await save(user);
@@ -229,7 +230,7 @@ describe('an AI in a new tab (betaU)', () => {
     await request().get(`/api/upwork/ai-tasks/${task.id}`).set(otherBearer).expect(404);
     const read = await request().get(`/api/upwork/ai-tasks/${task.id}`).set(bearer).expect(200);
     expect(read.body).toMatchObject({ id: task.id, site: 'gemini', kind: 'linkedin', attempt: 1 });
-    expect(JSON.parse(read.body.question)).toMatchObject({ task: 'find_people' });
+    expect(questionData(read.body.question)).toMatchObject({ task: 'find_people' });
     expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.linkedin.message).toBe('Asking Gemini in a new window…');
 
     const again = await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: 'not json' }).expect(200);

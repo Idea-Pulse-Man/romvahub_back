@@ -440,11 +440,22 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       { clientIndustry: { contains: q, mode: 'insensitive' } },
     ];
   }
+  // The list's headers (Client, Country, Company, Published): A–Z / newest first, or the other way round.
+  // A job with nothing there is always last.
+  const az = (field: 'clientName' | 'clientCountry' | 'clientCompany'): Prisma.UpworkJobUserOrderByWithRelationInput => ({
+    job: { [field]: { sort: query.dir ?? 'asc', nulls: 'last' } },
+  });
   const orderBy: Prisma.UpworkJobUserOrderByWithRelationInput[] =
     query.sort === 'oldest'
       ? [{ createdAt: 'asc' }]
+      : query.sort === 'client'
+        ? [az('clientName'), { createdAt: 'desc' }]
+      : query.sort === 'country'
+        ? [az('clientCountry'), { job: { clientCity: { sort: query.dir ?? 'asc', nulls: 'last' } } }, { createdAt: 'desc' }]
+      : query.sort === 'company'
+        ? [az('clientCompany'), { createdAt: 'desc' }]
       : query.sort === 'posted'
-        ? [{ job: { postedAt: { sort: 'desc', nulls: 'last' } } }, { createdAt: 'desc' }]
+        ? [{ job: { postedAt: { sort: query.dir ?? 'desc', nulls: 'last' } } }, { createdAt: 'desc' }]
         : query.sort === 'budget'
           ? [{ job: { fixedBudget: { sort: 'desc', nulls: 'last' } } }, { job: { hourlyMax: { sort: 'desc', nulls: 'last' } } }]
           : query.sort === 'spent'

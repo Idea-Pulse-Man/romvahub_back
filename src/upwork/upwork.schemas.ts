@@ -114,7 +114,9 @@ export const ListUpworkJobsQuerySchema = z.object({
   userId: z.uuid().optional(),
   /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
   trash: z.enum(['true', 'false']).optional(),
-  sort: z.enum(['newest', 'oldest', 'posted', 'budget', 'spent']).default('newest'),
+  sort: z.enum(['newest', 'oldest', 'posted', 'budget', 'spent', 'client', 'country', 'company']).default('newest'),
+  /** For posted / client / country / company (a header clicked once more): the other way round. Default: newest first, A–Z. */
+  dir: z.enum(['asc', 'desc']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   tz: z.string().max(60).default('America/New_York'),

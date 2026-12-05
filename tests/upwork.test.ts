@@ -303,6 +303,29 @@ describe('one job, shared by the users who saved it', () => {
     expect(await prisma.upworkJob.count()).toBe(1);
   });
 
+  it('sorts by client, country, company and posted, both ways, with empty ones last', async () => {
+    const a = await upworkUser();
+    await a.agent
+      .post('/api/upwork/jobs')
+      .send({
+        jobs: [
+          job('61', { clientName: 'Matt', clientCountry: 'Sweden', clientCompany: 'Shoperator', postedAt: '2026-12-01T10:00:00.000Z' }),
+          job('62', { clientName: 'Allan', clientCountry: 'United States', clientCompany: null, postedAt: '2026-12-03T10:00:00.000Z' }),
+          job('63', { clientName: null, clientCountry: 'Italy', clientCompany: 'Apps Built With AI', postedAt: '2026-12-02T10:00:00.000Z' }),
+        ],
+      })
+      .expect(200);
+    const order = async (query: string) =>
+      ((await a.agent.get(`/api/upwork/jobs?${query}`).expect(200)).body.items as Array<{ upworkId: string }>).map((j) => j.upworkId);
+    const [m, al, it_] = ['61', '62', '63'].map((n) => job(n).upworkId);
+    expect(await order('sort=client')).toEqual([al, m, it_]);
+    expect(await order('sort=client&dir=desc')).toEqual([m, al, it_]);
+    expect(await order('sort=country')).toEqual([it_, m, al]);
+    expect(await order('sort=company')).toEqual([it_, m, al]);
+    expect(await order('sort=posted')).toEqual([al, it_, m]);
+    expect(await order('sort=posted&dir=asc')).toEqual([m, it_, al]);
+  });
+
   it('marks a job read and unread again, for that user only', async () => {
     const a = await upworkUser();
     const b = await upworkUser();

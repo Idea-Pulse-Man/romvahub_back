@@ -57,6 +57,20 @@ export const MAX_EACH = 5;
 const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : []);
 
 /**
+ * One number however it is written: "+1 470-712-4625", "470-712-4625" and
+ * "(470) 712 4625" are the same, and so are "+44 20 7946 0018" and
+ * "020 7946 0018". Digits only, leading zeros (a trunk 0) off; then equal, or
+ * the longer is the shorter (8+ digits) with 1–3 more in front: a country code.
+ */
+export function samePhone(a: string | null | undefined, b: string | null | undefined): boolean {
+  const national = (phone: string | null | undefined) => (phone ?? '').replace(/\D/g, '').replace(/^0+/, '');
+  const [x, y] = [national(a), national(b)].sort((p, q) => p.length - q.length) as [string, string];
+  if (!x) return false;
+  if (x === y) return true;
+  return x.length >= 8 && y.length - x.length <= 3 && y.endsWith(x);
+}
+
+/**
  * The contact's `emails` and `phones`: its main email and phone (the person's,
  * then the company's) first, then those it had, then `more`; each once, at most
  * 5. Changes `contact` and returns it.
@@ -66,10 +80,9 @@ export function withAll(contact: UpworkContact, more: { emails?: unknown; phones
   for (const email of strings([contact.email, contact.companyEmail, ...strings(contact.emails), ...strings(more.emails)])) {
     if (!emails.some((known) => known.toLowerCase() === email.toLowerCase())) emails.push(email);
   }
-  const digits = (phone: string) => phone.replace(/\D/g, '');
   const phones: string[] = [];
   for (const phone of strings([contact.phone, contact.companyPhone, ...strings(contact.phones), ...strings(more.phones)])) {
-    if (!phones.some((known) => digits(known) === digits(phone))) phones.push(phone);
+    if (!phones.some((known) => samePhone(known, phone))) phones.push(phone);
   }
   contact.emails = emails.slice(0, MAX_EACH);
   contact.phones = phones.slice(0, MAX_EACH);

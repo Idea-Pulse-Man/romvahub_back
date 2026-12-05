@@ -7,7 +7,7 @@ import { web } from '../src/upwork/contact-sources.js';
 import { findWithoutAi, quickFind } from '../src/upwork/linkedin.service.js';
 import { missedFacts } from '../src/upwork/study.js';
 import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
-import { EMPTY_CONTACT, linkedinUrl, withAll } from '../src/upwork/contact-text.js';
+import { EMPTY_CONTACT, linkedinUrl, samePhone, withAll } from '../src/upwork/contact-text.js';
 import { linkedinQuestion, parseContactAnswer, parseLinkedinAnswer } from '../src/upwork/questions.js';
 import { addPeople, peopleOf, samePerson } from '../src/upwork/people.js';
 import { createUser, request, type TestUser } from './helpers.js';
@@ -422,6 +422,17 @@ describe('every email and phone (5 each at most)', () => {
     });
     expect(contact.emails).toEqual(['anna@acme.com', 'hello@acme.com', 'sales@acme.com', 'jobs@acme.com', 'press@acme.com']);
     expect(contact.phones).toEqual(['+1 (833) 932-7383', '+1 904 555 0101']);
+  });
+
+  it('keeps a phone once with or without its country code or trunk 0', () => {
+    const contact = withAll({ ...EMPTY_CONTACT, sources: [] }, {
+      phones: ['+1 470-712-4625', '470-712-4625', '(470) 712 4625', '+44 20 7946 0018', '020 7946 0018', '712-4625'],
+    });
+    expect(contact.phones).toEqual(['+1 470-712-4625', '+44 20 7946 0018', '712-4625']);
+    expect(samePhone('+1 470-712-4625', '470-712-4625')).toBe(true);
+    expect(samePhone('470-712-4625', '470-712-4626')).toBe(false);
+    expect(samePhone('712-4625', '+1 470-712-4625')).toBe(false);
+    expect(samePhone(null, '')).toBe(false);
   });
 
   it('reads the AI’s other emails and phones (the company’s only with a source page)', () => {

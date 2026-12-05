@@ -40,6 +40,7 @@ import {
   isSharedHost,
   linkedinUrl,
   ownWebsite,
+  samePhone,
   squash,
   squashCompany,
   titleRank,
@@ -775,8 +776,8 @@ async function runService(
     search.contact.website = person ? null : domain ? `https://${domain}` : null;
     if (person) {
       // A person's contact keeps only their own: the company's go from the lists too.
-      search.contact.emails = (search.contact.emails ?? []).filter((email) => email !== search.contact.companyEmail);
-      search.contact.phones = (search.contact.phones ?? []).filter((phone) => phone !== search.contact.companyPhone);
+      search.contact.emails = (search.contact.emails ?? []).filter((email) => email.toLowerCase() !== search.contact.companyEmail?.toLowerCase());
+      search.contact.phones = (search.contact.phones ?? []).filter((phone) => !samePhone(phone, search.contact.companyPhone));
       search.contact.companyEmail = null;
       search.contact.companyPhone = null;
       search.contact.companyLinkedin = null;

@@ -378,6 +378,9 @@ model UpworkProposalStep {
   taskId    String?       @db.Uuid
   /// While it runs: the version of the step before it is made from (becomes `basedOn`).
   runBasedOn Int?
+  /// Step 1: the reference works the user ticked for step 2, { version, items: [1-based positions] }.
+  /// Counts only for that version of the text (a new text: every work is ticked again).
+  picks     Json?
   startedAt DateTime?
   madeAt    DateTime?
   createdAt DateTime      @default(now())

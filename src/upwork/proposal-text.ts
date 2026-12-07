@@ -21,8 +21,9 @@ export const STEP_TITLES: Record<ProposalStep, string> = {
 
 export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
   1:
-    'From my portfolio, pick the 2–3 projects closest to this job. For each: title, link, one line on why it fits and what to ' +
-    "highlight. Use only projects from my portfolio, and never present someone else's work as mine. If none fits, say so.",
+    'From my portfolio, pick the 5 projects closest to this job, the closest first (fewer if fewer fit). For each: title, link, ' +
+    "one line on why it fits and what to highlight. Use only projects from my portfolio, and never present someone else's work as " +
+    'mine. If none fits, say so.',
   2:
     "Write my Upwork proposal for this job, 120–220 words. Start with the client's problem, not \"Dear…\" or \"I am…\". Answer every " +
     'question the job asks, in order. Mention the step-1 projects with their links. End with one clear next step. Plain text, no ' +
@@ -179,6 +180,10 @@ function portfolioBlock(items: PortfolioItem[]): string {
   return `### My portfolio\n${text}`;
 }
 
+/** Step 1's list, so each work can be ticked for step 2 (the user's own prompt cannot break it). */
+export const REFERENCE_FORMAT =
+  'Write each project as a numbered item: a line "1. Title — link", then its lines on why it fits. One item per project, nothing between the items.';
+
 /** How every answer must be given: the result alone, between two lines romva finds. */
 export const ANSWER_FORMAT = 'Answer with the result only, between a line ===BEGIN=== and a line ===END===. Nothing before or after them.';
 
@@ -205,7 +210,53 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
       `### Links I may keep\n${links.length ? links.join('\n') : '(none: keep no links)'}`,
     );
   }
-  return [prompt.trim(), ANSWER_FORMAT, ...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
+  const format = step === 1 ? [REFERENCE_FORMAT, ANSWER_FORMAT] : [ANSWER_FORMAT];
+  return [prompt.trim(), ...format, ...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
+}
+
+// ------------------------------------------------------------------ step 1's works
+
+export interface ReferenceItem {
+  /** Its place in the list, from 1. */
+  n: number;
+  title: string;
+  link: string | null;
+  /** The whole item, as step 2 gets it. */
+  text: string;
+}
+
+const ITEM_START = /^[ \t]*(?:[*_#>]+[ \t]*)*\d{1,2}[.)][ \t]+/;
+
+/**
+ * The works in step 1's text: each numbered item ("1. Title — link" and its
+ * lines), in order. Text before the first item (a heading) is left out. None:
+ * the text is not a list ("none fits", or typed by hand).
+ */
+export function referenceItems(text: string | null | undefined): ReferenceItem[] {
+  const items: string[][] = [];
+  for (const line of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+    if (ITEM_START.test(line)) items.push([line]);
+    else if (items.length) items[items.length - 1]!.push(line);
+  }
+  return items.map((lines, i) => {
+    const body = lines.join('\n').trim();
+    const first = lines[0]!.replace(ITEM_START, '').replace(/[*_]{1,2}/g, '').trim();
+    const link = /https?:\/\/[^\s)>\]]+/i.exec(body)?.[0]?.replace(/[.,;:]+$/, '') ?? null;
+    const title =
+      first
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/[\s—–:|([-]+$/g, '')
+        .trim() || `Work ${i + 1}`;
+    return { n: i + 1, title: title.slice(0, 200), link, text: body };
+  });
+}
+
+/** What step 2 gets from step 1: the works ticked (all when `picks` is null), else the whole text when it is not a list. */
+export function pickedReference(text: string | null | undefined, picks: number[] | null): string | null {
+  const items = referenceItems(text);
+  if (!items.length) return text ?? null;
+  const chosen = picks ? items.filter((item) => picks.includes(item.n)) : items;
+  return chosen.map((item) => item.text).join('\n\n');
 }
 
 /** Asked once more when an answer had nothing in it. */

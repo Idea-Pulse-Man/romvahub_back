@@ -19,6 +19,7 @@ import {
   PortfolioSchema,
   PromptsSchema,
   ProposalNoteSchema,
+  ProposalPicksSchema,
   ProposalStepParamsSchema,
   StepTextSchema,
   ListUpworkJobsQuerySchema,
@@ -309,6 +310,11 @@ upworkRouter.post('/jobs/:id/proposal/stop', validate({ params: UpworkJobIdParam
 upworkRouter.put('/jobs/:id/proposal/note', validate({ params: UpworkJobIdParamsSchema, body: ProposalNoteSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<{ note: string | null }, { id: string }>;
   res.json(await proposal.saveNote(actor(req), valid.params.id, valid.body.note));
+});
+
+upworkRouter.put('/jobs/:id/proposal/picks', validate({ params: UpworkJobIdParamsSchema, body: ProposalPicksSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ picks: number[] }, { id: string }>;
+  res.json(await proposal.savePicks(actor(req), valid.params.id, valid.body.picks));
 });
 
 upworkRouter.post(

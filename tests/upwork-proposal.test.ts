@@ -10,7 +10,35 @@ import { providers, type ApiChoice, type AskOptions, type Turn } from '../src/ai
 import { capOf, routeFor } from '../src/upwork/methods.js';
 import { problemHooks } from '../src/upwork/problems.js';
 import { personOf } from '../src/upwork/proposal.service.js';
-import { proposalCheck, proposalQuestion, proposalResult } from '../src/upwork/proposal-text.js';
+import { pickedReference, proposalCheck, proposalQuestion, proposalResult, referenceItems } from '../src/upwork/proposal-text.js';
+
+const FIVE_WORKS = [
+  'Here are the closest:',
+  '1. **Sales dashboard** — https://github.com/me/dash',
+  '   Fits: a React dashboard for a sales team.',
+  '2. Shop admin — https://example.com/shop.',
+  '   Fits: charts and tables.',
+  '3) CRM sync (https://example.com/crm)',
+  '4. Invoice app — https://example.com/invoice',
+  '5. Landing page — no link',
+].join('\n');
+
+describe('step 1: five works to tick', () => {
+  it('reads each numbered work with its title and link', () => {
+    const items = referenceItems(FIVE_WORKS);
+    expect(items.map((item) => [item.n, item.title, item.link])).toEqual([
+      [1, 'Sales dashboard', 'https://github.com/me/dash'],
+      [2, 'Shop admin', 'https://example.com/shop'],
+      [3, 'CRM sync', 'https://example.com/crm'],
+      [4, 'Invoice app', 'https://example.com/invoice'],
+      [5, 'Landing page — no link', null],
+    ]);
+    expect(items[0]!.text).toBe('1. **Sales dashboard** — https://github.com/me/dash\n   Fits: a React dashboard for a sales team.');
+    expect(pickedReference(FIVE_WORKS, [2, 4])).toBe('2. Shop admin — https://example.com/shop.\n   Fits: charts and tables.\n\n4. Invoice app — https://example.com/invoice');
+    expect(pickedReference('None of my projects fits.', [1])).toBe('None of my projects fits.');
+    expect(referenceItems('None fits.')).toEqual([]);
+  });
+});
 import { createUser, keyOn, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
@@ -350,6 +378,46 @@ describe('the Proposal tab', () => {
     await admin.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(403);
     const stranger = await upworkUser();
     await stranger.agent.get(`/api/upwork/jobs/${id}/proposal`).expect(404);
+  });
+
+  it('step 1 lists 5 works; the ones ticked (one or more) are all step 2 gets', async () => {
+    await onKeys();
+    const id = await save();
+    replies.push(`===BEGIN===\n${FIVE_WORKS}\n===END===`);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
+    await settle(id);
+    expect(asked[0]!.turns[0]!.text).toContain('pick the 5 projects closest');
+    expect(asked[0]!.turns[0]!.text).toContain('Write each project as a numbered item');
+    let seen = await proposalOf(id);
+    expect(seen.steps[0].items).toHaveLength(5);
+    expect(seen.steps[0].picked).toEqual([1, 2, 3, 4, 5]);
+    expect(seen.steps[1].items).toBeUndefined();
+
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
+    await settle(id);
+    expect(asked[1]!.turns[0]!.text).toContain('4. Invoice app');
+
+    // Ticking changes step 1 for the steps after it.
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [] }).expect(400);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [9] }).expect(400);
+    const ticked = await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [3, 1] }).expect(200);
+    expect(ticked.body.steps[0]).toMatchObject({ picked: [1, 3], undo: 0 });
+    expect(ticked.body.steps[1].outOfDate).toBe(true);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
+    await settle(id);
+    const question = asked[2]!.turns[0]!.text;
+    expect(question).toContain('1. **Sales dashboard**');
+    expect(question).toContain('3) CRM sync');
+    expect(question).not.toContain('Shop admin');
+    expect(question).not.toContain('Invoice app');
+    seen = await proposalOf(id);
+    expect(seen.steps[1].outOfDate).toBe(false);
+
+    // A new step 1: every work is ticked again.
+    replies.push(`===BEGIN===\n${FIVE_WORKS}\n===END===`);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
+    await settle(id);
+    expect((await proposalOf(id)).steps[0].picked).toEqual([1, 2, 3, 4, 5]);
   });
 
   it('prompts: one’s own per step, Reset to default; and they reach the question', async () => {

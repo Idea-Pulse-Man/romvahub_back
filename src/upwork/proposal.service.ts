@@ -33,13 +33,16 @@ import {
   DEFAULT_PROMPTS,
   proposalCheck,
   proposalQuestion,
+  pickedReference,
   proposalResult,
+  referenceItems,
   STEP_TITLES,
   type PortfolioItem,
   type ProposalCheck,
   type ProposalClient,
   type ProposalJob,
   type ProposalPerson,
+  type ReferenceItem,
   type StepData,
 } from './proposal-text.js';
 import { afterUse, keyProblem } from './service-keys.js';
@@ -186,6 +189,9 @@ export interface StepView {
   task: { id: string; site: string; auto: boolean } | null;
   /** The free check (steps 2–4 with text). */
   check: ProposalCheck | null;
+  /** Step 1: the works in its text, and the ones ticked for step 2 (all, until the user changes it). */
+  items?: ReferenceItem[];
+  picked?: number[];
 }
 
 export interface ProposalView {
@@ -286,6 +292,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       undo: historyOf(row?.history).length,
       task: task ? { id: task.id, site: task.site, auto: task.auto } : null,
       check: step > 1 && row?.text ? proposalCheck(row.text, links) : null,
+      ...(step === 1 ? referenceView(row) : {}),
     };
   });
   const final = [...steps].reverse().find((step) => step.text)?.text ?? null;
@@ -301,6 +308,20 @@ async function ownLink(actor: UpworkActor, id: string): Promise<LinkRow> {
   const link = await findOwned(actor, id);
   if (link.userId !== actor.id) throw new ForbiddenError('This is another user’s proposal: you can read it, not change it.');
   return link;
+}
+
+/** The works ticked on card 1, for its text as it is now; null: none chosen (all count). */
+function picksOf(row: StepRow | undefined): number[] | null {
+  const saved = obj(row?.picks);
+  if (!row || saved['version'] !== row.version || !Array.isArray(saved['items'])) return null;
+  const items = saved['items'].filter((n): n is number => Number.isInteger(n));
+  return items.length ? items : null;
+}
+
+function referenceView(row: StepRow | undefined): { items: ReferenceItem[]; picked: number[] } {
+  const items = referenceItems(row?.text);
+  const picks = picksOf(row);
+  return { items, picked: items.filter((item) => !picks || picks.includes(item.n)).map((item) => item.n) };
 }
 
 // ------------------------------------------------------------------ the data each step gets
@@ -375,7 +396,9 @@ async function questionFor(link: LinkRow, step: ProposalStep, rows: Map<number, 
     data.client = clientOf(job);
     data.reviews = job.clientReviewText;
     data.person = personOf(job.people);
-    data.reference = rows.get(1)?.text ?? null;
+    // Only the works the user ticked on card 1.
+    const first = rows.get(1);
+    data.reference = pickedReference(first?.text, picksOf(first));
     const note = await prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalNote: true } });
     data.note = note?.proposalNote ?? null;
   }
@@ -653,6 +676,28 @@ export async function undoStep(actor: UpworkActor, id: string, step: ProposalSte
 }
 
 /** The note for this job's proposal, given to step 2. */
+/**
+ * Step 1: ticks the works step 2 writes from (one or more). It is a change of
+ * step 1 for the steps after it: step 2 made before is out of date.
+ */
+export async function savePicks(actor: UpworkActor, id: string, picks: number[]): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  const row = byStep(await stepRows(link.id)).get(1);
+  if (row && RUNNING.includes(row.status)) throw new ConflictError('Step 1 is running. Wait for it, or press Stop.');
+  const items = referenceItems(row?.text);
+  if (!row || !items.length) throw new BadRequestError('Step 1 has no list of works to pick from.');
+  const chosen = [...new Set(picks)].filter((n) => items.some((item) => item.n === n)).sort((a, b) => a - b);
+  if (!chosen.length) throw new BadRequestError('Tick at least one work.');
+  const now = picksOf(row) ?? items.map((item) => item.n);
+  if (chosen.join(',') === now.join(',')) return view(link, actor.id);
+  const version = row.version + 1;
+  await prisma.upworkProposalStep.update({
+    where: { id: row.id },
+    data: { version, picks: { version, items: chosen } as Prisma.InputJsonObject },
+  });
+  return view(link, actor.id);
+}
+
 export async function saveNote(actor: UpworkActor, id: string, note: string | null): Promise<ProposalView> {
   const link = await ownLink(actor, id);
   await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalNote: note?.trim() ? note.trim() : null } });

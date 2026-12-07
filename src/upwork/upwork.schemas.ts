@@ -320,6 +320,8 @@ export const GenerateStepSchema = z.object({
   keyId: z.uuid().nullish(),
 });
 export const StepTextSchema = z.object({ text: z.string().max(20_000) });
+/** Step 1: the works (their places in its list, from 1) step 2 writes from. */
+export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).min(1, 'Tick at least one work.').max(99) });
 export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });
 
 export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) });

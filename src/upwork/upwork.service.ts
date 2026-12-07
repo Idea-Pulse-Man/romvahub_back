@@ -22,7 +22,8 @@ import { contactView, saveContact, savedContact, savePersonContact, startContact
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { peopleOf, personView, samePerson, type UpworkPerson } from './people.js';
+import { contactInEnglish, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
+import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import { questionsOf } from './proposal-text.js';
@@ -182,6 +183,9 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
   const name = [link.user.profile?.firstName, link.user.profile?.lastName].filter(Boolean).join(' ');
   const contact = contactView(row);
   const people = peopleOf(row.people);
+  const client = clientPeople(row, people);
+  const company = clientCompany(row, contact.info);
+  const reach = reachOf(people, contact.info);
   return {
     id: link.id,
     upworkId: row.upworkId,
@@ -222,21 +226,24 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
       hireRate: row.clientHireRate,
       paymentVerified: row.clientPaymentVerified,
       memberSince: row.clientMemberSince,
-      ...clientPeople(row, people),
-      ...clientCompany(row, contact.info),
+      // In English when an AI wrote them in another script (translate.ts).
+      name: english(client.name),
+      names: client.names.map((one) => english(one)),
+      company: english(company.company),
+      website: company.website,
       avgHourly: row.clientAvgHourly,
       hours: row.clientHours,
       industry: row.clientIndustry,
       companySize: row.clientCompanySize,
     },
     /** Find contact info for the job's poster, CEO or founder: where it stands, and what was found. */
-    contact,
+    contact: { ...contact, info: contactInEnglish(contact.info) },
     /** Find people: where it stands (`queued`: a quick find waiting for betaU). */
     linkedin: linkedinView(row),
     /** The people found (job page, website, AI), each with their own contact. Shared by the job's users. */
     people: people.map(personView),
     /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
-    reach: reachOf(people, contact.info),
+    reach: { ...reach, person: english(reach.person) },
     status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
     notes: link.notes,
     source: link.source,
@@ -250,6 +257,27 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     createdAt: link.createdAt.toISOString(),
     updatedAt: new Date(Math.max(link.updatedAt.getTime(), row.updatedAt.getTime())).toISOString(),
   };
+}
+
+/**
+ * Before `toJob`: the English of what the jobs' people cards and contact show
+ * when an AI wrote it in another script (the user reads English only).
+ */
+async function learnJobsEnglish(rows: Array<{ job: JobRow }>): Promise<void> {
+  await learnEnglish(
+    rows.flatMap(({ job }) => {
+      const info = savedContact(job.contact);
+      return [
+        ...peopleOf(job.people).flatMap(shownTexts),
+        info?.name,
+        info?.title,
+        info?.company,
+        job.clientName,
+        ...job.clientNames,
+        job.clientCompany,
+      ];
+    }),
+  );
 }
 
 const include = {
@@ -487,6 +515,7 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       ? computedPage(where, sort, way, skip, query.pageSize)
       : prisma.upworkJobUser.findMany({ where, orderBy, include, skip, take: query.pageSize }),
   ]);
+  await learnJobsEnglish(rows);
   return {
     items: rows.map((row) => toJob(row, { full: false })),
     total,
@@ -584,7 +613,9 @@ export async function findOwned(actor: UpworkActor, id: string) {
 }
 
 export async function getJob(actor: UpworkActor, id: string) {
-  return toJob(await findOwned(actor, id), { full: true });
+  const row = await findOwned(actor, id);
+  await learnJobsEnglish([row]);
+  return toJob(row, { full: true });
 }
 
 export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpworkJobInput) {
@@ -599,6 +630,7 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
     include,
   });
   publish([{ kind: 'updated', id: row.id, userId: row.userId }]);
+  await learnJobsEnglish([row]);
   return toJob(row, { full: true });
 }
 

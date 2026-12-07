@@ -36,6 +36,8 @@ const TABLES = [
   'upwork_jobs',
   // Deployment-wide: the backup and Telegram switches.
   'server_settings',
+  // Deployment-wide: what Google translated (a test that fakes Google must not leave its words).
+  'text_translations',
 ];
 
 beforeEach(async () => {

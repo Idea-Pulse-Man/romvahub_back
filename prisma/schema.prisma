@@ -1744,3 +1744,16 @@ model StoredFile {
 
   @@map("stored_files")
 }
+
+/// English for text an AI wrote in another script (a Chinese name, title or
+/// company Find people found): romva shows the English, the original stays
+/// where it was saved. Translated once by Google's free translate page.
+model TextTranslation {
+  /// sha256 of `text` (a long text cannot be a key).
+  id        String   @id
+  text      String
+  english   String
+  createdAt DateTime @default(now())
+
+  @@map("text_translations")
+}

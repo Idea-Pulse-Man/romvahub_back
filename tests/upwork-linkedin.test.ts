@@ -5,6 +5,7 @@ import { AiKeyError, providers, type Turn } from '../src/ai/web-search/index.js'
 import { startLinkedin } from '../src/upwork/linkedin.service.js';
 import { checkSilentWatches, watchHooks } from '../src/upwork/watch.js';
 import { tokenHooks } from '../src/upwork/upwork-tokens.js';
+import { englishOfAnswer, forgetEnglish, translator } from '../src/upwork/translate.js';
 import { parseLinkedinAnswer, questionData, realProfile } from '../src/upwork/questions.js';
 import { createUser, keyOn, request, type TestUser } from './helpers.js';
 
@@ -137,6 +138,45 @@ describe('Find LinkedIn', () => {
     expect((await view(otherId, other)).people).toHaveLength(2);
     const stranger = await upworkUser();
     expect(JSON.stringify((await stranger.agent.get('/api/upwork/jobs').expect(200)).body)).not.toContain('jane-doe-4b2a1c');
+  });
+
+  it('shows a Chinese answer in English (romva translates it), keeps the original, and asks Google once', async () => {
+    forgetEnglish();
+    const asked: string[] = [];
+    const words: Record<string, string> = { 王忻怡: 'Wang Xinyi', 董事: 'Director', 溧阳市蓝橡网络信息科技有限公司: 'Liyang Lanxiang Network Information Technology Co., Ltd.' };
+    const real = translator.english;
+    translator.english = async (text) => {
+      asked.push(text);
+      return words[text] ?? null;
+    };
+    try {
+      await giveKey(user.id);
+      const id = await save(user);
+      replies.push(answerWith([person('王忻怡', 'https://www.linkedin.com/in/wang-xinyi-1a2b', { title: '董事', company: '溧阳市蓝橡网络信息科技有限公司' })]));
+      const seen = await find(id);
+      expect(seen.people[0]).toMatchObject({
+        name: 'Wang Xinyi',
+        title: 'Director',
+        company: 'Liyang Lanxiang Network Information Technology Co., Ltd.',
+        reason: 'same company and city',
+        original: { name: '王忻怡', title: '董事', company: '溧阳市蓝橡网络信息科技有限公司' },
+      });
+      // The list shows the English too; English text is never sent to Google.
+      const list = (await user.agent.get('/api/upwork/jobs').expect(200)).body.items[0];
+      expect(list.reach.person).toBe('Wang Xinyi');
+      expect(asked.sort()).toEqual(Object.keys(words).sort());
+      // Saved: Google is not asked again, even after a restart.
+      forgetEnglish();
+      expect((await view(id)).people[0].name).toBe('Wang Xinyi');
+      expect(asked).toHaveLength(3);
+      // The original stays saved: the searches use it.
+      const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id: await jobOf(id) } });
+      expect((row.people as Array<{ name: string }>)[0]!.name).toBe('王忻怡');
+    } finally {
+      translator.english = real;
+    }
+    expect(englishOfAnswer([[['Wang Xinyi', '王忻怡'], [' (Director)', '（董事）']], null, 'zh-CN'])).toBe('Wang Xinyi (Director)');
+    expect(englishOfAnswer(null)).toBeNull();
   });
 
   it('a job with only a name and a place: whoever the AI finds is "possible"', async () => {

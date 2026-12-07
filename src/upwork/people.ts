@@ -10,6 +10,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
 import { EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
+import { english } from './translate.js';
 
 export type SearchStatus = 'none' | 'finding' | 'found' | 'not_found' | 'need_info' | 'failed';
 
@@ -170,9 +171,43 @@ export function peopleOf(json: unknown): UpworkPerson[] {
 
 export const peopleJson = (people: UpworkPerson[]) => people as unknown as Prisma.InputJsonValue;
 
+/** The words of a person a card shows, translated when not in English letters (`translate.ts`). */
+const SHOWN = ['name', 'title', 'company', 'location', 'reason'] as const;
+
+/** The texts `personView` shows, to translate first (`learnEnglish`). */
+export const shownTexts = (person: UpworkPerson) => [
+  ...SHOWN.map((field) => person[field]),
+  person.contact.info?.name,
+  person.contact.info?.title,
+  person.contact.info?.company,
+];
+
+/**
+ * A person as the API sends it: in English (the user reads English only), and
+ * `original` with the words as the AI wrote them when any was translated.
+ */
 export function personView(person: UpworkPerson) {
   const { by: _by, ...contact } = person.contact;
-  return { ...person, contact: { ...searchView(person.contact), info: contact.info } };
+  const shown = { ...person };
+  const original: Partial<Record<(typeof SHOWN)[number], string>> = {};
+  for (const field of SHOWN) {
+    const value = person[field];
+    const text = english(value);
+    if (value && text !== value) {
+      original[field] = value;
+      shown[field] = text as never;
+    }
+  }
+  return {
+    ...shown,
+    original: Object.keys(original).length ? original : null,
+    contact: { ...searchView(person.contact), info: contactInEnglish(contact.info) },
+  };
+}
+
+/** A contact's person and company in English. */
+export function contactInEnglish(info: UpworkContact | null): UpworkContact | null {
+  return info ? { ...info, name: english(info.name), title: english(info.title), company: english(info.company) } : null;
 }
 
 const nameWords = (name: string) =>

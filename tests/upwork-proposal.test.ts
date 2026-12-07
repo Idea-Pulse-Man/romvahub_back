@@ -97,6 +97,11 @@ describe('the proposal’s words (no AI)', () => {
     expect(personOf(people as never)).toEqual({ name: 'Jane Doe', title: 'CEO', company: 'Acme' });
     expect(personOf([{ ...people[0], match: 'possible' }] as never)).toEqual({ name: null, title: null, company: 'Acme' });
     expect(personOf([{ ...people[0], right: false }] as never)).toBeNull();
+    // A weak match (Prospeo doubts the LinkedIn is them): the company only, never their name.
+    const weak = 'Prospeo says this LinkedIn is Nash Ogden at TargetBay, not Factual Minds. It may be another person.';
+    expect(personOf([{ ...people[0], weak }] as never)).toEqual({ name: null, title: null, company: 'Acme' });
+    // No company on the card: the job's client company, not the one Prospeo named.
+    expect(personOf([{ ...people[0], weak, company: null }] as never, 'Factual Minds')).toEqual({ name: null, title: null, company: 'Factual Minds' });
     const question = proposalQuestion(2, 'Write it.', {
       job: { title: 'T', description: 'D', skills: [], pay: null, category: null, experience: null, duration: null, workload: null, location: null },
       person: personOf(people as never),

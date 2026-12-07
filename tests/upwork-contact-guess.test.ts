@@ -21,6 +21,7 @@ const syed = { name: 'Syed', title: null, company: null, linkedin: null };
 
 const card = (over: Partial<UpworkPerson> = {}): UpworkPerson => ({
   id: 'p1',
+  weak: null,
   name: 'Syed',
   title: null,
   role: 'poster',

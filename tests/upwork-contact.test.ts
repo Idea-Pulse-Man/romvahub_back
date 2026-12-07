@@ -364,6 +364,8 @@ describe('Find contact info', () => {
     const other = await findKeith();
     expect(bodies).toHaveLength(1);
     expect(other.info.warning).toBe('Prospeo says this LinkedIn is Keith Bailey at Keith Bailey Communications, not Sterling Consulting Group. It may be another person.');
+    // The person is a weak match now: a proposal gets only the company (proposal.service personOf).
+    expect((await view(id)).people[0].weak).toBe(other.info.warning);
 
     // The same company: no warning (the old one goes).
     prospeo(
@@ -371,6 +373,8 @@ describe('Find contact info', () => {
       null,
     );
     expect((await findKeith()).info.warning).toBeNull();
+    // No doubt any more: no longer a weak match.
+    expect((await view(id)).people[0].weak).toBeNull();
   });
 
   it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile; keeps every email and phone', async () => {

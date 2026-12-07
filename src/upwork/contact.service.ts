@@ -584,6 +584,9 @@ export async function endContact(
     const person = people.find((p) => p.id === target.personId);
     if (!person || person.contact.status !== 'finding' || person.contact.at !== target.at) return false;
     if (outcome.found) takePerson(person, outcome.found, onlyNameAndPlace(factsOf(job), personFacts(person, job)));
+    // A service's doubt about who this is (Prospeo: "this LinkedIn is Nash Ogden at TargetBay, not Factual Minds")
+    // makes the person a weak match, and a search that no longer doubts it makes them as before.
+    if (outcome.contact) person.weak = outcome.contact.warning ?? null;
     person.contact = {
       status: outcome.status,
       message: outcome.message,
@@ -940,6 +943,8 @@ export async function savePersonContact(
       ? { ...NO_CONTACT }
       : { status: reachable(contact) ? 'found' : 'not_found', message: null, at: new Date().toISOString(), by: 'manual', info: contact };
     if (input.title) person.title = input.title;
+    // Typed in by hand: the user knows who it is.
+    person.weak = null;
     await tx.upworkJob.update({ where: { id: jobId }, data: { people: peopleJson(people) } });
   });
 }

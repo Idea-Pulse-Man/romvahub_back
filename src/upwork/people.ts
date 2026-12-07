@@ -114,6 +114,13 @@ export interface UpworkPerson {
   linkedin: string | null;
   match: 'strong' | 'possible';
   reason: string;
+  /**
+   * A weak match (2026-12-07): a contact service doubts this is the person, e.g. "Prospeo says this
+   * LinkedIn is Nash Ogden at TargetBay, not Factual Minds." The card says "weak match" and a
+   * proposal gets only the company, as for a possible match. It follows the person's
+   * `contact.info.warning`: a search that no longer doubts it, or a contact typed by hand, clears it.
+   */
+  weak: string | null;
   /** The page the AI found them on. */
   source: string | null;
   /** What suggested them: an AI ("ChatGPT"), "Job page" (betaU's rules) or "Website". */
@@ -153,6 +160,7 @@ export function peopleOf(json: unknown): UpworkPerson[] {
         linkedin: str(row['linkedin']),
         match: row['match'] === 'strong' ? 'strong' : 'possible',
         reason: str(row['reason']) ?? '',
+        weak: str(row['weak']),
         source: str(row['source']),
         foundBy: str(row['foundBy']) ?? 'AI',
         right: row['right'] === true,
@@ -367,6 +375,7 @@ export function addPeople(existing: UpworkPerson[], given: FoundProfile[], found
       linkedin: profile.linkedin,
       match: profile.match,
       reason: profile.reason,
+      weak: null,
       source: profile.source,
       foundBy,
       right: false,

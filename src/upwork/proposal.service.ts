@@ -546,14 +546,18 @@ function clientOf(job: LinkRow['job']): ProposalClient {
 
 /**
  * The person the user picked on the job (answer 6a): name, role and company,
- * never their email, phone or LinkedIn. A "possible" match gives only the
- * company. Nobody picked: none.
+ * never their email, phone or LinkedIn. A "possible" match, or a weak one (a
+ * contact service doubts it is them, 2026-12-07), gives only the company: the
+ * job's client company, never the employer the service named. Nobody picked: none.
  */
-export function personOf(people: Prisma.JsonValue | null): ProposalPerson | null {
+export function personOf(people: Prisma.JsonValue | null, clientCompany: string | null = null): ProposalPerson | null {
   const picked = peopleOf(people).find((person) => person.right);
   if (!picked) return null;
-  if (picked.match !== 'strong') return picked.company ? { name: null, title: null, company: picked.company } : null;
-  return { name: picked.name, title: picked.title, company: picked.company };
+  if (picked.match !== 'strong' || picked.weak) {
+    const company = picked.company ?? clientCompany;
+    return company ? { name: null, title: null, company } : null;
+  }
+  return { name: picked.name, title: picked.title, company: picked.company ?? clientCompany };
 }
 
 function questionFor(step: ProposalStep, rows: Map<number, StepRow>, ctx: Ctx, with4: boolean): string {
@@ -563,7 +567,7 @@ function questionFor(step: ProposalStep, rows: Map<number, StepRow>, ctx: Ctx, w
   if (step === 2) {
     data.client = clientOf(job);
     data.reviews = job.clientReviewText;
-    data.person = personOf(job.people);
+    data.person = personOf(job.people, data.client.company);
     // Only the works the user ticked on card 1.
     const first = rows.get(1);
     data.reference = pickedReference(first?.text, picksOf(first));

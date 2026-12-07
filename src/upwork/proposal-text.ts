@@ -23,9 +23,10 @@ export const STEP_TITLES: Record<ProposalStep, string> = {
 
 export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
   1:
-    'Search the web for the 5 existing solutions that best match what this job needs (open-source projects, products, case studies ' +
-    'or write-ups), the best match first. For each: its name, its link, and one or two lines on what it solves for this job and what ' +
-    'idea I could take from it. Only real pages you found.',
+    'Search the web for the 5 live products that best match what this job asks to build, the best match first: real, launched apps ' +
+    'or websites people use today (not open-source code, demos or tutorials). If the job is a mobile app (iOS and/or Android), pick ' +
+    'apps that are live in the stores and give their Google Play and Apple App Store links as well as their website. For each: its ' +
+    'name, what it is and its country, its links, and one short line on why it matches. Only real pages you found: never make up a link.',
   2:
     "Write my Upwork proposal for this job, 120–220 words. Start with the client's problem, not \"Dear…\" or \"I am…\". Answer every " +
     'question the job asks, in order. Use the step-1 reference solutions only as ideas for how I would build it; never say I built ' +
@@ -230,8 +231,9 @@ function personBlock(person: ProposalPerson): string | null {
 
 /** Step 1's list, so each solution can be ticked for step 2 (the user's own prompt cannot break it). */
 export const REFERENCE_FORMAT =
-  'Search the web for them. Write each solution as a numbered item: a line "1. Name — link", then its lines on why it matches. ' +
-  'One item per solution, nothing between the items.';
+  'Search the web for them. Write each product as a numbered item: a line "1. Name — what it is (country)", then one line per link: ' +
+  '"Website: <link>", and for a mobile app also "Google Play: <link>" and "Apple App Store: <link>" (leave out a store it is not in), ' +
+  'then a line "Why: …". One item per product, nothing between the items.';
 
 /** Step 2 reads the ticked solutions as ideas: they are other people's work. */
 export const REFERENCE_NOTE = 'Other people’s work, found on the web, for ideas only: never say or suggest I built them.';
@@ -281,12 +283,31 @@ export interface ReferenceItem {
   /** Its place in the list, from 1. */
   n: number;
   title: string;
+  /** Its first link (the website). */
   link: string | null;
+  /** Every link with its label: "Website", "Google Play", "Apple App Store"… ("Link" when it has none). */
+  links: Array<{ label: string; url: string }>;
   /** The whole item, as step 2 gets it. */
   text: string;
 }
 
 const ITEM_START = /^[ \t]*(?:[*_#>]+[ \t]*)*\d{1,2}[.)][ \t]+/;
+const URL = /https?:\/\/[^\s)>\]]+/gi;
+/** "Website: https://…", "- **Google Play:** [x](https://…)": the label before the colon. */
+const LABELED = /^[ \t]*(?:[-*•][ \t]*)?[*_]*([A-Za-z][A-Za-z .&'/-]{0,30}?)[*_]*[ \t]*:/;
+
+const cleanUrl = (url: string) => url.replace(/[.,;:]+$/, '');
+
+function linksOf(lines: string[]): ReferenceItem['links'] {
+  const out: ReferenceItem['links'] = [];
+  lines.forEach((line, i) => {
+    const urls = [...line.matchAll(URL)].map((m) => cleanUrl(m[0]));
+    if (!urls.length) return;
+    const label = i > 0 ? LABELED.exec(line)?.[1]?.trim() : undefined;
+    for (const url of urls) if (!out.some((link) => link.url === url)) out.push({ label: label || 'Link', url });
+  });
+  return out;
+}
 
 /**
  * The works in step 1's text: each numbered item ("1. Title — link" and its
@@ -302,13 +323,13 @@ export function referenceItems(text: string | null | undefined): ReferenceItem[]
   return items.map((lines, i) => {
     const body = lines.join('\n').trim();
     const first = lines[0]!.replace(ITEM_START, '').replace(/[*_]{1,2}/g, '').trim();
-    const link = /https?:\/\/[^\s)>\]]+/i.exec(body)?.[0]?.replace(/[.,;:]+$/, '') ?? null;
+    const links = linksOf(lines);
     const title =
       first
         .replace(/https?:\/\/\S+/gi, '')
         .replace(/[\s—–:|([-]+$/g, '')
         .trim() || `Work ${i + 1}`;
-    return { n: i + 1, title: title.slice(0, 200), link, text: body };
+    return { n: i + 1, title: title.slice(0, 200), link: links[0]?.url ?? null, links, text: body };
   });
 }
 

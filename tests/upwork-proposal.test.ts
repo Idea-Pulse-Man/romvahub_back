@@ -23,6 +23,39 @@ const FIVE_WORKS = [
   '5. Landing page — no link',
 ].join('\n');
 
+// A mobile-app job's answer (the user's sample, 2026-12-07): live apps, each with its website and both stores.
+const LIVE_APPS = [
+  '1. Ark — Christian Dating (USA)',
+  '',
+  'Website: https://www.arkdating.app/',
+  '',
+  'Google Play: https://play.google.com/store/apps/details?id=app.ark.dating',
+  '',
+  'Apple App Store: https://apps.apple.com/us/app/ark-christian-dating-app/id1671028117',
+  '',
+  '2. **SALT — Christian Dating (UK)**',
+  '- **Website:** [be-salt.com](https://www.be-salt.com/)',
+  '- Google Play: https://play.google.com/store/apps/details?id=com.besalt.app',
+  'Why: the same swipe-and-match flow.',
+].join('\n');
+
+describe('step 1: live products from the web', () => {
+  it('reads a mobile app’s website and store links, each with its label', () => {
+    const items = referenceItems(LIVE_APPS);
+    expect(items.map((item) => [item.n, item.title, item.link])).toEqual([
+      [1, 'Ark — Christian Dating (USA)', 'https://www.arkdating.app/'],
+      [2, 'SALT — Christian Dating (UK)', 'https://www.be-salt.com/'],
+    ]);
+    expect(items[0]!.links).toEqual([
+      { label: 'Website', url: 'https://www.arkdating.app/' },
+      { label: 'Google Play', url: 'https://play.google.com/store/apps/details?id=app.ark.dating' },
+      { label: 'Apple App Store', url: 'https://apps.apple.com/us/app/ark-christian-dating-app/id1671028117' },
+    ]);
+    expect(items[1]!.links.map((link) => link.label)).toEqual(['Website', 'Google Play']);
+    expect(items[1]!.text).toContain('Why: the same swipe-and-match flow.');
+  });
+});
+
 describe('step 1: five works to tick', () => {
   it('reads each numbered work with its title and link', () => {
     const items = referenceItems(FIVE_WORKS);
@@ -34,6 +67,7 @@ describe('step 1: five works to tick', () => {
       [5, 'Landing page — no link', null],
     ]);
     expect(items[0]!.text).toBe('1. **Sales dashboard** — https://github.com/me/dash\n   Fits: a React dashboard for a sales team.');
+    expect(items[2]!.links).toEqual([{ label: 'Link', url: 'https://example.com/crm' }]);
     expect(pickedReference(FIVE_WORKS, null)).toBe(items[0]!.text);
     expect(pickedReference(FIVE_WORKS, [2, 4])).toBe('2. Shop admin — https://example.com/shop.\n   Fits: charts and tables.\n\n4. Invoice app — https://example.com/invoice');
     expect(pickedReference('None of my projects fits.', [1])).toBe('None of my projects fits.');
@@ -458,8 +492,8 @@ describe('the Proposal tab', () => {
     replies.push(`===BEGIN===\n${FIVE_WORKS}\n===END===`);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[0]!.turns[0]!.text).toContain('Search the web for the 5 existing solutions');
-    expect(asked[0]!.turns[0]!.text).toContain('Write each solution as a numbered item');
+    expect(asked[0]!.turns[0]!.text).toContain('Search the web for the 5 live products');
+    expect(asked[0]!.turns[0]!.text).toContain('Write each product as a numbered item');
     let seen = await proposalOf(id);
     expect(seen.steps[0].items).toHaveLength(5);
     expect(seen.steps[0].picked).toEqual([1]);

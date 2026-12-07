@@ -6,7 +6,9 @@
  * - how the result is read from an answer;
  * - the free check (no AI) of a proposal's text.
  *
- * Step 1 picks from the user's own portfolio only (answer 3a). Step 2 gets the
+ * Step 1 searches the web for public solutions that match the job (since
+ * 2026-12-07, the user's wish: no portfolio); the user ticks one or two, and
+ * step 2 uses them as ideas only, never as the user's own work. Step 2 gets the
  * person the user picked on the job: their name, role and company, never their
  * email, phone or LinkedIn. A "possible" person gives only the company (answer 6a).
  */
@@ -21,13 +23,13 @@ export const STEP_TITLES: Record<ProposalStep, string> = {
 
 export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
   1:
-    'From my portfolio, pick the 5 projects closest to this job, the closest first (fewer if fewer fit). For each: title, link, ' +
-    "one line on why it fits and what to highlight. Use only projects from my portfolio, and never present someone else's work as " +
-    'mine. If none fits, say so.',
+    'Search the web for the 5 existing solutions that best match what this job needs (open-source projects, products, case studies ' +
+    'or write-ups), the best match first. For each: its name, its link, and one or two lines on what it solves for this job and what ' +
+    'idea I could take from it. Only real pages you found.',
   2:
     "Write my Upwork proposal for this job, 120–220 words. Start with the client's problem, not \"Dear…\" or \"I am…\". Answer every " +
-    'question the job asks, in order. Mention the step-1 projects with their links. End with one clear next step. Plain text, no ' +
-    'headings, no emoji.',
+    'question the job asks, in order. Use the step-1 reference solutions only as ideas for how I would build it; never say I built ' +
+    'them. End with one clear next step. Plain text, no headings, no emoji.',
   3:
     'Rewrite this proposal so it reads like I typed it myself: plain words, short and long sentences mixed, no em dashes, no ' +
     '"delve / leverage / I hope this finds you well", no bold, no bullet symbols unless the job asked for a list. Keep every fact, ' +
@@ -96,8 +98,7 @@ export interface StepData {
   reviews?: string | null;
   person?: ProposalPerson | null;
   note?: string | null;
-  portfolio?: PortfolioItem[];
-  /** Step 2: step 1's text. */
+  /** Step 2: the step-1 solutions the user ticked (from the web: ideas, not the user's work). */
   reference?: string | null;
   /** Steps 3 and 4: the text to work on (step 2's, step 3's). */
   before?: string | null;
@@ -227,28 +228,16 @@ function personBlock(person: ProposalPerson): string | null {
   return facts ? `### Who I write to\n${facts}` : null;
 }
 
-function portfolioBlock(items: PortfolioItem[]): string {
-  if (items.length === 0) return '### My portfolio\n(empty: I have not listed any projects yet)';
-  const text = items
-    // Every project (My profile keeps 50 at most): none is left out without a word.
-    .slice(0, 50)
-    .map((item, i) =>
-      [
-        `${i + 1}. ${item.title}`,
-        item.link ? `   Link: ${item.link}` : null,
-        item.description ? `   What I did: ${cut(item.description, 600)}` : null,
-        item.skills.length ? `   Skills: ${item.skills.join(', ')}` : null,
-      ]
-        .filter(Boolean)
-        .join('\n'),
-    )
-    .join('\n');
-  return `### My portfolio\n${text}`;
-}
-
-/** Step 1's list, so each work can be ticked for step 2 (the user's own prompt cannot break it). */
+/** Step 1's list, so each solution can be ticked for step 2 (the user's own prompt cannot break it). */
 export const REFERENCE_FORMAT =
-  'Write each project as a numbered item: a line "1. Title — link", then its lines on why it fits. One item per project, nothing between the items.';
+  'Search the web for them. Write each solution as a numbered item: a line "1. Name — link", then its lines on why it matches. ' +
+  'One item per solution, nothing between the items.';
+
+/** Step 2 reads the ticked solutions as ideas: they are other people's work. */
+export const REFERENCE_NOTE = 'Other people’s work, found on the web, for ideas only: never say or suggest I built them.';
+
+/** How many solutions step 2 may get: the user ticks one or two (the best match is ticked at first). */
+export const PICKS_MAX = 2;
 
 /** How every answer must be given: the result alone, between two lines romva finds. */
 export const ANSWER_FORMAT = 'Answer with the result only, between a line ===BEGIN=== and a line ===END===. Nothing before or after them.';
@@ -257,14 +246,14 @@ export const ANSWER_FORMAT = 'Answer with the result only, between a line ===BEG
 export function proposalQuestion(step: ProposalStep, prompt: string, data: StepData): string {
   const blocks: Array<string | null> = [];
   if (step === 1) {
-    blocks.push(jobBlock(data.job), portfolioBlock(data.portfolio ?? []));
+    blocks.push(jobBlock(data.job));
   } else if (step === 2) {
     blocks.push(
       jobBlock(data.job),
       data.client ? clientBlock(data.client) : null,
       data.person ? personBlock(data.person) : null,
       data.reviews?.trim() ? `### What the client's past freelancers said\n${cut(data.reviews, 4000)}` : null,
-      `### My reference work (step 1)\n${cut(data.reference, 6000) || '(none)'}`,
+      `### Reference solutions from the web (step 1)\n${REFERENCE_NOTE}\n${cut(data.reference, 6000) || '(none)'}`,
       data.note?.trim() ? `### My note for this proposal\n${cut(data.note, 1000)}` : null,
       data.questions?.length ? `### The job's screening questions\n${data.questions.map((q, i) => `Q${i + 1}: ${cut(q, 1000)}`).join('\n')}` : null,
     );
@@ -323,12 +312,21 @@ export function referenceItems(text: string | null | undefined): ReferenceItem[]
   });
 }
 
-/** What step 2 gets from step 1: the works ticked (all when `picks` is null), else the whole text when it is not a list. */
+/** The solutions ticked: `picks`, else (nothing chosen yet) the best match, the first. */
+export function pickedNumbers(items: ReferenceItem[], picks: number[] | null): number[] {
+  if (picks) return items.filter((item) => picks.includes(item.n)).map((item) => item.n);
+  return items.length ? [items[0]!.n] : [];
+}
+
+/** What step 2 gets from step 1: the solutions ticked (the first when `picks` is null), else the whole text when it is not a list. */
 export function pickedReference(text: string | null | undefined, picks: number[] | null): string | null {
   const items = referenceItems(text);
   if (!items.length) return text ?? null;
-  const chosen = picks ? items.filter((item) => picks.includes(item.n)) : items;
-  return chosen.map((item) => item.text).join('\n\n');
+  const chosen = pickedNumbers(items, picks);
+  return items
+    .filter((item) => chosen.includes(item.n))
+    .map((item) => item.text)
+    .join('\n\n');
 }
 
 /** Asked once more when an answer had nothing in it. */

@@ -167,7 +167,8 @@ export function resolveMethods(row: SettingsRow | null): Methods {
       keyId: same && stored['via'] === 'key' && typeof stored['keyId'] === 'string' && UUID.test(stored['keyId']) ? stored['keyId'] : null,
       window: same ? windowOf(ai, obj(stored['window']), base.window) : base.window,
       api: same ? apiOf(ai, obj(stored['api']), base.api) : base.api,
-      webSearch: method === 'proposal1' ? stored['webSearch'] === true : isSearch(method),
+      // Proposal step 1 finds reference solutions on the web: it always searches (2026-12-07).
+      webSearch: method === 'proposal1' || isSearch(method),
       clean: method === 'proposal4' ? cleanOf(stored) : 'ai',
     };
   }

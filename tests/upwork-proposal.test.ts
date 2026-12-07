@@ -34,6 +34,7 @@ describe('step 1: five works to tick', () => {
       [5, 'Landing page — no link', null],
     ]);
     expect(items[0]!.text).toBe('1. **Sales dashboard** — https://github.com/me/dash\n   Fits: a React dashboard for a sales team.');
+    expect(pickedReference(FIVE_WORKS, null)).toBe(items[0]!.text);
     expect(pickedReference(FIVE_WORKS, [2, 4])).toBe('2. Shop admin — https://example.com/shop.\n   Fits: charts and tables.\n\n4. Invoice app — https://example.com/invoice');
     expect(pickedReference('None of my projects fits.', [1])).toBe('None of my projects fits.');
     expect(referenceItems('None fits.')).toEqual([]);
@@ -316,15 +317,16 @@ describe('the Proposal tab', () => {
     await settle(id);
     let seen = await proposalOf(id);
     expect(seen.steps[0]).toMatchObject({ text: '1. Sales dashboard https://github.com/me/dash', status: 'done', via: 'api', site: 'chatgpt', version: 1 });
-    // Step 1 searches only when its switch is on (off by default); the question has the job and the portfolio.
-    expect(asked[0]!.options).toEqual({ webSearch: false });
-    expect(asked[0]!.turns[0]!.text).toContain('### My portfolio\n1. Sales dashboard');
+    // Step 1 always searches the web for reference solutions; the question has the job, never the portfolio.
+    expect(asked[0]!.options).toEqual({ webSearch: true });
+    expect(asked[0]!.turns[0]!.text).toContain('### The job');
+    expect(asked[0]!.turns[0]!.text).not.toContain('portfolio');
 
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/note`).send({ note: 'Say I can start Monday.' }).expect(200);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
     const question2 = asked[1]!.turns[0]!.text;
-    expect(question2).toContain('### My reference work (step 1)\n1. Sales dashboard');
+    expect(question2).toContain('### Reference solutions from the web (step 1)\nOther people’s work, found on the web, for ideas only: never say or suggest I built them.\n1. Sales dashboard');
     expect(question2).toContain('### My note for this proposal\nSay I can start Monday.');
     expect(question2).not.toContain('### Who I write to');
     expect(asked[1]!.options).toEqual({ webSearch: false });
@@ -450,26 +452,28 @@ describe('the Proposal tab', () => {
     await stranger.agent.get(`/api/upwork/jobs/${id}/proposal`).expect(404);
   });
 
-  it('step 1 lists 5 works; the ones ticked (one or more) are all step 2 gets', async () => {
+  it('step 1 lists 5 solutions from the web; the best match is ticked, the user ticks one or two, and only those reach step 2', async () => {
     await onKeys();
     const id = await save();
     replies.push(`===BEGIN===\n${FIVE_WORKS}\n===END===`);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[0]!.turns[0]!.text).toContain('pick the 5 projects closest');
-    expect(asked[0]!.turns[0]!.text).toContain('Write each project as a numbered item');
+    expect(asked[0]!.turns[0]!.text).toContain('Search the web for the 5 existing solutions');
+    expect(asked[0]!.turns[0]!.text).toContain('Write each solution as a numbered item');
     let seen = await proposalOf(id);
     expect(seen.steps[0].items).toHaveLength(5);
-    expect(seen.steps[0].picked).toEqual([1, 2, 3, 4, 5]);
+    expect(seen.steps[0].picked).toEqual([1]);
     expect(seen.steps[1].items).toBeUndefined();
 
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[1]!.turns[0]!.text).toContain('4. Invoice app');
+    expect(asked[1]!.turns[0]!.text).toContain('1. **Sales dashboard**');
+    expect(asked[1]!.turns[0]!.text).not.toContain('Invoice app');
 
     // Ticking changes step 1 for the steps after it.
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [] }).expect(400);
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [9] }).expect(400);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [1, 2, 3] }).expect(400);
     const ticked = await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [3, 1] }).expect(200);
     expect(ticked.body.steps[0]).toMatchObject({ picked: [1, 3], undo: 0 });
     expect(ticked.body.steps[1].outOfDate).toBe(true);
@@ -483,11 +487,11 @@ describe('the Proposal tab', () => {
     seen = await proposalOf(id);
     expect(seen.steps[1].outOfDate).toBe(false);
 
-    // A new step 1: every work is ticked again.
+    // A new step 1: the best match is ticked again.
     replies.push(`===BEGIN===\n${FIVE_WORKS}\n===END===`);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
     await settle(id);
-    expect((await proposalOf(id)).steps[0].picked).toEqual([1, 2, 3, 4, 5]);
+    expect((await proposalOf(id)).steps[0].picked).toEqual([1]);
   });
 
   it('prompts: one’s own per step, Reset to default; and they reach the question', async () => {
@@ -516,10 +520,11 @@ describe('the Proposal tab', () => {
     expect(seen.steps.map((s: { outOfDate: boolean }) => s.outOfDate)).toEqual([false, true, false, false]);
     expect(seen.finalWarnings).toEqual(['Step 2 is out of date: your note changed.']);
 
-    await user.agent.put('/api/upwork/me/prompts').send({ '3': 'Rewrite it plainly.' }).expect(200);
+    await user.agent.put('/api/upwork/me/prompts').send({ '1': 'Find two solutions.', '3': 'Rewrite it plainly.' }).expect(200);
     await user.agent.put('/api/upwork/me/portfolio').send({ items: [{ title: 'New work', link: 'https://new.dev' }] }).expect(200);
     seen = await proposalOf(id);
-    expect(seen.steps[0].staleWhy).toEqual(['your portfolio changed']);
+    // Step 1 is from the web: the portfolio is not what it is made from (2026-12-07).
+    expect(seen.steps[0].staleWhy).toEqual(['its prompt changed']);
     expect(seen.steps[2].staleWhy).toEqual(['its prompt changed']);
     expect(seen.steps[3].staleWhy).toEqual(['your portfolio’s links changed']);
 

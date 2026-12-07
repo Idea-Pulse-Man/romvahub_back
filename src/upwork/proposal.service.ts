@@ -33,7 +33,9 @@ import {
   DEFAULT_PROMPTS,
   proposalCheck,
   proposalQuestion,
+  pickedNumbers,
   pickedReference,
+  PICKS_MAX,
   proposalResult,
   questionsOf,
   referenceItems,
@@ -246,7 +248,8 @@ function currentInputs(step: ProposalStep, ctx: Ctx): Inputs {
   const links = hashOf(allowedLinks(ctx.portfolio));
   switch (step) {
     case 1:
-      return { prompt: prompt(1), job, portfolio: hashOf(ctx.portfolio) };
+      // From the web, not the portfolio (2026-12-07).
+      return { prompt: prompt(1), job };
     case 2:
       return {
         prompt: prompt(2),
@@ -491,8 +494,7 @@ function picksOf(row: StepRow | undefined): number[] | null {
 
 function referenceView(row: StepRow | undefined): { items: ReferenceItem[]; picked: number[] } {
   const items = referenceItems(row?.text);
-  const picks = picksOf(row);
-  return { items, picked: items.filter((item) => !picks || picks.includes(item.n)).map((item) => item.n) };
+  return { items, picked: pickedNumbers(items, picksOf(row)) };
 }
 
 // ------------------------------------------------------------------ the data each step gets
@@ -563,7 +565,6 @@ export function personOf(people: Prisma.JsonValue | null, clientCompany: string 
 function questionFor(step: ProposalStep, rows: Map<number, StepRow>, ctx: Ctx, with4: boolean): string {
   const job = ctx.job;
   const data: StepData = { job: jobOf(job) };
-  if (step === 1) data.portfolio = ctx.portfolio;
   if (step === 2) {
     data.client = clientOf(job);
     data.reviews = job.clientReviewText;
@@ -695,8 +696,8 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
 
 async function runOnKey(link: LinkRow, step: ProposalStep, route: Route & { key: NonNullable<Route['key']> }, runId: string, question: string): Promise<void> {
   const { site, key, level, api } = route;
-  // Steps 2–4 only write: no web search (cheaper, faster). Step 1 searches when its switch is on.
-  const options = { webSearch: step === 1 ? route.webSearch : false };
+  // Step 1 searches the web for reference solutions; steps 2–4 only write: no web search (cheaper, faster).
+  const options = { webSearch: step === 1 };
   try {
     await countRun(route, link.userId);
     const first: Turn[] = [{ role: 'user', text: question }];
@@ -940,18 +941,19 @@ export async function undoStep(actor: UpworkActor, id: string, step: ProposalSte
 
 /** The note for this job's proposal, given to step 2. */
 /**
- * Step 1: ticks the works step 2 writes from (one or more). It is a change of
- * step 1 for the steps after it: step 2 made before is out of date.
+ * Step 1: ticks the solutions step 2 takes ideas from (one or two). It is a
+ * change of step 1 for the steps after it: step 2 made before is out of date.
  */
 export async function savePicks(actor: UpworkActor, id: string, picks: number[]): Promise<ProposalView> {
   const link = await ownLink(actor, id);
   const row = byStep(await stepRows(link.id)).get(1);
   if (row && RUNNING.includes(row.status)) throw new ConflictError('Step 1 is running. Wait for it, or press Stop.');
   const items = referenceItems(row?.text);
-  if (!row || !items.length) throw new BadRequestError('Step 1 has no list of works to pick from.');
+  if (!row || !items.length) throw new BadRequestError('Step 1 has no list of solutions to pick from.');
   const chosen = [...new Set(picks)].filter((n) => items.some((item) => item.n === n)).sort((a, b) => a - b);
-  if (!chosen.length) throw new BadRequestError('Tick at least one work.');
-  const now = picksOf(row) ?? items.map((item) => item.n);
+  if (!chosen.length) throw new BadRequestError('Tick at least one solution.');
+  if (chosen.length > PICKS_MAX) throw new BadRequestError(`Tick ${PICKS_MAX} solutions at most.`);
+  const now = pickedNumbers(items, picksOf(row));
   if (chosen.join(',') === now.join(',')) return view(link, actor.id);
   const version = row.version + 1;
   await prisma.upworkProposalStep.update({

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { takePerson } from '../src/upwork/contact.service.js';
-import { contactQuestion, parseContactAnswer, type JobFacts } from '../src/upwork/questions.js';
+import { contactQuestion, linkedinQuestion, parseContactAnswer, type JobFacts } from '../src/upwork/questions.js';
 import type { UpworkPerson } from '../src/upwork/people.js';
 
 /** "Syed in Whitby, Canada": the job shows only a first name and a place (the 2026-12-07 case). */
@@ -85,5 +85,17 @@ describe('Find contact info with only a name and a place', () => {
     const person = card();
     takePerson(person, parseContactAnswer(JSON.stringify({ name: 'Ahmed Khan', linkedin: { value: 'https://www.linkedin.com/in/ahmed-khan', source: '' } }))!, true);
     expect(person).toMatchObject({ name: 'Syed', linkedin: null, match: 'strong' });
+  });
+});
+
+describe('a personal account ("Individual client", 2026-12-07)', () => {
+  const mike: JobFacts = { ...job, name: 'Mike', city: 'St Petersburg', country: 'United States', companySize: 'Individual client', reviews: 'Thanks Mike L.' };
+  it('asks to find the person themself, not stop at "no company"', () => {
+    expect(linkedinQuestion(mike)).toContain('a PERSONAL account, not a company account. That is no reason to stop');
+    expect(linkedinQuestion(mike)).not.toContain('This is the hard case.');
+    const person = { name: 'Mike Lancia', title: 'Founder', company: 'Zyntra', linkedin: null };
+    expect(contactQuestion(mike, person)).toContain('PERSONAL account');
+    // A company account says nothing of it.
+    expect(linkedinQuestion({ ...mike, companySize: 'Small company (2-9 people)' })).not.toContain('PERSONAL account');
   });
 });

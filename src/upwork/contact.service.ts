@@ -763,7 +763,7 @@ export async function applyDetails(
   await endContact(target, {
     status,
     // The warning about AI details is on My profile, not on each job.
-    message: changed ? null : `${AI_NAMES[site]} found nothing new.`,
+    message: changed ? null : reachable(before) ? `${AI_NAMES[site]} found nothing new.` : `${AI_NAMES[site]} found no contact details on a public page.`,
     by,
     contact,
     found: details,

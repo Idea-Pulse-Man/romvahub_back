@@ -106,8 +106,24 @@ export function questionData(question: string): Record<string, unknown> | null {
   }
 }
 
+/** Upwork's "Individual client": the client hires with a personal account, not a company's. */
+export const isPersonalAccount = (job: Pick<JobFacts, 'companySize'>) => /^\s*individual\b/i.test(job.companySize ?? '');
+
+/** For a personal account: the person is looked for, not a company (Find people and Find contact info). */
+const PERSONAL_ACCOUNT =
+  'Upwork marks this client "Individual client" (company_size): a PERSONAL account, not a company account. That is no reason to stop: find the person themself. Search their own name with the place and the clues in the job and the reviews: their own LinkedIn profile, their own or their business’s website, social profiles (X, Instagram, Facebook, YouTube), press, podcasts, interviews and directories. They may still own a business (a founder or owner who hires in their own name): then that business is theirs. Their personal email and phone count when a public page shows them.';
+
 /** What the job gives to start from: a website, a company, or only a name and a place. */
 function startFrom(job: JobFacts): string[] {
+  if (isPersonalAccount(job) && !job.website && !job.company) {
+    return [
+      PERSONAL_ACCOUNT,
+      '- First look for clues in the description and the reviews: a full name or last initial ("Mike L."), a brand, app, shop, product or domain name.',
+      '- Search, for example: "<name> <city>", "<name> <city> <kind of work the job is about>", "<name> site:linkedin.com/in <city>", and the job itself on other sites (job boards that copy Upwork jobs).',
+      '- Leave out developers, designers and freelancers who only share the name: the client pays for this work.',
+      '- Give up to 5 candidates, the most likely first. "strong" only when a page clearly ties them to this client.',
+    ];
+  }
   if (job.website) {
     return [
       'The client’s website is known ("website" in the job data). Start there: read its About, Team, Contact and Imprint pages for the owner, founder or CEO, the team’s names, the email and the phone. Then find the company’s LinkedIn page and the people’s LinkedIn profiles.',
@@ -252,6 +268,7 @@ export function contactQuestion(job: JobFacts, person: PersonFacts | null): stri
           ? 'Find public contact details of this person: email, phone and LinkedIn, and their company’s own email, phone and LinkedIn page.'
           : 'Find public contact details of the client who posted this Upwork job, or of the owner, CEO or co-founder of the client’s company: email, phone and LinkedIn, and the company’s own email, phone and LinkedIn page.',
         'The client HIRES on Upwork: a business person (an owner, founder, CEO, manager, agent or entrepreneur), not a developer. Read the job description, "about_the_client" and "client_reviews" for clues: names, a company, brand, app or domain name, the industry, and what the business does.',
+        ...(isPersonalAccount(job) ? [PERSONAL_ACCOUNT] : []),
         ...(hard
           ? [
               `Only a name and a place are known (no company, no website, no LinkedIn). Do not give up early: from the job description, work out what kind of business ${who} runs, then search for the most likely BUSINESS person with that name in that city and country whose work fits the job: "<name> <city> <kind of business> site:linkedin.com/in", "<name> <city> owner", "<name> <country> <industry>". Also look for the job itself on other sites (job boards that copy Upwork jobs) for more clues.`,

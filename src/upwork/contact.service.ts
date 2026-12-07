@@ -213,6 +213,8 @@ interface Search {
   key: UsedKey | null;
   /** The key was refused, or its credits are gone (Telegram was told). */
   keyFailed?: boolean;
+  /** Why the service found nothing (shown with "not found"). */
+  note?: string;
 }
 
 function add(contact: UpworkContact, source: string) {
@@ -224,9 +226,10 @@ function add(contact: UpworkContact, source: string) {
  * Every email and phone found is kept (5 each). `newest`: what this service found becomes the
  * email and phone shown (Prospeo: a phone comes with its email), the ones known before stay in the lists.
  */
-function take(search: Search, person: Partial<FoundPerson> & { name: string }, source: string, newest = false) {
+function take(search: Search, person: Partial<FoundPerson> & { name: string }, source: string, newest = false, samePerson = false) {
   const c = search.contact;
-  if (c.name && !sameName(c.name, person.name)) return false;
+  // `samePerson`: found by the person's own LinkedIn, so it is them whatever the name says.
+  if (!samePerson && c.name && !sameName(c.name, person.name)) return false;
   const before = { email: c.email, phone: c.phone };
   c.name ??= person.name;
   c.title ??= person.title ?? null;
@@ -317,6 +320,8 @@ function missing(service: ContactService, search: Search, where: { domain: strin
   const c = search.contact;
   const name = search.person?.name ?? c.name ?? search.lookup.name;
   if (service === 'prospeo') {
+    // Their LinkedIn is all Prospeo needs.
+    if (c.linkedin) return null;
     if (!isFullName(name)) return 'Prospeo needs a person’s full name. Find LinkedIn first, or use Icypeas or Hunter.';
     if (!where.domain && !where.company && !c.linkedin) return 'Prospeo needs the person’s company or LinkedIn.';
     return null;
@@ -379,6 +384,7 @@ async function serviceStep(
       return;
     }
     case 'prospeo': {
+      const problemsBefore = search.problems.length;
       const person = await attempt(search, userId, 'prospeo', () =>
         prospeoPerson(
           key,
@@ -387,7 +393,16 @@ async function serviceStep(
         ),
       );
       // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
-      if (person && (person.phone || person.email || person.linkedin)) take(search, person, 'Prospeo', true);
+      const byLinkedin = Boolean(c.linkedin);
+      const got = person && (person.phone || person.email || person.linkedin) && take(search, person, 'Prospeo', true, byLinkedin);
+      if (!got && search.problems.length === problemsBefore) {
+        const asked = byLinkedin ? 'this LinkedIn' : [name, where.domain ?? where.company].filter(Boolean).join(' at ');
+        search.note = !person
+          ? `Prospeo has no ${owned.finds === 'phone' ? 'mobile (the key is set to Phone)' : 'match'} for ${asked}.`
+          : person.email || person.phone
+            ? `Prospeo found ${person.name}, not this person: nothing taken.`
+            : `Prospeo found ${person.name}, without an email or phone.`;
+      }
       return;
     }
   }
@@ -784,16 +799,17 @@ async function runService(
     }
     const found = reachable(search.contact);
     const problems = search.problems.join(' ') || null;
+    const said = [problems, search.note].filter(Boolean).join(' ') || null;
     status ??= found ? 'found' : problems ? 'failed' : 'not_found';
     if (status !== 'found' && found) status = 'found';
     if (status !== 'found' && reachable(before)) {
-      await endContact(target, { status: 'found', message: ['Nothing new was found.', message ?? problems].filter(Boolean).join(' '), by: service });
+      await endContact(target, { status: 'found', message: ['Nothing new was found.', message ?? said].filter(Boolean).join(' '), by: service });
       await searchEnded(userId, target.jobId, 'contact', 'found');
       return;
     }
     await endContact(target, {
       status,
-      message: message ?? problems,
+      message: message ?? said,
       by: service,
       contact: keepManual(before, search.contact),
     });

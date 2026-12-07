@@ -239,6 +239,39 @@ describe('Find contact info', () => {
     expect(JSON.stringify(failed)).not.toContain('test-key');
   });
 
+  it('Prospeo: a person with only a first name and a LinkedIn is looked up by the LinkedIn alone', async () => {
+    await giveKey(user.id, 'prospeo');
+    const id = await addJob({ clientName: 'Matt' });
+    const jobId = await jobOf(id);
+    await prisma.upworkJob.update({
+      where: { id: jobId },
+      data: {
+        people: [
+          {
+            id: 'matt', name: 'Matt', title: 'Job poster', company: null, location: null, linkedin: 'https://www.linkedin.com/in/realmattschmitt',
+            match: 'strong', reason: 'job poster', source: null, foundBy: 'ChatGPT', right: true, addedAt: new Date().toISOString(),
+            contact: { status: 'none', message: null, at: null, by: null, info: null },
+          },
+        ],
+      },
+    });
+    const findMatt = async () => {
+      await (await startContact(user.id, jobId, { service: 'prospeo', personId: 'matt' })).done;
+      return (await view(id)).people[0].contact;
+    };
+    answers['api.prospeo.io/enrich-person'] = {
+      body: { error: false, person: { full_name: 'Matt Schmitt', email: { status: 'VERIFIED', revealed: true, email: 'matt@schmittco.com' } } },
+    };
+    const found = await findMatt();
+    expect(sent['api.prospeo.io/enrich-person']).toEqual({ data: { linkedin_url: 'https://www.linkedin.com/in/realmattschmitt' } });
+    expect(found).toMatchObject({ status: 'found', info: { name: 'Matt', email: 'matt@schmittco.com', sources: ['Prospeo'] } });
+
+    // No match: it says so, and what was asked.
+    answers['api.prospeo.io/enrich-person'] = { status: 400, body: { error: true, error_code: 'NO_MATCH' } };
+    const none = await findMatt();
+    expect(none.message).toContain('Prospeo has no match for this LinkedIn.');
+  });
+
   it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile; keeps every email and phone', async () => {
     const key = await giveKey(user.id, 'prospeo');
     const id = await addJob();

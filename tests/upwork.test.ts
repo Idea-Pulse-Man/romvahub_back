@@ -185,6 +185,32 @@ describe('Upwork jobs', () => {
     await a.agent.get('/api/upwork/users').expect(403);
   });
 
+  it('moves an applied job from the Jobs tab to the Applied tab, and back', async () => {
+    const bidder = await upworkUser();
+    const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('11'), job('12')] }).expect(200);
+    const [x] = saved.body.jobs.map((j: { id: string }) => j.id);
+
+    await bidder.agent.patch(`/api/upwork/jobs/${x}`).send({ status: 'applied' }).expect(200);
+    const jobsTab = await bidder.agent.get('/api/upwork/jobs?applied=false').expect(200);
+    expect(jobsTab.body).toMatchObject({ total: 1, appliedCount: 1 });
+    expect(jobsTab.body.items[0].id).not.toBe(x);
+    const appliedTab = await bidder.agent.get('/api/upwork/jobs?applied=true').expect(200);
+    expect(appliedTab.body.total).toBe(1);
+    expect(appliedTab.body.items[0].id).toBe(x);
+    // A status picked in the Filter wins over the Jobs tab; no tab: every status.
+    expect((await bidder.agent.get('/api/upwork/jobs?applied=false&status=applied').expect(200)).body.total).toBe(1);
+    expect((await bidder.agent.get('/api/upwork/jobs').expect(200)).body.total).toBe(2);
+    // An applied job in the Trash is in the Trash only.
+    await bidder.agent.delete(`/api/upwork/jobs/${x}`).expect(204);
+    const after = await bidder.agent.get('/api/upwork/jobs?applied=true').expect(200);
+    expect(after.body).toMatchObject({ total: 0, appliedCount: 0, trashCount: 1 });
+    expect((await bidder.agent.get('/api/upwork/jobs?trash=true&applied=true').expect(200)).body.total).toBe(1);
+    await bidder.agent.post('/api/upwork/jobs/restore').send({ ids: [x] }).expect(200);
+
+    await bidder.agent.patch(`/api/upwork/jobs/${x}`).send({ status: 'new' }).expect(200);
+    expect((await bidder.agent.get('/api/upwork/jobs?applied=false').expect(200)).body.total).toBe(2);
+  });
+
   it('moves deleted jobs to the Trash, puts them back, and deletes them for good', async () => {
     const bidder = await upworkUser();
     const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('3'), job('4'), job('5')] }).expect(200);

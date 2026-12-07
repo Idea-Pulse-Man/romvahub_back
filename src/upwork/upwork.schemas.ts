@@ -137,6 +137,11 @@ export const ListUpworkJobsQuerySchema = z.object({
   userId: z.uuid().optional(),
   /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
   trash: z.enum(['true', 'false']).optional(),
+  /**
+   * The list's tabs: `true` only the Applied jobs (the Applied tab), `false` all but them (the Jobs tab).
+   * A `status` asked for wins over `false`. Unset: every status. The Trash holds every status.
+   */
+  applied: z.enum(['true', 'false']).optional(),
   /** Every column header of the list sorts (`newest`: the "#" column, the order the jobs were saved in). */
   sort: z.enum(UPWORK_SORTS).default('newest'),
   /** A header clicked once more: the other way round. Unset: each sort's own way (UPWORK_SORT_DIR). */

@@ -458,6 +458,9 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     ...(query.status ? { status: query.status.toUpperCase() as 'NEW' } : {}),
     job,
   };
+  // The Applied tab: only Applied jobs; the Jobs tab: all but them (a status asked for wins).
+  if (!trash && query.applied === 'true') where.status = 'APPLIED';
+  else if (!trash && query.applied === 'false' && !query.status) where.status = { not: 'APPLIED' };
   if (query.from || query.to) {
     where.createdAt = {
       ...(query.from ? { gte: zonedMidnight(query.from, query.tz) } : {}),
@@ -508,9 +511,10 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
   const orderBy = byColumn[sort] ?? (trash ? [{ deletedAt: 'desc' as const }, ...newest] : newest);
   const skip = (query.page - 1) * query.pageSize;
 
-  const [total, trashCount, rows] = await Promise.all([
+  const [total, trashCount, appliedCount, rows] = await Promise.all([
     prisma.upworkJobUser.count({ where }),
     prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: { not: null } } }),
+    prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: null, status: 'APPLIED' } }),
     COMPUTED_SORTS.has(sort)
       ? computedPage(where, sort, way, skip, query.pageSize)
       : prisma.upworkJobUser.findMany({ where, orderBy, include, skip, take: query.pageSize }),
@@ -520,6 +524,7 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     items: rows.map((row) => toJob(row, { full: false })),
     total,
     trashCount,
+    appliedCount,
     trashDays: TRASH_DAYS,
     page: query.page,
     pageSize: query.pageSize,

@@ -203,7 +203,7 @@ export async function prospeoPerson(
     linkedin: string | null;
   },
   finds: 'email' | 'phone' = 'email',
-): Promise<FoundPerson | null> {
+): Promise<(FoundPerson & { noEmail?: 'none' | 'hidden' }) | null> {
   const data = who.linkedin
     ? { linkedin_url: who.linkedin }
     : { full_name: who.name, ...(who.domain ? { company_website: who.domain } : who.company ? { company_name: who.company } : {}) };
@@ -233,7 +233,10 @@ export async function prospeoPerson(
   };
   const phone = shown(mobile, 'mobile_international') ?? shown(mobile, 'mobile');
   const address = shown(email, 'email');
+  // No email: Prospeo has none (UNAVAILABLE), or has one it did not reveal (VERIFIED, hidden or with stars).
+  const noEmail = address ? undefined : str(email['status'])?.toUpperCase() === 'VERIFIED' ? ('hidden' as const) : ('none' as const);
   return {
+    ...(noEmail ? { noEmail } : {}),
     name,
     title: str(person['current_job_title'], 100),
     phone: phone ? goodPhone(phone) : null,

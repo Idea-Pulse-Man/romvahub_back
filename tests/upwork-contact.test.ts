@@ -334,6 +334,12 @@ describe('Find contact info', () => {
     expect(second.info.phone).toBe('+1 404-555-0188');
     expect(second.info.phones).toEqual(['+1 404-555-0188', '+1 404-555-0177']);
     expect(second.info.email).toBe('jd@appsbuiltwithai.com');
+    // The phone came without an email: the card says Prospeo had none, so it is not taken for one lost here.
+    expect(second.message).toContain('Prospeo has no email for Jane Doe (only the phone).');
+
+    prospeo({ mobile: { revealed: true, mobile_international: '+1 404-555-0199' }, email: { status: 'VERIFIED', revealed: false } });
+    const hidden = await find(id, { service: 'prospeo', again: true });
+    expect(hidden.message).toContain('Prospeo has an email for Jane Doe but did not reveal it.');
   });
 
   it('sets what a Prospeo key finds only for a saved Prospeo key', async () => {

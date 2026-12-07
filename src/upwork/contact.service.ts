@@ -404,6 +404,12 @@ async function serviceStep(
           : person.email || person.phone
             ? `Prospeo found ${person.name}, not this person: nothing taken.`
             : `Prospeo found ${person.name}, without an email or phone.`;
+      } else if (got && !person.email && person.noEmail) {
+        // The phone came without an email: say whose fault, so it is not taken for a lost one.
+        search.note =
+          person.noEmail === 'hidden'
+            ? `Prospeo has an email for ${person.name} but did not reveal it.`
+            : `Prospeo has no email for ${person.name}${person.phone ? ' (only the phone)' : ''}.`;
       }
       return;
     }

@@ -184,6 +184,16 @@ export async function webSearch(key: string, query: string, domains?: string[]):
 
 // ------------------------------------------------------------------ Prospeo
 
+/** What Prospeo says besides the contact details. */
+export interface ProspeoExtra {
+  /** No email: Prospeo has none, or has one it did not reveal. */
+  noEmail?: 'none' | 'hidden';
+  /** Where the person works now, as Prospeo says (the first is shown). */
+  employer: string | null;
+  /** Every current company name and website Prospeo gives, to compare with the job's company. */
+  employers: string[];
+}
+
 /**
  * One person, as the key is set: `email` — the email only, 1 credit; `phone` —
  * only a person with a mobile (Prospeo's only_verified_mobile), 10 credits, the
@@ -203,7 +213,7 @@ export async function prospeoPerson(
     linkedin: string | null;
   },
   finds: 'email' | 'phone' = 'email',
-): Promise<(FoundPerson & { noEmail?: 'none' | 'hidden' }) | null> {
+): Promise<(FoundPerson & ProspeoExtra) | null> {
   const data = who.linkedin
     ? { linkedin_url: who.linkedin }
     : { full_name: who.name, ...(who.domain ? { company_website: who.domain } : who.company ? { company_name: who.company } : {}) };
@@ -235,8 +245,16 @@ export async function prospeoPerson(
   const address = shown(email, 'email');
   // No email: Prospeo has none (UNAVAILABLE), or has one it did not reveal (VERIFIED, hidden or with stars).
   const noEmail = address ? undefined : str(email['status'])?.toUpperCase() === 'VERIFIED' ? ('hidden' as const) : ('none' as const);
+  // The current company (null: no current job), and every current job's company.
+  const company = obj(body['company']);
+  const current = list(person['job_history'])
+    .filter((job) => job['current'] === true)
+    .map((job) => str(job['company_name']));
+  const employers = [...new Set([str(company['name']), ...current, str(company['domain']), str(company['website'])].filter((v): v is string => Boolean(v)))];
   return {
     ...(noEmail ? { noEmail } : {}),
+    employer: str(company['name']) ?? current.find(Boolean) ?? null,
+    employers,
     name,
     title: str(person['current_job_title'], 100),
     phone: phone ? goodPhone(phone) : null,

@@ -19,7 +19,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
-import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite } from './contact-text.js';
+import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { contactInEnglish, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
@@ -132,15 +132,16 @@ function clientPeople(row: { clientName: string | null; clientNames: string[] },
  * have it too.
  */
 export function clientCompany(
-  row: { description: string; clientCompany: string | null },
+  row: { description: string; clientCompany: string | null; title?: string | null },
   found: { company: string | null; website: string | null; sure: boolean; mode: string } | null,
 ) {
   const typed = found?.mode === 'manual' ? found : null;
   const sure = found?.sure ? found : null;
-  const site = ownWebsite(row.description, row.clientCompany);
+  const own = realCompany(row.clientCompany, row.title);
+  const site = ownWebsite(row.description, own);
   return {
     company:
-      typed?.company || row.clientCompany || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
+      typed?.company || own || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
     website: domainOf(typed?.website) || site || domainOf(sure?.website) || null,
   };
 }
@@ -318,7 +319,7 @@ function scraped(job: UpworkJobInput) {
     clientMemberSince: job.clientMemberSince ?? null,
     clientName: job.clientName || null,
     clientNames: job.clientNames ?? [],
-    clientCompany: job.clientCompany || null,
+    clientCompany: realCompany(job.clientCompany, job.title),
     clientAvgHourly: job.clientAvgHourly ?? null,
     clientHours: job.clientHours ?? null,
     clientIndustry: job.clientIndustry || null,

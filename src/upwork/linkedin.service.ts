@@ -36,7 +36,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { clientKey } from './client-key.js';
 import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Started } from './contact.service.js';
-import { clientNames, EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
+import { clientNames, EMPTY_CONTACT, realCompany, withAll, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
 import { addPeople, byText, isRunning, peopleJson, peopleOf, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
@@ -173,7 +173,9 @@ async function fillFromAnswer(job: JobRow, answer: PeopleAnswer): Promise<void> 
     data.clientName = poster;
     if (job.clientNames.length === 0) data.clientNames = [poster];
   }
-  if (!job.clientCompany && client.company) data.clientCompany = client.company.slice(0, 100);
+  // Not the job's title or "Individual": an AI may give those as the company.
+  const company = realCompany(client.company, job.title);
+  if (!realCompany(job.clientCompany, job.title) && company) data.clientCompany = company.slice(0, 100);
   if (!job.clientCity && client.city) data.clientCity = client.city.slice(0, 100);
   if (!job.clientCountry && client.country) data.clientCountry = client.country.slice(0, 100);
   if (Object.keys(data).length === 0) return;
@@ -192,7 +194,7 @@ export function roleOfTitle(title: string | null | undefined): PersonRole | null
   return null;
 }
 
-type PosterJob = { url: string; clientCompany: string | null; clientCity: string | null; clientCountry: string | null };
+type PosterJob = { url: string; title: string; clientCompany: string | null; clientCity: string | null; clientCountry: string | null };
 
 /** One of the client's people from the job page, as a person of the job. */
 function posterProfile(job: PosterJob, name: string): FoundProfile {
@@ -200,7 +202,7 @@ function posterProfile(job: PosterJob, name: string): FoundProfile {
     name,
     title: null,
     role: 'poster',
-    company: job.clientCompany,
+    company: realCompany(job.clientCompany, job.title),
     location: [job.clientCity, job.clientCountry].filter(Boolean).join(', ') || null,
     linkedin: null,
     email: null,
@@ -247,7 +249,7 @@ export async function findWithoutAi(jobId: string): Promise<void> {
         name: person.name,
         title: person.title,
         role,
-        company: website?.companyName ?? job.clientCompany,
+        company: website?.companyName ?? realCompany(job.clientCompany, job.title),
         location: null,
         linkedin: person.linkedin,
         email: person.email,
@@ -435,7 +437,7 @@ function factsOfInput(job: UpworkJobInput): JobFacts {
   const description = job.description ?? '';
   const { domain, company } = resolveLookup({
     name: job.clientName ?? null,
-    company: job.clientCompany ?? null,
+    company: realCompany(job.clientCompany, job.title),
     website: null,
     city: job.clientCity ?? null,
     country: job.clientCountry ?? null,
@@ -510,6 +512,7 @@ async function quickFindPlan(userId: string, job: UpworkJobInput): Promise<Quick
   const key = clientKey({
     description: facts.description,
     clientCompany: job.clientCompany ?? null,
+    title: job.title ?? null,
     clientName: job.clientName ?? null,
     clientCity: job.clientCity ?? null,
     clientCountry: job.clientCountry ?? null,

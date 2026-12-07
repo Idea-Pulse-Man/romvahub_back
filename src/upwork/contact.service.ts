@@ -40,6 +40,7 @@ import {
   isSharedHost,
   linkedinUrl,
   ownWebsite,
+  realCompany,
   samePhone,
   squash,
   squashCompany,
@@ -147,7 +148,7 @@ export function lookupOf(job: JobRow): Lookup {
   const manual = typed?.mode === 'manual' ? typed : null;
   return {
     name: manual?.name ?? job.clientName,
-    company: manual?.company ?? job.clientCompany,
+    company: manual?.company ?? realCompany(job.clientCompany, job.title),
     website: manual?.website ?? null,
     city: job.clientCity,
     country: job.clientCountry,
@@ -317,6 +318,21 @@ async function tavilyStep(search: Search, userId: string, key: string, where: { 
   }
 }
 
+/**
+ * Prospeo's companies for a person (names, websites) include the job's company:
+ * the same website, or the same name, one within the other ("Sterling Consulting"
+ * in "Sterling Consulting Group").
+ */
+export function worksAt(employers: string[], where: { domain: string | null; company: string | null }): boolean {
+  const wanted = [squashCompany(where.company), where.domain ? domainName(where.domain) : ''].filter((w) => w.length >= 3);
+  return employers.some((employer) => {
+    const site = /\s/.test(employer.trim()) ? null : domainOf(employer);
+    if (site && where.domain && (site === where.domain || domainName(site) === domainName(where.domain))) return true;
+    const names = [squashCompany(employer), ...(site ? [domainName(site)] : [])].filter((n) => n.length >= 3);
+    return names.some((n) => wanted.some((w) => n === w || (n.length >= 4 && w.includes(n)) || (w.length >= 4 && n.includes(w))));
+  });
+}
+
 /** Why a service has nothing to look with (no credit is spent then), or null. */
 function missing(service: ContactService, search: Search, where: { domain: string | null; company: string | null }): string | null {
   const c = search.contact;
@@ -387,24 +403,46 @@ async function serviceStep(
     }
     case 'prospeo': {
       const problemsBefore = search.problems.length;
-      const person = await attempt(search, userId, 'prospeo', () =>
-        prospeoPerson(
-          key,
-          { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin: c.linkedin },
-          owned.finds,
-        ),
-      );
-      // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
+      const ask = (linkedin: string | null) =>
+        attempt(search, userId, 'prospeo', () =>
+          prospeoPerson(key, { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin }, owned.finds),
+        );
       const byLinkedin = Boolean(c.linkedin);
-      const got = person && (person.phone || person.email || person.linkedin) && take(search, person, 'Prospeo', true, byLinkedin);
+      // Prospeo looks again now: its old doubt, if any, goes.
+      c.warning = null;
+      let person = await ask(c.linkedin);
+      let byName = false;
+      const at = where.company ?? where.domain;
+      // The LinkedIn unknown to Prospeo: the full name at the job's company instead (no match costs nothing).
+      if (byLinkedin && !person && search.problems.length === problemsBefore && isFullName(name) && at) {
+        const other = await ask(null);
+        if (other) {
+          person = other;
+          byName = true;
+          if (other.linkedin && c.linkedin && other.linkedin.toLowerCase() !== c.linkedin.toLowerCase() && sameName(other.name, name)) {
+            c.warning = `Prospeo does not know this LinkedIn, but found ${other.name} at ${other.employer ?? at} with another LinkedIn: ${other.linkedin}. Check which one is right.`;
+          }
+        }
+      } else if (byLinkedin && person && at && person.employers.length && !worksAt(person.employers, where)) {
+        // Found by the LinkedIn, but working somewhere else: maybe another person with the same name.
+        c.warning = `Prospeo says this LinkedIn is ${person.name} at ${person.employer ?? person.employers[0]}, not ${at}. It may be another person.`;
+      }
+      // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
+      const sameAsAsked = byLinkedin && !byName;
+      const got = person && (person.phone || person.email || person.linkedin) && take(search, person, 'Prospeo', true, sameAsAsked);
+      if (got && byName && !search.note) search.note = `Prospeo does not know this LinkedIn: found by the name at ${at}.`;
       if (!got && search.problems.length === problemsBefore) {
-        const asked = byLinkedin ? 'this LinkedIn' : [name, where.domain ?? where.company].filter(Boolean).join(' at ');
+        const asked = byName || (byLinkedin && isFullName(name) && at)
+          ? `this LinkedIn, nor for ${name} at ${at}`
+          : byLinkedin
+            ? 'this LinkedIn'
+            : [name, where.domain ?? where.company].filter(Boolean).join(' at ');
         search.note = !person
           ? `Prospeo has no ${owned.finds === 'phone' ? 'mobile (the key is set to Phone)' : 'match'} for ${asked}.`
           : person.email || person.phone
             ? `Prospeo found ${person.name}, not this person: nothing taken.`
             : `Prospeo found ${person.name}, without an email or phone.`;
-      } else if (got && !person.email && person.noEmail) {
+      } else if (got && person && !person.email && person.noEmail) {
         // The phone came without an email: say whose fault, so it is not taken for a lost one.
         search.note =
           person.noEmail === 'hidden'

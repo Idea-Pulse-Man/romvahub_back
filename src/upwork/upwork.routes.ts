@@ -98,6 +98,7 @@ import { modelsForUser } from '../ai/key-models.js';
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
  *   POST   /jobs/purge     { ids } deletes jobs in the Trash for good, now
+ *   POST   /jobs/delete-forever { ids } deletes jobs for good, now, in the Trash or not (no Trash)
  *   GET    /dashboard      the Upwork Dashboard's numbers
  *   GET    /users          (Upwork Admin) the users to filter by
  *   GET    /token          with an Upwork token (betaU): whose it is, until when it works
@@ -180,6 +181,11 @@ upworkRouter.post('/jobs/restore', validate({ body: DeleteUpworkJobsSchema }), a
 upworkRouter.post('/jobs/purge', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
   const { ids } = (req as ValidatedRequest<DeleteUpworkJobsInput>).valid.body;
   res.json(await upwork.purgeJobs(actor(req), ids));
+});
+
+upworkRouter.post('/jobs/delete-forever', validate({ body: DeleteUpworkJobsSchema }), async (req, res) => {
+  const { ids } = (req as ValidatedRequest<DeleteUpworkJobsInput>).valid.body;
+  res.json(await upwork.purgeJobs(actor(req), ids, { anywhere: true }));
 });
 
 upworkRouter.get('/jobs/:id', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {

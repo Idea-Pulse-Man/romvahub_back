@@ -225,6 +225,11 @@ describe('Upwork jobs', () => {
     // The job went with its last user; the others stay.
     expect(await prisma.upworkJob.count({ where: { upworkId: job('5').upworkId } })).toBe(0);
     expect(await prisma.upworkJob.count({ where: { upworkId: job('4').upworkId } })).toBe(1);
+
+    // Delete forever: for good, now, without the Trash.
+    const forever = await bidder.agent.post('/api/upwork/jobs/delete-forever').send({ ids: [y] }).expect(200);
+    expect(forever.body.deleted).toBe(1);
+    expect(await prisma.upworkJobUser.count({ where: { id: y } })).toBe(0);
   });
 
   it('removes jobs from the Trash for good after 5 days', async () => {

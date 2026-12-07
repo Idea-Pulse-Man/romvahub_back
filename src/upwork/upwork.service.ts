@@ -608,9 +608,12 @@ export async function removeOrphans(jobIds?: string[]): Promise<number> {
   return count;
 }
 
-/** Deletes the user's copies in the Trash for good, now (no archive), and a job with its last copy. */
-export async function purgeJobs(actor: UpworkActor, ids: string[]) {
-  const where = { ...owned(actor, ids), deletedAt: { not: null } };
+/**
+ * Deletes the user's copies in the Trash for good, now (no archive), and a job with its last copy.
+ * `anywhere`: also copies that are not in the Trash ("Delete forever": they skip the Trash).
+ */
+export async function purgeJobs(actor: UpworkActor, ids: string[], { anywhere = false } = {}) {
+  const where = { ...owned(actor, ids), ...(anywhere ? {} : { deletedAt: { not: null } }) };
   const jobs = await prisma.upworkJobUser.findMany({ where, select: { id: true, jobId: true, userId: true } });
   const { count } = await prisma.upworkJobUser.deleteMany({ where });
   await removeOrphans(jobs.map((row) => row.jobId));

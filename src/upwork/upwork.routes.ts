@@ -12,7 +12,15 @@ import {
   FindAllContactsSchema,
   FindContactSchema,
   FindLinkedinSchema,
+  GenerateStepSchema,
+  KeyCapSchema,
   KeyParamsSchema,
+  MethodsSchema,
+  PortfolioSchema,
+  PromptsSchema,
+  ProposalNoteSchema,
+  ProposalStepParamsSchema,
+  StepTextSchema,
   ListUpworkJobsQuerySchema,
   MarkPersonSchema,
   MyUpworkSchema,
@@ -58,6 +66,9 @@ import { openStream } from './live.js';
 import * as telegram from '../telegram/upwork-alerts.js';
 import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
 import { modelsForUser } from '../ai/key-models.js';
+import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type MethodInput } from './methods.js';
+import * as proposal from './proposal.service.js';
+import type { PortfolioItem } from './proposal-text.js';
 
 /**
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
@@ -273,6 +284,53 @@ upworkRouter.put(
   },
 );
 
+// ------------------------------------------------------------------ the Proposal tab (UPWORK-PROPOSAL-PLAN.md)
+
+type StepParams = { id: string; step: number };
+
+/** A started run: the page hands `task` (a window run) to betaU. A run on a key goes on here. */
+const startedView = ({ view, task }: proposal.ProposalStarted) => ({ ...view, task });
+
+upworkRouter.get('/jobs/:id/proposal', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await proposal.getProposal(actor(req), valid.params.id));
+});
+
+upworkRouter.post('/jobs/:id/proposal/run-all', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(startedView(await proposal.runAll(actor(req), valid.params.id)));
+});
+
+upworkRouter.post('/jobs/:id/proposal/stop', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await proposal.stopProposal(actor(req), valid.params.id));
+});
+
+upworkRouter.put('/jobs/:id/proposal/note', validate({ params: UpworkJobIdParamsSchema, body: ProposalNoteSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ note: string | null }, { id: string }>;
+  res.json(await proposal.saveNote(actor(req), valid.params.id, valid.body.note));
+});
+
+upworkRouter.post(
+  '/jobs/:id/proposal/:step/generate',
+  validate({ params: ProposalStepParamsSchema, body: GenerateStepSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<z.infer<typeof GenerateStepSchema>, StepParams>;
+    const step = proposal.stepOf(valid.params.step);
+    res.json(startedView(await proposal.generateStep(actor(req), valid.params.id, step, valid.body)));
+  },
+);
+
+upworkRouter.put('/jobs/:id/proposal/:step', validate({ params: ProposalStepParamsSchema, body: StepTextSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ text: string }, StepParams>;
+  res.json(await proposal.saveStepText(actor(req), valid.params.id, proposal.stepOf(valid.params.step), valid.body.text));
+});
+
+upworkRouter.post('/jobs/:id/proposal/:step/undo', validate({ params: ProposalStepParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, StepParams>;
+  res.json(await proposal.undoStep(actor(req), valid.params.id, proposal.stepOf(valid.params.step)));
+});
+
 upworkRouter.get('/contact-services', async (req, res) => {
   // Own, provided by an admin, or chosen: any key a search would use.
   const id = actor(req).id;
@@ -285,14 +343,55 @@ upworkRouter.get('/contact-services', async (req, res) => {
 
 upworkRouter.get('/me', async (req, res) => {
   const id = actor(req).id;
-  res.json({ ...(await upworkChoices(id)), keys: await keys.keysView(id), modelOptions: MODEL_OPTIONS });
+  res.json({ ...(await upworkChoices(id)), keys: await keys.keysView(id), modelOptions: MODEL_OPTIONS, methods: await methodsView(id) });
 });
 
-/** The models the user's key for one AI can use (its own list), else the defaults: My profile → AI models. */
+/** The models a key for one AI can use (its own list), else the defaults: My profile → AI per method. `?keyId=`: that key. */
 const AiSiteParams = z.object({ site: z.enum(AI_SITES) });
-upworkRouter.get('/me/ai-models/:site', validate({ params: AiSiteParams }), async (req, res) => {
-  const { site } = (req as ValidatedRequest<unknown, z.infer<typeof AiSiteParams>>).valid.params;
-  res.json({ site, ...(await modelsForUser(actor(req).id, 'upwork', AI_KEY_SERVICE[site], API_MODELS[site])) });
+const KeyIdQuery = z.object({ keyId: z.uuid().optional() });
+upworkRouter.get('/me/ai-models/:site', validate({ params: AiSiteParams, query: KeyIdQuery }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof AiSiteParams>, z.infer<typeof KeyIdQuery>>;
+  const { site } = valid.params;
+  res.json({ site, ...(await modelsForUser(actor(req).id, 'upwork', AI_KEY_SERVICE[site], API_MODELS[site], valid.query.keyId ?? null)) });
+});
+
+/** AI per method: each method's AI, window (free) or key (paid), and models. A key runs only where it is put. */
+upworkRouter.get('/me/methods', async (req, res) => {
+  res.json({ methods: await methodsView(actor(req).id) });
+});
+
+upworkRouter.put('/me/methods', validate({ body: MethodsSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<Partial<Record<Method, MethodInput>>>).valid.body;
+  res.json({ methods: await saveMethods(actor(req).id, body) });
+});
+
+upworkRouter.get('/me/prompts', async (req, res) => {
+  res.json(await proposal.getPrompts(actor(req).id));
+});
+
+upworkRouter.put('/me/prompts', validate({ body: PromptsSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<z.infer<typeof PromptsSchema>>).valid.body;
+  res.json(await proposal.savePrompts(actor(req).id, body));
+});
+
+upworkRouter.get('/me/portfolio', async (req, res) => {
+  res.json(await proposal.getPortfolio(actor(req).id));
+});
+
+upworkRouter.put('/me/portfolio', validate({ body: PortfolioSchema }), async (req, res) => {
+  const { items } = (req as ValidatedRequest<{ items: PortfolioItem[] }>).valid.body;
+  res.json(await proposal.savePortfolio(actor(req).id, items));
+});
+
+/** My profile → Keys: each AI key's runs this month (who and which method), and its cap. */
+upworkRouter.get('/me/key-uses', async (req, res) => {
+  res.json(await keyUsesView(actor(req).id));
+});
+
+upworkRouter.put('/me/keys/:service/cap', validate({ params: KeyParamsSchema, body: KeyCapSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ monthlyCap: number | null }, { service: keys.KeyService }>;
+  await setMonthlyCap(actor(req).id, valid.params.service, valid.body.monthlyCap);
+  res.json(await keyUsesView(actor(req).id));
 });
 
 upworkRouter.put('/me', validate({ body: MyUpworkSchema }), async (req, res) => {

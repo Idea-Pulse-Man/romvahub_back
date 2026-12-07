@@ -73,7 +73,7 @@ import {
 import { problemOfAiError, problemOfService, reportProblem, reportWorks } from './problems.js';
 import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
 import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
-import { modelsFor } from './upwork-settings.js';
+import { countRun, routeFor } from './methods.js';
 import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
 import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
 import type { SaveContactInput } from './upwork.schemas.js';
@@ -604,8 +604,10 @@ export async function startContact(userId: string, jobId: string, input: StartCo
   const personId = input.personId ?? null;
 
   if (isAiSite(service)) {
-    const key = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[service], input.keyId);
-    const via = input.via ?? (key ? 'api' : 'tab');
+    // Find contact info with an AI is a method of its own: the window, unless the user put a key on it (`methods.ts`).
+    const route = await routeFor(userId, 'contactAi', { site: service, via: input.via ?? null, keyId: input.keyId ?? null });
+    const key = route?.key ?? null;
+    const via = route?.via ?? 'tab';
     if (via === 'tab') {
       const { startTabSearch } = await import('./ai-tasks.js');
       return startTabSearch(userId, jobId, { kind: 'contact', site: service, personId, auto: input.queue === true });
@@ -620,8 +622,9 @@ export async function startContact(userId: string, jobId: string, input: StartCo
         return;
       }
       try {
-        // Find contact info clicked: the model and effort chosen for Find people (deep).
-        const { api } = await modelsFor(userId, service, 'deep');
+        // The model and effort chosen for Find contact info.
+        const api = route!.api;
+        await countRun(route!, userId);
         let answer = await askWithWebSearch(service, key.key, [{ role: 'user', text: question }], 'deep', api);
         let details = parseContactAnswer(answer);
         if (!details) {

@@ -55,8 +55,15 @@ export function clearKeyModelCache(): void {
  * no key, `defaults`. The defaults that the key can also use come first, so the
  * menu opens on romva's choice; the rest of the key's models follow.
  */
-export async function modelsForUser(userId: string, area: Area, service: KeyModelService, defaults: readonly string[]): Promise<KeyModelList> {
-  const key = await keyToUse(userId, area, service).catch(() => null);
+export async function modelsForUser(
+  userId: string,
+  area: Area,
+  service: KeyModelService,
+  defaults: readonly string[],
+  /** The key a method is set to (Upwork → AI per method); left out: the user's own or chosen one. */
+  keyId?: string | null,
+): Promise<KeyModelList> {
+  const key = await keyToUse(userId, area, service, keyId).catch(() => null);
   if (!key) return { source: 'default', models: [...defaults] };
   let models = cache.get(key.id);
   if (!models || Date.now() - models.at > CACHE_MS) {

@@ -293,6 +293,12 @@ model UpworkJobUser {
   /// Read by this user since then (the eye in the list, or opening the job); null: unread.
   readAt    DateTime?
 
+  /// The Proposal tab: this user's note for this job's proposal ("say I can start Monday"), given to step 2.
+  proposalNote   String?
+  /// Run all is on: each step that is empty or out of date runs after the one before ends.
+  proposalRunAll Boolean @default(false)
+  proposalSteps  UpworkProposalStep[]
+
   /// When this user saved it.
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -317,8 +323,10 @@ model UpworkAiTask {
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   jobId      String    @db.Uuid
   job        UpworkJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
-  /// `linkedin`, or `contact` (for `personId`, else the company's contact).
+  /// `linkedin`, `contact` (for `personId`, else the company's contact), or `proposal` (for `step`).
   kind       String
+  /// `proposal`: the step (1–4) of this user's proposal for the job.
+  step       Int?
   personId   String?
   /// chatgpt, gemini, claude, deepseek or grok.
   site       String
@@ -342,6 +350,58 @@ model UpworkAiTask {
   @@index([jobId])
   @@index([createdAt])
   @@map("upwork_ai_tasks")
+}
+
+/// One step of one user's proposal for one job (the job page's Proposal tab): 1 reference work,
+/// 2 write, 3 hand-written, 4 spam clean. Each step works on the text of the step before.
+model UpworkProposalStep {
+  id        String        @id @default(uuid()) @db.Uuid
+  /// The user's own copy of the job: a proposal is one user's, never shared.
+  jobUserId String        @db.Uuid
+  jobUser   UpworkJobUser @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  step      Int
+  text      String?
+  /// The texts before, newest first (5 at most): Undo. Each { text, basedOn, site, via, model, at }.
+  history   Json?
+  /// Goes up each time the text changes (made, edited by hand, undone).
+  version   Int           @default(0)
+  /// The version of the step before this text was made from; another one now: "Out of date".
+  basedOn   Int?
+  /// idle, waiting (for betaU), working, done or failed.
+  status    String        @default("idle")
+  message   String?
+  /// The AI that made the text, how (tab: betaU's window; api: a key; hand: typed), and the model.
+  site      String?
+  via       String?
+  model     String?
+  /// betaU's task while it runs in a window.
+  taskId    String?       @db.Uuid
+  /// While it runs: the version of the step before it is made from (becomes `basedOn`).
+  runBasedOn Int?
+  startedAt DateTime?
+  madeAt    DateTime?
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@unique([jobUserId, step])
+  @@map("upwork_proposal_steps")
+}
+
+/// How often an Upwork method ran on an API key in a month (My profile → Keys: "used by"),
+/// and what a key's monthly cap counts. One row per key, user, method and month.
+model UpworkKeyUse {
+  keyId  String         @db.Uuid
+  key    UserServiceKey @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  userId String         @db.Uuid
+  /// quickFind, findPeople, contactAi, proposal1 … proposal4.
+  method String
+  /// "2026-12" (UTC).
+  month  String
+  runs   Int            @default(0)
+
+  @@id([keyId, userId, method, month])
+  @@index([keyId, month])
+  @@map("upwork_key_uses")
 }
 
 /// The study log: a job where an AI found basic facts about the client (name, company,
@@ -408,9 +468,13 @@ model UserServiceKey {
   /// Who used it last (the owner, a user it is shared with, or an admin who controls it), and when.
   lastUsedById String?   @db.Uuid
   lastUsedAt   DateTime?
+  /// Upwork: at most this many runs a month (every user of the key together); then the methods
+  /// on it use the free window until the month ends. Null: no cap. Set by the key's owner.
+  monthlyCap   Int?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   choices      UserKeyChoice[]
+  uses         UpworkKeyUse[]
 
   @@unique([userId, service])
   @@index([shareWith])
@@ -451,6 +515,15 @@ model UpworkUserSettings {
   /// clicked) and per AI: { light: { chatgpt: { window, api } … }, deep: … } (`upwork/ai-models.ts`).
   /// Null or missing: the defaults.
   aiModels          Json?
+  /// AI per method (`upwork/methods.ts`): for the quick find, Find people, Find contact info
+  /// with an AI and the four proposal steps, the AI, how it runs ("window": betaU, free; "key":
+  /// an API key, only the one picked here), the key, the models, and web search (proposal step 1).
+  /// Null or a method missing: from the fields above, in the window.
+  methods           Json?
+  /// The four proposal prompts the user wrote ({ "1": "…" }); a step missing or null: romva's default.
+  proposalPrompts   Json?
+  /// The user's own projects for proposal step 1: [{ title, link, description, skills }].
+  portfolio         Json?
   /// The AI and key problems already sent to Telegram ("signout:gemini", "no credits:hunter"),
   /// each with when: sent once, cleared when that AI or key works again.
   problemsSent      Json?

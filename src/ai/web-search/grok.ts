@@ -6,7 +6,7 @@
  * the OpenAI SDK reports them, and the message decides "no credits".
  */
 import OpenAI from 'openai';
-import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
+import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type AskOptions, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
 
 const BASE_URL = 'https://api.x.ai/v1';
 
@@ -26,7 +26,8 @@ function translate(error: unknown, model: string): Error {
 const client = (apiKey: string) => new OpenAI({ apiKey, baseURL: BASE_URL, timeout: WEB_SEARCH_TIMEOUT_MS, maxRetries: 1 });
 
 export const grokSearch: WebSearchAi = {
-  async ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice): Promise<string> {
+  async ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice, options: AskOptions = {}): Promise<string> {
+    const search = options.webSearch !== false;
     const model = choice?.model ?? WEB_SEARCH_MODELS.grok[level];
     // xAI takes low or high.
     const effort = choice?.effort ? (choice.effort === 'high' ? 'high' : 'low') : level === 'light' ? 'low' : 'high';
@@ -34,7 +35,7 @@ export const grokSearch: WebSearchAi = {
       const response = await client(apiKey).responses.create({
         model,
         reasoning: { effort },
-        tools: [{ type: 'web_search' }],
+        ...(search ? { tools: [{ type: 'web_search' as const }] } : {}),
         input: turns.map((turn) => ({ role: turn.role, content: turn.text })),
       });
       return response.output_text ?? '';

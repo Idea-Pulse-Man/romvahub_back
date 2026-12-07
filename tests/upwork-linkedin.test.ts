@@ -6,7 +6,7 @@ import { startLinkedin } from '../src/upwork/linkedin.service.js';
 import { checkSilentWatches, watchHooks } from '../src/upwork/watch.js';
 import { tokenHooks } from '../src/upwork/upwork-tokens.js';
 import { parseLinkedinAnswer, questionData, realProfile } from '../src/upwork/questions.js';
-import { createUser, request, type TestUser } from './helpers.js';
+import { createUser, keyOn, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
   const user = await createUser();
@@ -97,8 +97,12 @@ describe('Find LinkedIn', () => {
     vi.restoreAllMocks();
   });
 
-  const giveKey = (userId: string, service = 'openai') =>
-    prisma.userServiceKey.create({ data: { userId, service, keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234' } });
+  // The key, put on the searches (a key runs only where the user puts it).
+  const giveKey = async (userId: string) => {
+    const key = await prisma.userServiceKey.create({ data: { userId, service: 'openai', keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234' } });
+    await keyOn(userId, 'chatgpt', ['findPeople', 'contactAi']);
+    return key;
+  };
   const save = async (who: TestUser, data: Record<string, unknown> = {}) =>
     (await who.agent.post('/api/upwork/jobs').send({ jobs: [job(data)] }).expect(200)).body.jobs[0].id as string;
   const jobOf = async (id: string) => (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
@@ -199,9 +203,11 @@ describe('Find LinkedIn', () => {
     expect(questions).toHaveLength(1);
   });
 
-  it('needs an AI, and something to look for', async () => {
+  it('with no key on the method: asks in the window; and needs something to look for', async () => {
     const id = await save(user);
-    await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({}).expect(400);
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({}).expect(202);
+    expect(started.body.linkedin).toMatchObject({ service: 'chatgpt', via: 'tab' });
+    expect(questions).toHaveLength(0);
     const empty = await save(user, { description: '', clientName: null, clientCity: null, clientCountry: null });
     const seen = await find(empty);
     expect(seen.linkedin).toMatchObject({ status: 'need_info' });

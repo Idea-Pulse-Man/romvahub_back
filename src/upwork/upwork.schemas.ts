@@ -265,6 +265,63 @@ export const MyUpworkSchema = z.object({
     )
     .optional(),
 });
+// ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
+
+export const METHOD_VALUES = ['quickFind', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4'] as const;
+
+const methodModels = {
+  window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
+  api: z.object({ model: z.string().max(100).optional(), effort: z.string().max(10).optional() }).optional(),
+};
+
+/** My profile → AI per method: each method's AI, window or key, the key, the models (only what is given changes). */
+export const MethodsSchema = z.partialRecord(
+  z.enum(METHOD_VALUES),
+  z.object({
+    site: z.enum([...AI_SITE_VALUES, 'off']).optional(),
+    via: z.enum(['window', 'key']).optional(),
+    keyId: z.uuid().nullish(),
+    ...methodModels,
+    /** Proposal step 1 only: the AI looks on the web. */
+    webSearch: z.boolean().optional(),
+  }),
+);
+
+const PROMPT_MAX = 8000;
+/** The four proposal prompts; null or "": back to the default. */
+export const PromptsSchema = z.partialRecord(z.enum(['1', '2', '3', '4']), z.string().max(PROMPT_MAX, 'A prompt is 8,000 characters at most.').nullable());
+
+export const PortfolioSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1, 'Each project needs a title.').max(200),
+        link: z
+          .string()
+          .trim()
+          .max(500)
+          .nullish()
+          .transform((value) => value || null)
+          .refine((value) => value === null || /^https?:\/\/\S+$/i.test(value), 'A link starts with http:// or https://.'),
+        description: z.string().trim().max(2000).nullish().transform((value) => value || null),
+        skills: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
+      }),
+    )
+    .max(50, 'At most 50 projects.'),
+});
+
+export const KeyCapSchema = z.object({ monthlyCap: z.number().int().min(1).max(1_000_000).nullable() });
+
+export const ProposalStepParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), step: z.coerce.number().int().min(1).max(4) });
+/** One run's choice from the ▾ menu: another AI, the window, or a key. Left out: the step's own (My profile). */
+export const GenerateStepSchema = z.object({
+  site: z.enum(AI_SITE_VALUES).nullish(),
+  via,
+  keyId: z.uuid().nullish(),
+});
+export const StepTextSchema = z.object({ text: z.string().max(20_000) });
+export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });
+
 export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) });
 export const SaveKeySchema = z.object({
   key: z.string().trim().min(8, 'This key is too short.').max(500),

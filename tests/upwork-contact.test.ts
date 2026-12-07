@@ -6,7 +6,7 @@ import { providers } from '../src/ai/web-search/index.js';
 import { companyByDomain, goodEmail, goodPhone, linkedinUrl, ownWebsite, readPage } from '../src/upwork/contact-text.js';
 import { icypeasWait, markdownToHtml, web } from '../src/upwork/contact-sources.js';
 import { startContact, type StartContactInput } from '../src/upwork/contact.service.js';
-import { createUser, type TestUser } from './helpers.js';
+import { createUser, keyOn, type TestUser } from './helpers.js';
 
 // No network: the client's website is this map, the services are `answers`.
 const pages = new Map<string, string>();
@@ -410,6 +410,7 @@ describe('Find contact info', () => {
 
   it('asks an AI with the user’s key, keeping only details it gives a page for', async () => {
     await giveKey(user.id, 'openai');
+    await keyOn(user.id, 'chatgpt', ['contactAi']);
     const ask = vi.fn(async () =>
       JSON.stringify({
         name: 'Jane Doe',

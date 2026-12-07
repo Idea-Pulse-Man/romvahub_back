@@ -5,7 +5,7 @@
  * asked for as JSON text in the question.
  */
 import { ApiError, GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
+import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type AskOptions, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
 
 function translate(error: unknown): Error {
   if (error instanceof ApiError) {
@@ -23,7 +23,8 @@ function translate(error: unknown): Error {
 const client = (apiKey: string) => new GoogleGenAI({ apiKey, httpOptions: { timeout: WEB_SEARCH_TIMEOUT_MS } });
 
 export const geminiSearch: WebSearchAi = {
-  async ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice): Promise<string> {
+  async ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice, options: AskOptions = {}): Promise<string> {
+    const search = options.webSearch !== false;
     // `none`: the model's own (minimal) thinking, no thinking config sent.
     const effort = choice?.effort ?? (level === 'deep' ? 'high' : 'none');
     const thinkingLevel = { none: null, low: ThinkingLevel.LOW, medium: ThinkingLevel.MEDIUM, high: ThinkingLevel.HIGH }[effort];
@@ -32,7 +33,7 @@ export const geminiSearch: WebSearchAi = {
         model: choice?.model ?? WEB_SEARCH_MODELS.gemini[level],
         contents: turns.map((turn) => ({ role: turn.role === 'assistant' ? 'model' : 'user', parts: [{ text: turn.text }] })),
         config: {
-          tools: [{ googleSearch: {} }],
+          ...(search ? { tools: [{ googleSearch: {} }] } : {}),
           ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
         },
       });

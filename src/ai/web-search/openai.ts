@@ -5,7 +5,7 @@
  * effort; deep: GPT-6.2 Sol at high effort (the default since 2026-12-05).
  */
 import OpenAI from 'openai';
-import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
+import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type AskOptions, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
 
 function translate(error: unknown, model: string): Error {
   if (error instanceof OpenAI.AuthenticationError) return new AiKeyError('OpenAI refused the API key.');
@@ -24,14 +24,15 @@ function translate(error: unknown, model: string): Error {
 const client = (apiKey: string) => new OpenAI({ apiKey, timeout: WEB_SEARCH_TIMEOUT_MS, maxRetries: 1 });
 
 export const openAiSearch: WebSearchAi = {
-  async ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice): Promise<string> {
+  async ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice, options: AskOptions = {}): Promise<string> {
+    const search = options.webSearch !== false;
     const model = choice?.model ?? WEB_SEARCH_MODELS.chatgpt[level];
     const effort = choice?.effort && choice.effort !== 'none' ? choice.effort : level === 'light' ? 'low' : 'high';
     try {
       const response = await client(apiKey).responses.create({
         model,
         reasoning: { effort },
-        tools: [{ type: 'web_search' }],
+        ...(search ? { tools: [{ type: 'web_search' as const }] } : {}),
         input: turns.map((turn) => ({ role: turn.role, content: turn.text })),
       });
       return response.output_text ?? '';

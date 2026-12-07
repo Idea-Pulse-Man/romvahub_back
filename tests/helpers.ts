@@ -115,3 +115,16 @@ export async function createBid(
     .expect(201);
   return response.body as Bid;
 }
+
+/**
+ * Since 2026-12-06 an API key runs only the methods the user put it on (Upwork →
+ * My profile → AI per method). Puts the user's own key of `site` on `methods`.
+ */
+export async function keyOn(
+  userId: string,
+  site: 'chatgpt' | 'gemini' | 'claude' | 'deepseek' | 'grok',
+  methods: Array<'quickFind' | 'findPeople' | 'contactAi' | 'proposal1' | 'proposal2' | 'proposal3' | 'proposal4'>,
+): Promise<void> {
+  const { saveMethods } = await import('../src/upwork/methods.js');
+  await saveMethods(userId, Object.fromEntries(methods.map((method) => [method, { site, via: 'key' as const }])));
+}

@@ -33,6 +33,17 @@ describe('reading the description', () => {
     expect(ownWebsite('Please fix https://acme.com/cart today', 'Acme, Inc.')).toBe('acme.com');
   });
 
+  it('finds the sites the study log of 2026-12-07 showed it missed', () => {
+    expect(ownWebsite('Hello, my name is Nick, owner of MVP Home Inspections LLC.\n\nThe website is mvphomeinspections.com and I want it updated.')).toBe('mvphomeinspections.com');
+    expect(ownWebsite("Squarespace redesign for our firm.\n\nMy firm's website is nadiayakooblaw.com")).toBe('nadiayakooblaw.com');
+    expect(ownWebsite('Website: This is brand new and not completely finished. [Predictandwarn.ai]Predictandwarn.ai\n\nCMS: WordPress')).toBe('predictandwarn.ai');
+    expect(ownWebsite('We are FacilityOps.AI, and we have an existing agent. A site at learn.facilityops.ai later.', 'RoboSkill Inc. (FacilityOps AI)')).toBe('facilityops.ai');
+    expect(ownWebsite("We're launching Hey Eeze (heyeeze.com), an AI family assistant.", 'Hey Eeze')).toBe('heyeeze.com');
+    // Still not someone else's site.
+    expect(ownWebsite('The website is similar to x1.com in style.')).toBeNull();
+    expect(ownWebsite('Website: we like the look of x1.com')).toBeNull();
+  });
+
   it('never takes an example, a tool or a shared site for it', () => {
     expect(ownWebsite('We are building a clone like https://airbnb.com with React.')).toBeNull();
     expect(ownWebsite('Something similar to Airbnb (https://airbnb.com) is needed.')).toBeNull();
@@ -237,6 +248,39 @@ describe('Find contact info', () => {
     const me = await user.agent.get('/api/upwork/me').expect(200);
     expect(me.body.keys.find((k: { service: string }) => k.service === 'hunter').problem).toMatch(/^Hunter refused/);
     expect(JSON.stringify(failed)).not.toContain('test-key');
+  });
+
+  it('Prospeo: a person with only a first name and a LinkedIn is looked up by the LinkedIn alone', async () => {
+    await giveKey(user.id, 'prospeo');
+    const id = await addJob({ clientName: 'Matt' });
+    const jobId = await jobOf(id);
+    await prisma.upworkJob.update({
+      where: { id: jobId },
+      data: {
+        people: [
+          {
+            id: 'matt', name: 'Matt', title: 'Job poster', company: null, location: null, linkedin: 'https://www.linkedin.com/in/realmattschmitt',
+            match: 'strong', reason: 'job poster', source: null, foundBy: 'ChatGPT', right: true, addedAt: new Date().toISOString(),
+            contact: { status: 'none', message: null, at: null, by: null, info: null },
+          },
+        ],
+      },
+    });
+    const findMatt = async () => {
+      await (await startContact(user.id, jobId, { service: 'prospeo', personId: 'matt' })).done;
+      return (await view(id)).people[0].contact;
+    };
+    answers['api.prospeo.io/enrich-person'] = {
+      body: { error: false, person: { full_name: 'Matt Schmitt', email: { status: 'VERIFIED', revealed: true, email: 'matt@schmittco.com' } } },
+    };
+    const found = await findMatt();
+    expect(sent['api.prospeo.io/enrich-person']).toEqual({ data: { linkedin_url: 'https://www.linkedin.com/in/realmattschmitt' } });
+    expect(found).toMatchObject({ status: 'found', info: { name: 'Matt', email: 'matt@schmittco.com', sources: ['Prospeo'] } });
+
+    // No match: it says so, and what was asked.
+    answers['api.prospeo.io/enrich-person'] = { status: 400, body: { error: true, error_code: 'NO_MATCH' } };
+    const none = await findMatt();
+    expect(none.message).toContain('Prospeo has no match for this LinkedIn.');
   });
 
   it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile; keeps every email and phone', async () => {

@@ -280,7 +280,9 @@ export interface BidJobCheck {
  * The orderings the list endpoint offers. `bidDate` and `updatedAt` are newest
  * first; `number` is the order the applications were filed in, first to last.
  */
-export type BidSort = 'bidDate' | 'updatedAt' | 'number';
+export type BidSort =
+  | 'bidDate' | 'updatedAt' | 'number'
+  | 'candidate' | 'company' | 'role' | 'location' | 'platform' | 'status' | 'resume' | 'coverLetter';
 
 /**
  * One page of the list, for the screens that no longer load it whole.

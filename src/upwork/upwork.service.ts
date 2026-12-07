@@ -18,7 +18,7 @@ import { NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
-import { contactView, saveContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
+import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
@@ -37,6 +37,7 @@ import type {
   UpworkDashboardQuery,
   UpworkJobInput,
 } from './upwork.schemas.js';
+import { UPWORK_SORT_DIR, type UpworkSort } from './upwork.schemas.js';
 
 export interface UpworkActor {
   id: string;
@@ -440,40 +441,43 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       { clientIndustry: { contains: q, mode: 'insensitive' } },
     ];
   }
-  // The list's headers (Client, Country, Company, Published): A–Z / newest first, or the other way round.
-  // A job with nothing there is always last.
-  const az = (field: 'clientName' | 'clientCountry' | 'clientCompany'): Prisma.UpworkJobUserOrderByWithRelationInput => ({
-    job: { [field]: { sort: query.dir ?? 'asc', nulls: 'last' } },
+  // Every header sorts: its own way first (UPWORK_SORT_DIR), clicked once more the other way round.
+  // A job with nothing in that column is always last; then the newest saved.
+  const sort = query.sort;
+  const way = query.dir ?? UPWORK_SORT_DIR[sort];
+  const last = (field: keyof Prisma.UpworkJobOrderByWithRelationInput): Prisma.UpworkJobUserOrderByWithRelationInput => ({
+    job: { [field]: { sort: way, nulls: 'last' } },
   });
-  const orderBy: Prisma.UpworkJobUserOrderByWithRelationInput[] =
-    query.sort === 'oldest'
-      ? [{ createdAt: 'asc' }]
-      : query.sort === 'client'
-        ? [az('clientName'), { createdAt: 'desc' }]
-      : query.sort === 'country'
-        ? [az('clientCountry'), { job: { clientCity: { sort: query.dir ?? 'asc', nulls: 'last' } } }, { createdAt: 'desc' }]
-      : query.sort === 'company'
-        ? [az('clientCompany'), { createdAt: 'desc' }]
-      : query.sort === 'posted'
-        ? [{ job: { postedAt: { sort: query.dir ?? 'desc', nulls: 'last' } } }, { createdAt: 'desc' }]
-        : query.sort === 'budget'
-          ? [{ job: { fixedBudget: { sort: 'desc', nulls: 'last' } } }, { job: { hourlyMax: { sort: 'desc', nulls: 'last' } } }]
-          : query.sort === 'spent'
-            ? [{ job: { clientSpent: { sort: 'desc', nulls: 'last' } } }, { createdAt: 'desc' }]
-            : trash
-              ? [{ deletedAt: 'desc' }]
-              : [{ createdAt: 'desc' }];
+  const newest: Prisma.UpworkJobUserOrderByWithRelationInput[] = [{ createdAt: 'desc' }, { id: 'desc' }];
+  const byColumn: Partial<Record<UpworkSort, Prisma.UpworkJobUserOrderByWithRelationInput[]>> = {
+    newest: [{ createdAt: way }, { id: way }],
+    oldest: [{ createdAt: query.dir ?? 'asc' }, { id: query.dir ?? 'asc' }],
+    title: [{ job: { title: way } }, ...newest],
+    budget: [last('fixedBudget'), last('hourlyMax'), ...newest],
+    client: [last('clientName'), ...newest],
+    country: [last('clientCountry'), last('clientCity'), ...newest],
+    city: [last('clientCity'), ...newest],
+    company: [last('clientCompany'), ...newest],
+    review: [last('clientRating'), last('clientReviews'), ...newest],
+    savedBy: [
+      { user: { profile: { firstName: way } } },
+      { user: { profile: { lastName: way } } },
+      { user: { email: way } },
+      ...newest,
+    ],
+    posted: [last('postedAt'), ...newest],
+    removed: [{ deletedAt: { sort: way, nulls: 'last' } }, ...newest],
+    spent: [last('clientSpent'), ...newest],
+  };
+  const orderBy = byColumn[sort] ?? (trash ? [{ deletedAt: 'desc' as const }, ...newest] : newest);
+  const skip = (query.page - 1) * query.pageSize;
 
   const [total, trashCount, rows] = await Promise.all([
     prisma.upworkJobUser.count({ where }),
     prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: { not: null } } }),
-    prisma.upworkJobUser.findMany({
-      where,
-      orderBy,
-      include,
-      skip: (query.page - 1) * query.pageSize,
-      take: query.pageSize,
-    }),
+    COMPUTED_SORTS.has(sort)
+      ? computedPage(where, sort, way, skip, query.pageSize)
+      : prisma.upworkJobUser.findMany({ where, orderBy, include, skip, take: query.pageSize }),
   ]);
   return {
     items: rows.map((row) => toJob(row, { full: false })),
@@ -483,6 +487,85 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     page: query.page,
     pageSize: query.pageSize,
   };
+}
+
+/**
+ * The sorts the database cannot do: the column holds Upwork's words ("1 to 3 months", "Mar 10, 2019",
+ * "Less than 30 hrs/week") or the contact found, so it is read for every job in the list, ranked here,
+ * and only the page's jobs are loaded whole.
+ */
+const COMPUTED_SORTS = new Set<UpworkSort>(['hours', 'period', 'joined', 'contact']);
+
+type RankRow = {
+  id: string;
+  createdAt: Date;
+  job: Pick<JobRow, 'workload' | 'payType' | 'duration' | 'clientMemberSince' | 'people' | 'contact'>;
+};
+
+/** A number to sort by, or null (always last). */
+export function columnRank(sort: UpworkSort, job: RankRow['job']): number | null {
+  if (sort === 'hours') {
+    if (job.payType === 'fixed') return null;
+    const hours = weeklyHours(job.workload);
+    return hours === 'over' ? 2 : hours === 'under' ? 1 : null;
+  }
+  if (sort === 'period') return periodMonths(job.duration);
+  if (sort === 'joined') {
+    const time = job.clientMemberSince ? Date.parse(job.clientMemberSince) : NaN;
+    return Number.isNaN(time) ? null : time;
+  }
+  // Contact info: what the list's icons show for the picked person — an email and a phone count most.
+  const reach = reachOf(peopleOf(job.people), savedContact(job.contact));
+  const score = (reach.email ? 2 : 0) + (reach.phone ? 2 : 0) + (reach.linkedin ? 1 : 0);
+  return score > 0 ? score : null;
+}
+
+/** "More than 30 hrs/week" → over, "Less than 30 hrs/week" → under (the list's L 30 / M 30). */
+export function weeklyHours(workload: string | null): 'under' | 'over' | null {
+  const t = (workload ?? '').toLowerCase();
+  if (!/30/.test(t)) return /full[- ]time/.test(t) ? 'over' : /part[- ]time/.test(t) ? 'under' : null;
+  return /less|under|</.test(t) ? 'under' : 'over';
+}
+
+/** "Less than 1 month" → 0.5, "1 to 3 months" → 2, "3 to 6 months" → 4.5, "More than 6 months" → 7. */
+export function periodMonths(duration: string | null): number | null {
+  if (!duration) return null;
+  const range = /(\d+)\s*(?:to|-|–)\s*(\d+)\s*months?/i.exec(duration);
+  if (range) return (Number(range[1]) + Number(range[2])) / 2;
+  const more = /more than\s*(\d+)\s*months?/i.exec(duration);
+  if (more) return Number(more[1]) + 1;
+  if (/less than\s*(?:1|one|a)\s*month/i.test(duration)) return 0.5;
+  return null;
+}
+
+async function computedPage(
+  where: Prisma.UpworkJobUserWhereInput,
+  sort: UpworkSort,
+  way: 'asc' | 'desc',
+  skip: number,
+  take: number,
+) {
+  const all: RankRow[] = await prisma.upworkJobUser.findMany({
+    where,
+    select: {
+      id: true,
+      createdAt: true,
+      job: { select: { workload: true, payType: true, duration: true, clientMemberSince: true, people: true, contact: true } },
+    },
+  });
+  const ranked = all.map((row) => ({ row, rank: columnRank(sort, row.job) }));
+  ranked.sort((a, b) => {
+    if (a.rank !== b.rank) {
+      if (a.rank === null) return 1;
+      if (b.rank === null) return -1;
+      return way === 'asc' ? a.rank - b.rank : b.rank - a.rank;
+    }
+    return b.row.createdAt.getTime() - a.row.createdAt.getTime() || (a.row.id < b.row.id ? 1 : -1);
+  });
+  const ids = ranked.slice(skip, skip + take).map((r) => r.row.id);
+  const rows = await prisma.upworkJobUser.findMany({ where: { id: { in: ids } }, include });
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return ids.map((id) => byId.get(id)).filter((row): row is (typeof rows)[number] => row !== undefined);
 }
 
 /** The user's copy of a job, with the shared job. Someone else's copy is "not found" to a user: it is not theirs to know of. */
@@ -608,9 +691,12 @@ export async function removeOrphans(jobIds?: string[]): Promise<number> {
   return count;
 }
 
-/** Deletes the user's copies in the Trash for good, now (no archive), and a job with its last copy. */
-export async function purgeJobs(actor: UpworkActor, ids: string[]) {
-  const where = { ...owned(actor, ids), deletedAt: { not: null } };
+/**
+ * Deletes the user's copies in the Trash for good, now (no archive), and a job with its last copy.
+ * `anywhere`: also copies that are not in the Trash ("Delete forever": they skip the Trash).
+ */
+export async function purgeJobs(actor: UpworkActor, ids: string[], { anywhere = false } = {}) {
+  const where = { ...owned(actor, ids), ...(anywhere ? {} : { deletedAt: { not: null } }) };
   const jobs = await prisma.upworkJobUser.findMany({ where, select: { id: true, jobId: true, userId: true } });
   const { count } = await prisma.upworkJobUser.deleteMany({ where });
   await removeOrphans(jobs.map((row) => row.jobId));

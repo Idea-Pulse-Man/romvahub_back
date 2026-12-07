@@ -188,6 +188,11 @@ export async function webSearch(key: string, query: string, domains?: string[]):
  * One person, as the key is set: `email` — the email only, 1 credit; `phone` —
  * only a person with a mobile (Prospeo's only_verified_mobile), 10 credits, the
  * email free with it; no mobile: NO_MATCH, nothing spent. 0 when not found.
+ *
+ * Asked with the person's LinkedIn alone when it is known (Prospeo needs nothing
+ * else, and a company name that is off would only spoil the match); otherwise the
+ * full name with the website, or the company name when there is no website
+ * (Prospeo: a company name alone matches poorly).
  */
 export async function prospeoPerson(
   key: string,
@@ -199,28 +204,21 @@ export async function prospeoPerson(
   },
   finds: 'email' | 'phone' = 'email',
 ): Promise<FoundPerson | null> {
+  const data = who.linkedin
+    ? { linkedin_url: who.linkedin }
+    : { full_name: who.name, ...(who.domain ? { company_website: who.domain } : who.company ? { company_name: who.company } : {}) };
   const { body } = await call(
     'Prospeo',
     'https://api.prospeo.io/enrich-person',
-    post(
-      { 'X-KEY': key },
-      {
-        ...(finds === 'phone' ? { enrich_mobile: true, only_verified_mobile: true } : {}),
-        data: {
-          full_name: who.name,
-          ...(who.domain ? { company_website: who.domain } : {}),
-          ...(who.company ? { company_name: who.company } : {}),
-          ...(who.linkedin ? { linkedin_url: who.linkedin } : {}),
-        },
-      },
-    ),
+    post({ 'X-KEY': key }, { ...(finds === 'phone' ? { enrich_mobile: true, only_verified_mobile: true } : {}), data }),
   );
   if (body['error'] === true) {
     const code = str(body['error_code']);
     if (code === 'NO_MATCH') return null;
     if (code === 'INSUFFICIENT_CREDITS') throw new SourceError('Prospeo has no credits left.', true);
     if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
-    throw new SourceError('Prospeo could not look this person up.');
+    if (code === 'INVALID_DATAPOINTS') throw new SourceError('Prospeo needs a LinkedIn, or a full name with the company or website.');
+    throw new SourceError(`Prospeo could not look this person up${code ? ` (${code})` : ''}.`);
   }
   const person = obj(body['person']);
   const name = str(person['full_name']);

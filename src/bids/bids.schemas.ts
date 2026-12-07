@@ -167,7 +167,11 @@ export const BidResumeQuerySchema = z.object({
   format: z.enum(RESUME_FORMATS).default('pdf'),
 });
 
-export const BID_SORTS = ['bidDate', 'updatedAt', 'number'] as const;
+/** `number`…`coverLetter`: the Applications table's column headers (`bidDate` is its Date column). */
+export const BID_SORTS = [
+  'bidDate', 'updatedAt', 'number', 'candidate', 'company', 'role', 'location', 'platform', 'status', 'resume',
+  'coverLetter',
+] as const;
 export const BidSortSchema = z.enum(BID_SORTS);
 
 /**
@@ -263,8 +267,14 @@ export const ListBidsQuerySchema = z.object({
   sort: BidSortSchema.optional().describe(
     'Ordering. `bidDate` (the default) is newest first; `updatedAt` is the Pipeline board\'s, so a ' +
       'card just moved sits at the top of its column; `number` is the Applications table\'s: the ' +
-      'order the applications were filed in, #1 first.',
+      'order the applications were filed in, #1 first. The others are the column headers of the table: ' +
+      '`candidate`, `company`, `role`, `location`, `platform` (A–Z), `status` (the pipeline order), `resume` and ' +
+      '`coverLetter` (made first); ties keep the filing order.',
   ),
+  dir: z
+    .enum(['asc', 'desc'])
+    .optional()
+    .describe('A header clicked once more: the other way round. Unset: the way each sort starts (dates newest first, names A–Z).'),
   page: pageNumber.optional().describe('1-based. Sending it, or `pageSize`, answers with a page rather than the whole list.'),
   pageSize: pageSize.optional().describe(`Rows per page, 1–${MAX_PAGE_SIZE}. Defaults to ${DEFAULT_PAGE_SIZE} when paging.`),
 });

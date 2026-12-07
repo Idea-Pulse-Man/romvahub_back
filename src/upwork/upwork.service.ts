@@ -25,6 +25,7 @@ import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } f
 import { peopleOf, personView, samePerson, type UpworkPerson } from './people.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
+import { questionsOf } from './proposal-text.js';
 import type {
   FindAllContactsInput,
   FindContactInput,
@@ -191,6 +192,8 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
           description: row.description,
           /** The client's reviews as betaU read them on the job page (not shown: the page copies them). */
           reviewText: row.clientReviewText,
+          /** The screening questions (null: betaU has not read them yet; []: none). */
+          screeningQuestions: questionsOf(row.screeningQuestions),
         }
       : { snippet: row.description.slice(0, 300) }),
     category: row.category,
@@ -313,11 +316,16 @@ const isPrismaError = (error: unknown, code: string) =>
 /** The shared job, made or updated, with its client key up to date. */
 async function upsertJob(job: UpworkJobInput, betaUVersion: string | null) {
   const data = { ...scraped(job), betaUVersion };
-  const row = await prisma.upworkJob.upsert({
+  // Screening questions: a list read now replaces the one known; "none" ([]) only fills a job never read.
+  const questions = job.screeningQuestions ? [...new Set(job.screeningQuestions)] : null;
+  let row = await prisma.upworkJob.upsert({
     where: { upworkId: job.upworkId },
-    create: { upworkId: job.upworkId, ...data },
-    update: known(data),
+    create: { upworkId: job.upworkId, ...data, ...(questions ? { screeningQuestions: questions } : {}) },
+    update: { ...known(data), ...(questions?.length ? { screeningQuestions: questions } : {}) },
   });
+  if (questions && !questions.length && row.screeningQuestions === null) {
+    row = await prisma.upworkJob.update({ where: { id: row.id }, data: { screeningQuestions: [] } });
+  }
   const key = clientKey(row);
   if (row.clientKey !== key) await prisma.upworkJob.update({ where: { id: row.id }, data: { clientKey: key } });
   return row;

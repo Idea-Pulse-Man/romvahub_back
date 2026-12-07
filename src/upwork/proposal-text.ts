@@ -103,6 +103,71 @@ export interface StepData {
   before?: string | null;
   /** Step 4: the links the proposal may keep (the portfolio's). */
   allowedLinks?: string[];
+  /** Step 2: the job's screening questions (Upwork asks them in boxes of their own), in order. */
+  questions?: string[] | null;
+  /** Step 3 when step 4 is done in its run ("In step 3's run"): step 4's prompt, and the links it may keep. */
+  with4?: { prompt: string; allowedLinks: string[] } | null;
+}
+
+/** The job's screening questions as saved (null: betaU has not read them yet; []: none). */
+export function questionsOf(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.filter((q): q is string => typeof q === 'string' && q.trim() !== '').map((q) => q.trim());
+}
+
+// ------------------------------------------------------------------ the screening answers, after the proposal
+
+/** The line between the cover letter and the answers to the screening questions. */
+export const SCREENING_HEADING = '### Screening questions';
+const HEADING_LINE = /^[ \t]*#{2,4}[ \t]*Screening questions[ \t]*:?[ \t]*$/im;
+const QUESTION_LINE = /^[ \t]*\**Q(\d{1,2})[:.)]\**[ \t]*(.*)$/;
+
+/** How step 2 answers the screening questions: after the proposal, under a line romva finds. */
+export function screeningFormat(count: number): string {
+  return (
+    `The job also asks ${count} screening question${count === 1 ? '' : 's'}, answered in boxes of their own (not in the proposal). ` +
+    `After the proposal, write a line "${SCREENING_HEADING}", then for each question, in order, a line "Q1: <the question as given>" ` +
+    'and under it my answer: plain text, 1–5 sentences, true to my portfolio, no greeting. Answer every one.'
+  );
+}
+
+/** Steps 3 and 4 keep the answers' frame as it is. */
+export const KEEP_SCREENING =
+  `The text ends with the answers to the job's screening questions. Keep the line "${SCREENING_HEADING}" and each "Q1: …" line exactly as they are; ` +
+  'work only on the text under them, the same way as on the proposal.';
+
+export interface ScreeningAnswer {
+  n: number;
+  question: string;
+  answer: string;
+}
+
+/** A proposal's text: the cover letter, and the screening answers after it (none: the whole text is the letter). */
+export function splitProposal(text: string | null | undefined): { letter: string; answers: ScreeningAnswer[] } {
+  const value = String(text ?? '').replace(/\r\n?/g, '\n');
+  const heading = HEADING_LINE.exec(value);
+  if (!heading) return { letter: value.trim(), answers: [] };
+  const letter = value.slice(0, heading.index).trim();
+  const answers: ScreeningAnswer[] = [];
+  for (const line of value.slice(heading.index + heading[0].length).split('\n')) {
+    const q = QUESTION_LINE.exec(line);
+    if (q) answers.push({ n: Number(q[1]), question: q[2]!.trim(), answer: '' });
+    else if (answers.length) answers[answers.length - 1]!.answer += `${line}\n`;
+  }
+  return { letter, answers: answers.map((a) => ({ ...a, answer: a.answer.trim() })) };
+}
+
+/** The frame of the answers (the heading, the "Q1:" lines): [start, end) of each, left alone by the check and the clean. */
+function frameRanges(text: string): Array<[number, number]> {
+  const heading = HEADING_LINE.exec(text);
+  if (!heading) return [];
+  const out: Array<[number, number]> = [[heading.index, heading.index + heading[0].length]];
+  let at = heading.index + heading[0].length;
+  for (const line of text.slice(at).split('\n')) {
+    if (QUESTION_LINE.test(line)) out.push([at, at + line.length]);
+    at += line.length + 1;
+  }
+  return out;
 }
 
 const cut = (text: string | null | undefined, max: number) => {
@@ -165,7 +230,8 @@ function personBlock(person: ProposalPerson): string | null {
 function portfolioBlock(items: PortfolioItem[]): string {
   if (items.length === 0) return '### My portfolio\n(empty: I have not listed any projects yet)';
   const text = items
-    .slice(0, 30)
+    // Every project (My profile keeps 50 at most): none is left out without a word.
+    .slice(0, 50)
     .map((item, i) =>
       [
         `${i + 1}. ${item.title}`,
@@ -200,19 +266,25 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
       data.reviews?.trim() ? `### What the client's past freelancers said\n${cut(data.reviews, 4000)}` : null,
       `### My reference work (step 1)\n${cut(data.reference, 6000) || '(none)'}`,
       data.note?.trim() ? `### My note for this proposal\n${cut(data.note, 1000)}` : null,
+      data.questions?.length ? `### The job's screening questions\n${data.questions.map((q, i) => `Q${i + 1}: ${cut(q, 1000)}`).join('\n')}` : null,
     );
   } else if (step === 3) {
     blocks.push(`### The job's title\n${data.job.title}`, `### The proposal to rewrite\n${cut(data.before, 12_000)}`);
+    if (data.with4) blocks.push(linksBlock(data.with4.allowedLinks));
   } else {
-    const links = data.allowedLinks ?? [];
-    blocks.push(
-      `### The proposal to clean\n${cut(data.before, 12_000)}`,
-      `### Links I may keep\n${links.length ? links.join('\n') : '(none: keep no links)'}`,
-    );
+    blocks.push(`### The proposal to clean\n${cut(data.before, 12_000)}`, linksBlock(data.allowedLinks ?? []));
   }
-  const format = step === 1 ? [REFERENCE_FORMAT, ANSWER_FORMAT] : [ANSWER_FORMAT];
-  return [prompt.trim(), ...format, ...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
+  const format: string[] = [];
+  if (step === 1) format.push(REFERENCE_FORMAT);
+  if (step === 2 && data.questions?.length) format.push(screeningFormat(data.questions.length));
+  // Step 4's instruction in step 3's run (one run fewer): the rewrite, then the clean.
+  const instruction = step === 3 && data.with4 ? `${prompt.trim()}\n\nThen, in the same answer: ${data.with4.prompt.trim()}` : prompt.trim();
+  if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
+  format.push(ANSWER_FORMAT);
+  return [instruction, ...format, ...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
 }
+
+const linksBlock = (links: string[]) => `### Links I may keep\n${links.length ? links.join('\n') : '(none: keep no links)'}`;
 
 // ------------------------------------------------------------------ step 1's works
 
@@ -305,6 +377,7 @@ export interface ProposalCheck {
   issues: CheckIssue[];
 }
 
+
 /** Words and phrases that read as written by an AI, or as a template: [pattern, what the chip says]. */
 const AI_WORDS: Array<[string, string]> = [
   ['delv(?:e|es|ing)', 'delve'],
@@ -329,6 +402,17 @@ const AI_WORDS: Array<[string, string]> = [
   ['dear sir', 'Dear Sir'],
   ['to whom it may concern', 'To whom it may concern'],
   ['as an ai', 'as an AI'],
+  // 2026-12-07: more of what clients read as a template.
+  ['i came across your (?:job )?(?:post|posting|listing|project)', 'I came across your job post'],
+  ["i(?: am|[’']m) (?:very |so |really )?(?:excited|passionate)", 'I am excited / passionate'],
+  ['proven track record', 'proven track record'],
+  ['ensur(?:e|es|ing)', 'ensure'],
+  ['robust', 'robust'],
+  ['streamlin(?:e|es|ed|ing)', 'streamline'],
+  ['dive (?:deep )?into', 'dive into'],
+  ['navigat(?:e|ing) the complexit(?:y|ies)', 'navigate the complexities'],
+  ['unlock(?:s|ing)? (?:the )?(?:full )?potential', 'unlock the potential'],
+  ['empower(?:s|ing)?', 'empower'],
 ];
 
 /** A link as compared: no scheme, no www, no trailing slash or punctuation, lower case. */
@@ -349,47 +433,79 @@ function matches(text: string, pattern: RegExp, keep: (match: RegExpExecArray) =
   return out;
 }
 
+/** The text with the answers' frame (heading, "Q1:" lines) blanked out: the same length, so places stay right. */
+function masked(text: string): string {
+  let out = text;
+  for (const [from, to] of frameRanges(text)) out = out.slice(0, from) + ' '.repeat(to - from) + out.slice(to);
+  return out;
+}
+
+/** Contact outside Upwork: each kind's places. */
+function contactRanges(value: string) {
+  const emails = matches(value, /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi);
+  const phones = matches(value, /\+?\d[\d ().-]{6,}\d/g, (m) => {
+    const digits = m[0].replace(/\D/g, '').length;
+    const before = value[(m.index ?? 0) - 1] ?? '';
+    const after = value[(m.index ?? 0) + m[0].length] ?? '';
+    return digits >= 9 && digits <= 15 && before !== '$' && after !== '%' && !/[,]/.test(m[0]);
+  });
+  const messengers = matches(value, /\b(?:skype|whats\s?app|telegram|wechat|viber|discord)\b|\b(?:t|wa)\.me\/\S+/gi);
+  const asks = matches(value, /\b(?:email|call|text|message|ping|reach|contact) me (?:at|on|via)\b/gi);
+  return { emails, phones, messengers, asks };
+}
+
+/** Links that are not the portfolio's (nor Upwork's). */
+function linkRanges(value: string, allowedLinks: string[], emails: Array<[number, number]>): Array<[number, number]> {
+  const allowed = allowedLinks.map(normalLink).filter(Boolean);
+  const inEmail = (start: number) => emails.some(([a, b]) => start >= a && start < b);
+  return matches(value, /\bhttps?:\/\/[^\s<>()]+|\bwww\.[^\s<>()]+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|app|co|ai|me|site|xyz|tech|design|studio)(?:\/[^\s<>()]*)?/gi, (m) => {
+    if (inEmail(m.index ?? 0) || value[(m.index ?? 0) - 1] === '@') return false;
+    const link = normalLink(m[0].replace(/[.,;:!?]+$/, ''));
+    if (/^([a-z0-9-]+\.)*upwork\.com(\/|$)/.test(link)) return false;
+    return !allowed.some((ok) => link === ok || link.startsWith(`${ok}/`));
+  }).map(([from, to]) => {
+    // A full stop or comma after a link ends the sentence, not the link.
+    let end = to;
+    while (end > from && /[.,;:!?]/.test(value[end - 1]!)) end -= 1;
+    return [from, end] as [number, number];
+  });
+}
+
+/** The same sentence a second time (and after): its places. */
+function repeatRanges(value: string): Array<[number, number]> {
+  const seen = new Set<string>();
+  const out: Array<[number, number]> = [];
+  for (const match of value.matchAll(/[^.!?\n]+[.!?]?/g)) {
+    const key = match[0].toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+    if (key.length < 25) continue;
+    if (seen.has(key)) out.push([match.index ?? 0, (match.index ?? 0) + match[0].length]);
+    else seen.add(key);
+  }
+  return out;
+}
+
+const CAPS = /\b[A-Z]{2,}(?:[ \t]+[A-Z]{2,}){2,}\b/g;
+
 /**
  * The free check of a proposal (no AI, instant): what Upwork or a client could
  * read as spam or as written by an AI, and the length. Only shown: nothing is
  * changed. `allowedLinks`: the portfolio's links (and Upwork's own) may stay.
+ * The screening answers' frame is left out, and the length is the cover letter's.
  */
 export function proposalCheck(text: string, allowedLinks: string[] = []): ProposalCheck {
-  const value = String(text ?? '');
+  const raw = String(text ?? '');
+  const value = masked(raw);
   const issues: CheckIssue[] = [];
   const add = (kind: CheckKind, label: string, ranges: Array<[number, number]>) => {
     if (ranges.length) issues.push({ kind, label, count: ranges.length, ranges });
   };
 
-  // Contact outside Upwork.
-  const emails = matches(value, /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi);
-  add('contact', 'Email', emails);
-  add(
-    'contact',
-    'Phone number',
-    matches(value, /\+?\d[\d ().-]{6,}\d/g, (m) => {
-      const digits = m[0].replace(/\D/g, '').length;
-      const before = value[(m.index ?? 0) - 1] ?? '';
-      const after = value[(m.index ?? 0) + m[0].length] ?? '';
-      return digits >= 9 && digits <= 15 && before !== '$' && after !== '%' && !/[,]/.test(m[0]);
-    }),
-  );
-  add('contact', 'Messenger (Skype, WhatsApp, Telegram…)', matches(value, /\b(?:skype|whats\s?app|telegram|wechat|viber|discord)\b|\b(?:t|wa)\.me\/\S+/gi));
-  add('contact', 'Asks to talk outside Upwork', matches(value, /\b(?:email|call|text|message|ping|reach|contact) me (?:at|on|via)\b/gi));
-
-  // Links that are not the portfolio's (nor Upwork's).
-  const allowed = allowedLinks.map(normalLink).filter(Boolean);
-  const inEmail = (start: number) => emails.some(([a, b]) => start >= a && start < b);
-  add(
-    'link',
-    'Link not in your portfolio',
-    matches(value, /\bhttps?:\/\/[^\s<>()]+|\bwww\.[^\s<>()]+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|app|co|ai|me|site|xyz|tech|design|studio)(?:\/[^\s<>()]*)?/gi, (m) => {
-      if (inEmail(m.index ?? 0) || value[(m.index ?? 0) - 1] === '@') return false;
-      const link = normalLink(m[0]);
-      if (/^([a-z0-9-]+\.)*upwork\.com(\/|$)/.test(link)) return false;
-      return !allowed.some((ok) => link === ok || link.startsWith(`${ok}/`));
-    }),
-  );
+  const contact = contactRanges(value);
+  add('contact', 'Email', contact.emails);
+  add('contact', 'Phone number', contact.phones);
+  add('contact', 'Messenger (Skype, WhatsApp, Telegram…)', contact.messengers);
+  add('contact', 'Asks to talk outside Upwork', contact.asks);
+  add('link', 'Link not in your portfolio', linkRanges(value, allowedLinks, contact.emails));
 
   // Left from a template.
   add(
@@ -403,21 +519,157 @@ export function proposalCheck(text: string, allowedLinks: string[] = []): Propos
   add('dash', 'Em dash', matches(value, /—/g));
 
   // Shouting: three capital words in a row.
-  add('caps', 'ALL CAPS', matches(value, /\b[A-Z]{2,}(?:[ \t]+[A-Z]{2,}){2,}\b/g));
+  add('caps', 'ALL CAPS', matches(value, CAPS));
+  add('repeat', 'Same sentence twice', repeatRanges(value));
 
-  // The same sentence twice.
-  const seen = new Map<string, number>();
-  const repeats: Array<[number, number]> = [];
-  for (const match of value.matchAll(/[^.!?\n]+[.!?]?/g)) {
-    const key = match[0].toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
-    if (key.length < 25) continue;
-    if (seen.has(key)) repeats.push([match.index ?? 0, (match.index ?? 0) + match[0].length]);
-    else seen.set(key, match.index ?? 0);
+  // Upwork's limit is the cover letter's: the screening answers go in boxes of their own.
+  const letter = splitProposal(raw).letter;
+  const heading = HEADING_LINE.exec(raw);
+  const letterEnd = heading ? heading.index : raw.length;
+  if (letter.length > COVER_LETTER_LIMIT) {
+    issues.push({
+      kind: 'length',
+      label: `Too long: ${letter.length.toLocaleString('en-US')} of ${COVER_LETTER_LIMIT.toLocaleString('en-US')} characters`,
+      count: 1,
+      ranges: [[Math.min(COVER_LETTER_LIMIT, letterEnd), letterEnd]],
+    });
   }
-  add('repeat', 'Same sentence twice', repeats);
+  return { words: raw.trim() ? raw.trim().split(/\s+/).length : 0, chars: letter.length, limit: COVER_LETTER_LIMIT, issues };
+}
 
-  if (value.length > COVER_LETTER_LIMIT) {
-    issues.push({ kind: 'length', label: `Too long: ${value.length.toLocaleString('en-US')} of ${COVER_LETTER_LIMIT.toLocaleString('en-US')} characters`, count: 1, ranges: [[COVER_LETTER_LIMIT, value.length]] });
+// ------------------------------------------------------------------ the spam clean by rules (free, no AI)
+
+/** The sentence around [from, to): from after the end of the sentence before, to its own end (and the space after). */
+function sentenceAround(text: string, from: number, to: number): [number, number] {
+  let start = from;
+  while (start > 0) {
+    const ch = text[start - 1]!;
+    if (ch === '\n') break;
+    if (/[.!?]/.test(ch) && /\s/.test(text[start] ?? ' ')) break;
+    start -= 1;
   }
-  return { words: value.trim() ? value.trim().split(/\s+/).length : 0, chars: value.length, limit: COVER_LETTER_LIMIT, issues };
+  // The space after the sentence before stays with it.
+  while (start < from && /[ \t]/.test(text[start]!)) start += 1;
+  let end = to;
+  while (end < text.length) {
+    const ch = text[end]!;
+    if (ch === '\n') break;
+    end += 1;
+    if (/[.!?]/.test(ch) && (end >= text.length || /\s/.test(text[end]!))) break;
+  }
+  while (end < text.length && /[ \t]/.test(text[end]!)) end += 1;
+  return [start, end];
+}
+
+/** The places in order; touching or overlapping places are one. */
+function merged(ranges: Array<[number, number]>): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const range of [...ranges].sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1];
+    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+    else out.push([...range]);
+  }
+  return out;
+}
+
+/** Takes the places out (the last first). A line left empty goes too, so no gap is made. */
+function cutOut(text: string, ranges: Array<[number, number]>): string {
+  let out = text;
+  for (const [from, to] of merged(ranges).reverse()) {
+    const wholeLine = (from === 0 || out[from - 1] === '\n') && out[to] === '\n';
+    out = out.slice(0, from) + out.slice(wholeLine ? to + 1 : to);
+  }
+  return out;
+}
+
+/** Short words that are words, not acronyms: lower case in a shouted run ("THIS IS URGENT NOW"). */
+const SMALL_WORDS = new Set(
+  'a an the to of in on at for and or but is are be am was it its my me we us you our now new can do get go so as by if no not all any one two how why who what'.split(' '),
+);
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Words left in a sentence once a link is out: none worth keeping ("See: ."), the sentence goes. */
+const wordsIn = (text: string) => (text.match(/[A-Za-z]{2,}/g) ?? []).length;
+
+function tidy(text: string): string {
+  return text
+    .replace(/\(\s*\)|\[\s*\]/g, '')
+    .replace(/(\S)[ \t]{2,}/g, '$1 ')
+    .replace(/[ \t]+([,.;:!?])/g, '$1')
+    .replace(/([,;:])(?=[.!?])/g, '')
+    .replace(/,{2,}/g, ',')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n');
+}
+
+function cleanPart(part: string, allowedLinks: string[], counts: Record<string, number>): string {
+  let text = part;
+  // 1. A sentence that gives contact outside Upwork, or asks for it: out, whole.
+  const contact = contactRanges(text);
+  const sentences = [...contact.emails, ...contact.phones, ...contact.messengers, ...contact.asks].map(([a, b]) => sentenceAround(text, a, b));
+  // A sentence with an email and "email me at" is one sentence.
+  counts['contact'] = (counts['contact'] ?? 0) + new Set(sentences.map(([a]) => a)).size;
+  if (sentences.length) text = cutOut(text, sentences);
+
+  // 2. Links not in the portfolio: the link out; its sentence too when nothing is left of it.
+  const links = linkRanges(text, allowedLinks, contactRanges(text).emails);
+  counts['link'] = (counts['link'] ?? 0) + links.length;
+  if (links.length) {
+    const ranges = links.map(([a, b]) => {
+      const [s, e] = sentenceAround(text, a, b);
+      const rest = text.slice(s, a) + text.slice(b, e);
+      return wordsIn(rest) <= 3 ? ([s, e] as [number, number]) : ([a, b] as [number, number]);
+    });
+    text = cutOut(text, ranges);
+  }
+
+  // 3. The same sentence again: out.
+  const repeats = repeatRanges(text);
+  counts['repeat'] = (counts['repeat'] ?? 0) + repeats.length;
+  if (repeats.length) text = cutOut(text, repeats.map(([a, b]) => [a, Math.min(text.length, b + (text.slice(b).match(/^[ \t]*/)?.[0].length ?? 0))] as [number, number]));
+
+  // 4. Em dashes: a comma between words, a hyphen inside one.
+  counts['dash'] = (counts['dash'] ?? 0) + (text.match(/—/g)?.length ?? 0);
+  text = text.replace(/[ \t]*—[ \t]*(?=\S)/g, (m) => (/\s/.test(m) ? ', ' : '-')).replace(/[ \t]*—/g, '');
+
+  // 5. Shouting: in lower case, but for short acronyms (API, AWS, SEO); a capital where a sentence starts.
+  text = text.replace(CAPS, (run: string, at: number, whole: string) => {
+    counts['caps'] = (counts['caps'] ?? 0) + 1;
+    let out = run.replace(/[A-Z]{2,}/g, (word) => (word.length >= 4 || SMALL_WORDS.has(word.toLowerCase()) ? word.toLowerCase() : word));
+    const before = whole.slice(0, at).replace(/[ \t]+$/, '');
+    if (!before || /[.!?:\n]$/.test(before)) out = out.charAt(0).toUpperCase() + out.slice(1);
+    return out;
+  });
+  return tidy(text);
+}
+
+/**
+ * Step 4 without an AI (free, at once): what Upwork or a client could read as
+ * spam, taken out by rules: a sentence with an email, phone, messenger or "contact
+ * me at"; links not in the portfolio; a sentence said twice; em dashes; ALL CAPS.
+ * The rest stays word for word, and the screening answers' frame as it is.
+ * `changes`: what was done, for the card ("removed 1 email, 2 links").
+ */
+export function rulesClean(text: string, allowedLinks: string[] = []): { text: string; changes: string[] } {
+  const value = String(text ?? '').replace(/\r\n?/g, '\n');
+  const frame = frameRanges(value);
+  const counts: Record<string, number> = {};
+  // The parts between the frame's lines are cleaned each on its own; the frame stays.
+  let out = '';
+  let at = 0;
+  for (const [from, to] of frame) {
+    out += cleanPart(value.slice(at, from), allowedLinks, counts) + value.slice(from, to);
+    at = to;
+  }
+  out += cleanPart(value.slice(at), allowedLinks, counts);
+  out = out.replace(/\n{3,}/g, '\n\n').trim();
+  const changes = [
+    counts['contact'] ? `${plural(counts['contact'], 'sentence')} with contact info` : null,
+    counts['link'] ? plural(counts['link'], 'link') : null,
+    counts['repeat'] ? plural(counts['repeat'], 'repeated sentence') : null,
+    counts['dash'] ? plural(counts['dash'], 'em dash', 'em dashes') : null,
+    counts['caps'] ? 'ALL CAPS' : null,
+  ].filter((change): change is string => Boolean(change));
+  return { text: out, changes };
 }

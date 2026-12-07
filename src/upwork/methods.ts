@@ -64,6 +64,15 @@ const FIRST_AI: AiSite = 'chatgpt';
 
 export type MethodVia = 'window' | 'key';
 
+/**
+ * Proposal step 4 (spam clean), 2026-12-07: `rules` (romva takes the spam out by
+ * itself, free and at once: the default), `ai` (the AI set here), or `with3` (in
+ * step 3's run: its question gets step 4's prompt too, one run fewer; then the
+ * rules on its answer).
+ */
+export const CLEAN_MODES = ['rules', 'ai', 'with3'] as const;
+export type CleanMode = (typeof CLEAN_MODES)[number];
+
 export interface MethodSetting {
   /** The AI; `off` only for the quick find. */
   site: AiSite | 'off';
@@ -77,6 +86,8 @@ export interface MethodSetting {
   api: ApiPick;
   /** Looks on the web: the searches always; proposal step 1 when switched on; steps 2–4 never. */
   webSearch: boolean;
+  /** Proposal step 4 only: how it runs (`CleanMode`); every other method `ai`. */
+  clean: CleanMode;
 }
 export type Methods = Record<Method, MethodSetting>;
 
@@ -157,9 +168,20 @@ export function resolveMethods(row: SettingsRow | null): Methods {
       window: same ? windowOf(ai, obj(stored['window']), base.window) : base.window,
       api: same ? apiOf(ai, obj(stored['api']), base.api) : base.api,
       webSearch: method === 'proposal1' ? stored['webSearch'] === true : isSearch(method),
+      clean: method === 'proposal4' ? cleanOf(stored) : 'ai',
     };
   }
   return out;
+}
+
+/**
+ * Step 4's mode as saved. Saved before 2026-12-07 (no mode): the rules, unless a
+ * key was put on it then (the user chose to pay for it: the AI stays).
+ */
+function cleanOf(stored: Record<string, unknown>): CleanMode {
+  const mode = stored['clean'];
+  if (typeof mode === 'string' && (CLEAN_MODES as readonly string[]).includes(mode)) return mode as CleanMode;
+  return stored['via'] === 'key' ? 'ai' : 'rules';
 }
 
 export async function methodsOf(userId: string): Promise<Methods> {
@@ -175,6 +197,8 @@ export interface MethodInput {
   window?: Record<string, unknown>;
   api?: Record<string, unknown>;
   webSearch?: boolean;
+  /** Proposal step 4 only. Left out with an AI or a key given: `ai`. */
+  clean?: CleanMode;
 }
 
 /**
@@ -217,6 +241,10 @@ export async function saveMethods(userId: string, input: Partial<Record<Method, 
       ...(ai && base && windowIn !== undefined ? { window: windowOf(ai, obj(windowIn), base.window) } : {}),
       ...(ai && base && apiIn !== undefined ? { api: apiOf(ai, obj(apiIn), base.api) } : {}),
       ...(method === 'proposal1' ? { webSearch: change.webSearch ?? now[method].webSearch } : {}),
+      // Step 4: an AI or a key picked for it means the AI.
+      ...(method === 'proposal4'
+        ? { clean: change.clean ?? (change.site !== undefined || change.via !== undefined || change.keyId !== undefined ? 'ai' : now[method].clean) }
+        : {}),
     };
     // The searches' AI also stays in its old column, which older pages read.
     if (change.site !== undefined) {

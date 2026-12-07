@@ -229,6 +229,9 @@ model UpworkJob {
   /// and Find people asks with them. A save without them keeps the ones known.
   clientAbout           String?
   clientReviewText      String?
+  /// betaU 1.8.5+: the screening questions Upwork asks with a proposal ("Describe your recent
+  /// experience with…"), in order. Null: not read yet; []: the job asks none. Proposal step 2 answers them.
+  screeningQuestions    Json?
   /// The betaU version that last saved it (the study log compares its rules with what an AI found).
   betaUVersion          String?
 
@@ -381,6 +384,11 @@ model UpworkProposalStep {
   /// Step 1: the reference works the user ticked for step 2, { version, items: [1-based positions] }.
   /// Counts only for that version of the text (a new text: every work is ticked again).
   picks     Json?
+  /// What the text was made from besides the step before: a short hash per part ({ prompt, job,
+  /// note, person, questions, portfolio, links… }). Another value now: "Out of date", with why.
+  inputs    Json?
+  /// While it runs: the same for this run (becomes `inputs`; step 3's `with4`: step 4 is made with it).
+  runInputs Json?
   startedAt DateTime?
   madeAt    DateTime?
   createdAt DateTime      @default(now())

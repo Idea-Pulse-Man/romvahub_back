@@ -70,6 +70,14 @@ export const UpworkJobInputSchema = z.object({
   clientHours: z.number().int().min(0).max(1_000_000_000).nullish(),
   clientIndustry: text(100),
   clientCompanySize: text(100),
+  /**
+   * betaU 1.8.5+: the screening questions Upwork asks with a proposal, in order ([]: none).
+   * Left out (older betaU, or not read): the ones known stay.
+   */
+  screeningQuestions: z
+    .array(z.string().trim().min(1).max(1000))
+    .max(20)
+    .nullish(),
   source: z.enum(['page', 'watch']).nullish(),
   /**
    * betaU 1.5.0+: read on the page: the "About the client" box and the client's recent
@@ -284,6 +292,8 @@ export const MethodsSchema = z.partialRecord(
     ...methodModels,
     /** Proposal step 1 only: the AI looks on the web. */
     webSearch: z.boolean().optional(),
+    /** Proposal step 4 only: by romva's rules (free), an AI, or in step 3's run. */
+    clean: z.enum(['rules', 'ai', 'with3']).optional(),
   }),
 );
 
@@ -318,6 +328,8 @@ export const GenerateStepSchema = z.object({
   site: z.enum(AI_SITE_VALUES).nullish(),
   via,
   keyId: z.uuid().nullish(),
+  /** Step 4: by romva's rules this once (free, no AI). */
+  rules: z.boolean().optional(),
 });
 export const StepTextSchema = z.object({ text: z.string().max(20_000) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */

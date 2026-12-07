@@ -37,6 +37,12 @@ describe('reading the description', () => {
     expect(realCompany('Individual')).toBeNull();
     expect(realCompany('individual client.')).toBeNull();
     expect(realCompany('N/A')).toBeNull();
+    // Upwork's sizes are no name either.
+    for (const size of ['Small company', 'Small company (2-9 people)', 'Mid-sized company (10-99 people)', 'Medium company', 'Large company (1,000+ people)', 'Enterprise', 'Startup']) {
+      expect(realCompany(size)).toBeNull();
+    }
+    expect(realCompany('Small Batch Coffee')).toBe('Small Batch Coffee');
+    expect(realCompany('Large Media Group LLC')).toBe('Large Media Group LLC');
     const title = 'Consumer Electronics Engineer Needed — Compact Wearable Product Prototype';
     expect(realCompany('Compact Wearable Product Prototype', title)).toBeNull();
     expect(realCompany(title, title)).toBeNull();

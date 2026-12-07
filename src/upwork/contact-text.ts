@@ -124,6 +124,9 @@ export const squashCompany = (text: string | null | undefined) =>
 /** Upwork's "Individual", and what people write for "no company". */
 const NOT_A_COMPANY =
   /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?)$/i;
+/** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
+const COMPANY_SIZE =
+  /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
 /** Words of a task, not of a company's name ("Compact Wearable Product Prototype"). */
 const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|engineer|freelancer|expert|redesign|fix|help|build|setup)\b/i;
 
@@ -135,7 +138,8 @@ const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|
  */
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
-  if (!name || NOT_A_COMPANY.test(name.replace(/[.!]+$/, ''))) return null;
+  const bare = name.replace(/[.!]+$/, '');
+  if (!name || NOT_A_COMPANY.test(bare) || COMPANY_SIZE.test(bare)) return null;
   const key = squashCompany(name);
   if (key.length < 2) return null;
   if (title) {

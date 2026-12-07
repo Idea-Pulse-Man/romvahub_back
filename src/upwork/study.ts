@@ -50,10 +50,14 @@ export function missedFacts(job: Pick<JobRow, 'title' | 'description' | 'clientN
 
   // The client's name: the AI's, else its poster's. Only a first name written in the job counts.
   const poster = answer.people.find((person) => person.role === 'poster');
-  const name = firstName(answer.client.name ?? poster?.name);
+  const fullName = answer.client.name ?? poster?.name;
+  const name = firstName(fullName);
   // The client's people (two on one account, or changed hands): any one is the rules' answer.
   const ruleNames = clientNames(job).map(firstName);
-  if (name && hasWord(text, name) && !ruleNames.includes(name)) missed.push('name');
+  // "Instructo Ltd", "WattStar Electric" as the name: the AI gave the company, not a person.
+  const nameKey = squashCompany(fullName);
+  const isCompany = nameKey.length >= 3 && [company, rules.clientCompany].some((c) => squashCompany(c).startsWith(nameKey));
+  if (name && !isCompany && hasWord(text, name) && !ruleNames.includes(name)) missed.push('name');
 
   const website = domainOf(answer.client.website);
   if (website && text.toLowerCase().includes(website) && rules.website !== website) missed.push('website');

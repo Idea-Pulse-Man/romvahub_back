@@ -33,6 +33,17 @@ describe('reading the description', () => {
     expect(ownWebsite('Please fix https://acme.com/cart today', 'Acme, Inc.')).toBe('acme.com');
   });
 
+  it('finds the sites the study log of 2026-12-07 showed it missed', () => {
+    expect(ownWebsite('Hello, my name is Nick, owner of MVP Home Inspections LLC.\n\nThe website is mvphomeinspections.com and I want it updated.')).toBe('mvphomeinspections.com');
+    expect(ownWebsite("Squarespace redesign for our firm.\n\nMy firm's website is nadiayakooblaw.com")).toBe('nadiayakooblaw.com');
+    expect(ownWebsite('Website: This is brand new and not completely finished. [Predictandwarn.ai]Predictandwarn.ai\n\nCMS: WordPress')).toBe('predictandwarn.ai');
+    expect(ownWebsite('We are FacilityOps.AI, and we have an existing agent. A site at learn.facilityops.ai later.', 'RoboSkill Inc. (FacilityOps AI)')).toBe('facilityops.ai');
+    expect(ownWebsite("We're launching Hey Eeze (heyeeze.com), an AI family assistant.", 'Hey Eeze')).toBe('heyeeze.com');
+    // Still not someone else's site.
+    expect(ownWebsite('The website is similar to x1.com in style.')).toBeNull();
+    expect(ownWebsite('Website: we like the look of x1.com')).toBeNull();
+  });
+
   it('never takes an example, a tool or a shared site for it', () => {
     expect(ownWebsite('We are building a clone like https://airbnb.com with React.')).toBeNull();
     expect(ownWebsite('Something similar to Airbnb (https://airbnb.com) is needed.')).toBeNull();

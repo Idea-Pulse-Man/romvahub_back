@@ -393,6 +393,14 @@ describe('the study log', () => {
     expect(missedFacts({ ...text, clientName: 'Maria and Justin', clientCompany: 'Apps Built With AI' }, { people, client }).missed).toEqual([]);
   });
 
+  it('does not count the company given as the name as a missed name', () => {
+    const job = { title: 'Base44 developer', description: 'Company: Instructo Ltd\nProject: a driving lesson marketplace.', clientName: null, clientCompany: 'Instructo Ltd' };
+    const client = { name: 'Instructo Ltd', company: 'INSTRUCTO LTD (Company No. 17142218)', website: null, companyLinkedin: null, companyEmail: null, companyPhone: null };
+    expect(missedFacts(job, { people: [], client }).missed).toEqual([]);
+    const wattstar = { title: 'Python engineer', description: 'WattStar Electric is a 7-person residential electrical contractor.', clientName: null, clientCompany: null };
+    expect(missedFacts(wattstar, { people: [], client: { ...client, name: 'WattStar Electric', company: 'WattStar Electric, LLC' } }).missed).toEqual([]);
+  });
+
   it('is saved when the AI found what the rules missed, and only admins download it (new cases once)', async () => {
     const user = await upworkUser();
     const admin = await upworkUser('ADMIN');

@@ -104,6 +104,19 @@ export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'skipped
 
 const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.');
 
+/** The list's sorts: one per column header, plus the Sort menu's own (oldest, spent). */
+export const UPWORK_SORTS = [
+  'newest', 'oldest', 'title', 'budget', 'hours', 'period', 'client', 'country', 'city', 'company',
+  'review', 'contact', 'savedBy', 'joined', 'posted', 'removed', 'spent',
+] as const;
+export type UpworkSort = (typeof UPWORK_SORTS)[number];
+/** Which way a sort starts: names A–Z, dates and amounts newest / most first, the Trash soonest gone first. */
+export const UPWORK_SORT_DIR: Record<UpworkSort, 'asc' | 'desc'> = {
+  newest: 'desc', oldest: 'asc', title: 'asc', budget: 'desc', hours: 'desc', period: 'desc', client: 'asc',
+  country: 'asc', city: 'asc', company: 'asc', review: 'desc', contact: 'desc', savedBy: 'asc', joined: 'asc',
+  posted: 'desc', removed: 'asc', spent: 'desc',
+};
+
 export const ListUpworkJobsQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   status: UpworkJobStatusSchema.optional(),
@@ -116,8 +129,9 @@ export const ListUpworkJobsQuerySchema = z.object({
   userId: z.uuid().optional(),
   /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
   trash: z.enum(['true', 'false']).optional(),
-  sort: z.enum(['newest', 'oldest', 'posted', 'budget', 'spent', 'client', 'country', 'company']).default('newest'),
-  /** For posted / client / country / company (a header clicked once more): the other way round. Default: newest first, A–Z. */
+  /** Every column header of the list sorts (`newest`: the "#" column, the order the jobs were saved in). */
+  sort: z.enum(UPWORK_SORTS).default('newest'),
+  /** A header clicked once more: the other way round. Unset: each sort's own way (UPWORK_SORT_DIR). */
   dir: z.enum(['asc', 'desc']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),

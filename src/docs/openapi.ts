@@ -626,10 +626,13 @@ export const openApiDocument = {
             description: 'Earliest bidDate, inclusive (YYYY-MM-DD).' },
           { name: 'to', in: 'query', schema: { type: 'string' },
             description: 'Latest bidDate, inclusive (YYYY-MM-DD).' },
-          { name: 'sort', in: 'query', schema: { type: 'string', enum: ['bidDate', 'updatedAt', 'number'] },
+          { name: 'sort', in: 'query', schema: { type: 'string', enum: ['bidDate', 'updatedAt', 'number', 'candidate', 'company', 'role', 'location', 'platform', 'status', 'resume', 'coverLetter'] },
             description: 'Ordering. `bidDate` (the default) is newest first; `updatedAt` is the Pipeline board\'s, ' +
               'so a card just moved sits at the top of its column; `number` is the Applications table\'s: ' +
-              'the order the applications were filed in, #1 first.' },
+              'the order the applications were filed in, #1 first. The rest are the column headers of the table; ' +
+              '`resume` and `coverLetter` put the made ones first.' },
+          { name: 'dir', in: 'query', schema: { type: 'string', enum: ['asc', 'desc'] },
+            description: 'The other way round (a header clicked once more). Unset: dates newest first, names A–Z.' },
           { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1 },
             description: '1-based. Sending it, or `pageSize`, answers with a `BidPage` rather than the whole list.' },
           { name: 'pageSize', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100 },

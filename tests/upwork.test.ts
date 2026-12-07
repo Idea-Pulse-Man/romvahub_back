@@ -331,6 +331,38 @@ describe('one job, shared by the users who saved it', () => {
     expect(await order('sort=posted&dir=asc')).toEqual([m, it_, al]);
   });
 
+  it('sorts by every other header too: title, city, review, hours, period, joined, #', async () => {
+    const a = await upworkUser();
+    await a.agent
+      .post('/api/upwork/jobs')
+      .send({
+        jobs: [
+          job('71', { title: 'Beta app', clientCity: 'Oslo', clientRating: 4.2, payType: 'hourly', workload: 'Less than 30 hrs/week', duration: '3 to 6 months', clientMemberSince: 'Mar 10, 2019' }),
+          job('72', { title: 'Alpha site', clientCity: null, clientRating: 5, payType: 'hourly', workload: 'More than 30 hrs/week', duration: 'Less than 1 month', clientMemberSince: 'Jan 2, 2024' }),
+          job('73', { title: 'Gamma bot', clientCity: 'Austin', clientRating: null, payType: 'fixed', workload: null, duration: 'More than 6 months', clientMemberSince: null }),
+        ],
+      })
+      .expect(200);
+    const order = async (query: string) =>
+      ((await a.agent.get(`/api/upwork/jobs?${query}`).expect(200)).body.items as Array<{ upworkId: string }>).map((j) => j.upworkId);
+    const [b, al, g] = ['71', '72', '73'].map((n) => job(n).upworkId);
+    expect(await order('sort=title')).toEqual([al, b, g]);
+    expect(await order('sort=title&dir=desc')).toEqual([g, b, al]);
+    expect(await order('sort=city')).toEqual([g, b, al]);
+    expect(await order('sort=review')).toEqual([al, b, g]);
+    expect(await order('sort=hours')).toEqual([al, b, g]);
+    expect(await order('sort=hours&dir=asc')).toEqual([b, al, g]);
+    expect(await order('sort=period')).toEqual([g, b, al]);
+    expect(await order('sort=joined')).toEqual([b, al, g]);
+    expect(await order('sort=joined&dir=desc')).toEqual([al, b, g]);
+    // Paged: the second page of a computed sort.
+    expect(await order('sort=period&page=2&pageSize=2')).toEqual([al]);
+    expect(await order('sort=contact')).toHaveLength(3);
+    const newest = await order('sort=newest');
+    expect(await order('sort=newest&dir=asc')).toEqual([...newest].reverse());
+    await a.agent.get('/api/upwork/jobs?sort=nothing').expect(400);
+  });
+
   it('marks a job read and unread again, for that user only', async () => {
     const a = await upworkUser();
     const b = await upworkUser();

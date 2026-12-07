@@ -381,14 +381,42 @@ function profileScope(_actor: Actor, profileId: string | undefined): { profileId
  * database is free to hand them back in either sequence — which, across two
  * page requests, is a row that appears twice and a row that never appears.
  */
-function listOrderBy(sort: BidSort = 'bidDate'): PrismaTypes.BidOrderByWithRelationInput[] {
+/** Which way each sort starts: dates newest first, names A–Z, made Resumes first. */
+const BID_SORT_DIR: Record<BidSort, 'asc' | 'desc'> = {
+  bidDate: 'desc', updatedAt: 'desc', number: 'asc', candidate: 'asc', company: 'asc', role: 'asc', location: 'asc',
+  platform: 'asc', status: 'asc', resume: 'desc', coverLetter: 'desc',
+};
+
+function listOrderBy(sort: BidSort = 'bidDate', dir?: 'asc' | 'desc'): PrismaTypes.BidOrderByWithRelationInput[] {
+  const way = dir ?? BID_SORT_DIR[sort];
   // Numbers repeat across filing scopes (every Profile has a #1), so an admin's
   // unscoped list still needs the tiebreakers to be a total order.
-  if (sort === 'number') return [{ number: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }];
+  if (sort === 'number') return [{ number: way }, { createdAt: way }, { id: way }];
+  if (sort === 'bidDate' || sort === 'updatedAt') return [{ [sort]: way }, { createdAt: way }, { id: way }];
+  // A column header: ties (the same company, status…) keep the table's filing order.
+  const filing: PrismaTypes.BidOrderByWithRelationInput[] = [{ number: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }];
+  if (sort === 'candidate') {
+    return [{ profile: { firstName: way } }, { profile: { lastName: way } }, ...filing];
+  }
+  if (sort === 'platform') return [{ applyPlatform: { sort: way, nulls: 'last' } }, ...filing];
+  if (sort === 'company' || sort === 'role' || sort === 'location' || sort === 'status') return [{ [sort]: way }, ...filing];
+  // resume / coverLetter are split in two reads (see `madeSplit`); each half in filing order.
+  return filing;
+}
 
-  const first: PrismaTypes.BidOrderByWithRelationInput =
-    sort === 'updatedAt' ? { updatedAt: 'desc' } : { bidDate: 'desc' };
-  return [first, { createdAt: 'desc' }, { id: 'desc' }];
+/**
+ * The Resume and Cover Letter headers: made first (or not made first, the other way round). "Made" is a
+ * test over several columns, which an ORDER BY cannot say, so the list is read as two halves — the same
+ * HAS_RESUME test the filter uses — each in filing order.
+ */
+function madeSplit(query: ListBidsQuery): [PrismaTypes.BidWhereInput, PrismaTypes.BidWhereInput] | null {
+  const made =
+    query.sort === 'resume' ? HAS_RESUME
+    : query.sort === 'coverLetter' ? { NOT: [{ coverLetterDocument: { equals: PrismaTypes.DbNull } }] }
+    : null;
+  if (!made) return null;
+  const notMade = query.sort === 'resume' ? NO_RESUME : { coverLetterDocument: { equals: PrismaTypes.DbNull } };
+  return (query.dir ?? BID_SORT_DIR[query.sort!]) === 'desc' ? [made, notMade] : [notMade, made];
 }
 
 /**
@@ -446,12 +474,14 @@ export async function platformCounts(
 
 /** The whole list. What the Dashboard, the Calendar and the Commitments page read. */
 export async function listBids(actor: Actor, query: ListBidsQuery = {}): Promise<Bid[]> {
-  const rows = await prisma.bid.findMany({
-    where: await listWhere(actor, query),
-    include: bidInclude,
-    omit: bidOmitHeavy,
-    orderBy: listOrderBy(query.sort),
-  });
+  const where = await listWhere(actor, query);
+  const orderBy = listOrderBy(query.sort, query.dir);
+  const halves = madeSplit(query) ?? [{}];
+  const rows = (
+    await Promise.all(
+      halves.map((half) => prisma.bid.findMany({ where: { AND: [where, half] }, include: bidInclude, omit: bidOmitHeavy, orderBy })),
+    )
+  ).flat();
 
   return mapBids(rows);
 }
@@ -473,17 +503,37 @@ export async function listBidsPage(actor: Actor, query: ListBidsQuery): Promise<
   // on one serverless instance (one connection) failed waiting for it ("Unable
   // to start a transaction in the given time"). A row added or removed between
   // the two reads is put right by the next refresh.
-  const [total, rows] = await Promise.all([
-    prisma.bid.count({ where }),
-    prisma.bid.findMany({
-      where,
-      include: bidInclude,
-      omit: bidOmitHeavy,
-      orderBy: listOrderBy(query.sort),
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-  ]);
+  const orderBy = listOrderBy(query.sort, query.dir);
+  const skip = (page - 1) * pageSize;
+  const halves = madeSplit(query);
+  let total: number;
+  let rows: Awaited<ReturnType<typeof prisma.bid.findMany<{ include: typeof bidInclude; omit: typeof bidOmitHeavy }>>>;
+  if (halves) {
+    // Resume / Cover Letter: the first half's rows, then the second's, paged across both.
+    const [first, second] = halves.map((half) => ({ AND: [where, half] }));
+    const [firstCount, secondCount] = await Promise.all([prisma.bid.count({ where: first }), prisma.bid.count({ where: second })]);
+    total = firstCount + secondCount;
+    const fromFirst = Math.max(0, Math.min(pageSize, firstCount - skip));
+    const [a, b] = await Promise.all([
+      fromFirst > 0 ? prisma.bid.findMany({ where: first, include: bidInclude, omit: bidOmitHeavy, orderBy, skip, take: fromFirst }) : [],
+      pageSize - fromFirst > 0
+        ? prisma.bid.findMany({
+            where: second,
+            include: bidInclude,
+            omit: bidOmitHeavy,
+            orderBy,
+            skip: Math.max(0, skip - firstCount),
+            take: pageSize - fromFirst,
+          })
+        : [],
+    ]);
+    rows = [...a, ...b];
+  } else {
+    [total, rows] = await Promise.all([
+      prisma.bid.count({ where }),
+      prisma.bid.findMany({ where, include: bidInclude, omit: bidOmitHeavy, orderBy, skip, take: pageSize }),
+    ]);
+  }
 
   return {
     items: await mapBids(rows),

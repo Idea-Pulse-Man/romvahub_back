@@ -964,13 +964,45 @@ describe('paging', () => {
     ]);
   });
 
+  it('sorts by each column header of the table, both ways, ties in filing order', async () => {
+    const user = await createUser();
+    const a = await createBid(user, { company: 'Beta', role: 'Zed role', bidDate: '2026-03-02' });
+    const b = await createBid(user, { company: 'alpha', role: 'Mid role', bidDate: '2026-03-03' });
+    const c = await createBid(user, { company: 'Gamma', role: 'Ace role', bidDate: '2026-03-01' });
+    // b has a Resume (kept), c a Resume and a cover letter.
+    await prisma.bid.update({ where: { id: b.id }, data: { resumeKept: true } });
+    await prisma.bid.update({ where: { id: c.id }, data: { resumeKept: true, coverLetterDocument: { text: 'Hi' } } });
+    const order = async (query: string) =>
+      ((await user.agent.get(`/api/bids?${query}&page=1&pageSize=2`).expect(200)).body.items as Array<{ id: string }>)
+        .concat((await user.agent.get(`/api/bids?${query}&page=2&pageSize=2`).expect(200)).body.items)
+        .map((bid) => bid.id);
+
+    expect(await order('sort=number')).toEqual([a.id, b.id, c.id]);
+    expect(await order('sort=number&dir=desc')).toEqual([c.id, b.id, a.id]);
+    expect(await order('sort=role')).toEqual([c.id, b.id, a.id]);
+    expect(await order('sort=role&dir=desc')).toEqual([a.id, b.id, c.id]);
+    expect(await order('sort=location')).toHaveLength(3);
+    expect(await order('sort=bidDate')).toEqual([b.id, a.id, c.id]);
+    expect(await order('sort=bidDate&dir=asc')).toEqual([c.id, a.id, b.id]);
+    // Made first, each half in filing order; paged across both halves.
+    expect(await order('sort=resume')).toEqual([b.id, c.id, a.id]);
+    expect(await order('sort=resume&dir=asc')).toEqual([a.id, b.id, c.id]);
+    expect(await order('sort=coverLetter')).toEqual([c.id, a.id, b.id]);
+    const page = await user.agent.get('/api/bids?sort=resume&page=1&pageSize=2').expect(200);
+    expect(page.body).toMatchObject({ total: 3, totalPages: 2 });
+    // The whole list (no page) sorts the same way.
+    const whole = await user.agent.get('/api/bids?sort=coverLetter&dir=asc').expect(200);
+    expect(whole.body.map((bid: { id: string }) => bid.id)).toEqual([a.id, b.id, c.id]);
+  });
+
   it('rejects a page before the first, an empty page, and a page over the cap', async () => {
     const user = await createUser();
     await user.agent.get('/api/bids?page=0').expect(400);
     await user.agent.get('/api/bids?pageSize=0').expect(400);
     await user.agent.get('/api/bids?pageSize=101').expect(400);
     await user.agent.get('/api/bids?page=two').expect(400);
-    await user.agent.get('/api/bids?sort=company').expect(400);
+    await user.agent.get('/api/bids?sort=nothing').expect(400);
+    await user.agent.get('/api/bids?sort=company&dir=up').expect(400);
   });
 });
 

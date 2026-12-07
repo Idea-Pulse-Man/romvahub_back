@@ -60,18 +60,20 @@ import {
 } from './contact-sources.js';
 import { clientKey } from './client-key.js';
 import {
+  GUESS_REASON,
   NO_CONTACT,
   byText,
   isRunning,
   peopleJson,
   peopleOf,
+  samePerson,
   searchView,
   withJobLock,
   type SearchStatus,
   type UpworkPerson,
 } from './people.js';
 import { problemOfAiError, problemOfService, reportProblem, reportWorks } from './problems.js';
-import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
+import { FIX_QUESTION, contactQuestion, onlyNameAndPlace, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
 import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
 import { countRun, routeFor } from './methods.js';
 import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
@@ -517,7 +519,7 @@ interface Target {
 /** Ends a search: what was found, and where it stands. A contact typed in meanwhile, or a newer search, wins. */
 export async function endContact(
   target: Target,
-  outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null },
+  outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null; found?: FoundDetails | null },
 ): Promise<boolean> {
   if (!target.personId) {
     const data: Prisma.UpworkJobUpdateManyMutationInput = {
@@ -537,6 +539,7 @@ export async function endContact(
     const people = peopleOf(job.people);
     const person = people.find((p) => p.id === target.personId);
     if (!person || person.contact.status !== 'finding' || person.contact.at !== target.at) return false;
+    if (outcome.found) takePerson(person, outcome.found, onlyNameAndPlace(factsOf(job), personFacts(person, job)));
     person.contact = {
       status: outcome.status,
       message: outcome.message,
@@ -547,6 +550,32 @@ export async function endContact(
     await tx.upworkJob.update({ where: { id: target.jobId }, data: { people: peopleJson(people) } });
     return true;
   });
+}
+
+/**
+ * What an AI found in a person's own search, onto their card: the fuller name
+ * ("Syed" → "Syed R."), their title and LinkedIn. Found from a name and a place
+ * alone, or not sure ("possible"): the card says "possible", with the AI's reason,
+ * as Find people marks such a person.
+ */
+export function takePerson(person: UpworkPerson, found: FoundDetails, guess: boolean): void {
+  // Someone else's name: their details are on the contact (as before), not on this card.
+  if (found.name && !samePerson(person.name, found.name)) return;
+  let changed = false;
+  if (found.name && found.name.length > person.name.length) {
+    person.name = found.name;
+    changed = true;
+  }
+  if (found.linkedin && !person.linkedin) {
+    person.linkedin = found.linkedin;
+    changed = true;
+  }
+  person.title ??= found.title;
+  if (changed && (guess || found.match !== 'strong')) {
+    const reason = found.reason ?? 'LinkedIn profile found';
+    person.match = 'possible';
+    person.reason = guess && !reason.includes(GUESS_REASON) ? `${reason} · ${GUESS_REASON}` : reason;
+  }
 }
 
 /** The website's company details, from a person's search, onto the job's own contact (never over what is there). */
@@ -693,6 +722,7 @@ export async function applyDetails(
     message: changed ? null : `${AI_NAMES[site]} found nothing new.`,
     by,
     contact,
+    found: details,
   });
   return status;
 }

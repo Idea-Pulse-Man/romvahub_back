@@ -41,6 +41,11 @@ describe('reading the description', () => {
     for (const size of ['Small company', 'Small company (2-9 people)', 'Mid-sized company (10-99 people)', 'Medium company', 'Large company (1,000+ people)', 'Enterprise', 'Startup']) {
       expect(realCompany(size)).toBeNull();
     }
+    // A head count is a size too (12-08: "2 people" showed as the company).
+    for (const size of ['2 people', '2-9 people', '10 - 99 employees', '1,000+ people', '1 person']) {
+      expect(realCompany(size)).toBeNull();
+    }
+    expect(realCompany('2 People Media')).toBe('2 People Media');
     expect(realCompany('Small Batch Coffee')).toBe('Small Batch Coffee');
     expect(realCompany('Large Media Group LLC')).toBe('Large Media Group LLC');
     const title = 'Consumer Electronics Engineer Needed — Compact Wearable Product Prototype';

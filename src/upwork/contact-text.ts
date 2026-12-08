@@ -127,6 +127,8 @@ const NOT_A_COMPANY =
 /** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
 const COMPANY_SIZE =
   /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
+/** A head count, not a name: "2 people" (betaU's Upwork API watch writes a size so), "2-9 people", "10-99 employees", "1,000+ people". */
+const HEADCOUNT = /^\d[\d,]*(?:\s*[-–]\s*\d[\d,]*)?\+?\s*(?:people|persons?|employees|staff|members)$/i;
 /** Words of a task, not of a company's name ("Compact Wearable Product Prototype"). */
 const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|engineer|freelancer|expert|redesign|fix|help|build|setup)\b/i;
 
@@ -139,7 +141,7 @@ const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
   const bare = name.replace(/[.!]+$/, '');
-  if (!name || NOT_A_COMPANY.test(bare) || COMPANY_SIZE.test(bare)) return null;
+  if (!name || NOT_A_COMPANY.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare)) return null;
   const key = squashCompany(name);
   if (key.length < 2) return null;
   if (title) {

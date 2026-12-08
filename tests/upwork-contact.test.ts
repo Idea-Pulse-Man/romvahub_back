@@ -611,7 +611,12 @@ describe('Find contact info', () => {
         if (path === '/account-information') return new Response('{}', { status: 200 });
         calls.push({ path, body });
         const no = (code: string) => new Response(JSON.stringify({ error: true, error_code: code }), { status: 400 });
-        if (path === '/search-person') return search ? new Response(JSON.stringify(search), { status: 200 }) : no('NO_RESULTS');
+        if (path === '/search-person') {
+          // Its name filter: only that full name (as Prospeo has it) comes back.
+          const named = ((body['filters'] as { person_name?: { include: string[] } } | undefined)?.person_name?.include ?? [])[0];
+          const rows = ((search as { results?: Array<{ person: { full_name: string } }> } | null)?.results ?? []).filter((r) => !named || r.person.full_name === named);
+          return rows.length ? new Response(JSON.stringify({ ...(search as object), results: rows }), { status: 200 }) : no('NO_RESULTS');
+        }
         const data = (body['data'] ?? {}) as Record<string, string>;
         if (data['person_id']) {
           const email = emails[data['person_id']];
@@ -649,8 +654,9 @@ describe('Find contact info', () => {
       const { id, jobId } = await setUp([benjamin]);
       prospeo(null, { error: false, results: [lead('p-cto', 'Marc Roy', 'CTO'), lead('p-ben', 'Benjamin Desmarez', 'Co-Founder & CEO', 'Kohabit', 'https://www.linkedin.com/in/bdesmarez')] }, { 'p-ben': 'benjamin@kohabit.ca' });
       const found = await findFor(id, jobId, 'ben');
+      // By the name there first (Prospeo's name filter), whatever their role.
       expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/enrich-person']);
-      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } }, person_seniority: { include: ['Founder/Owner', 'C-Suite'] } } });
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } }, person_name: { include: ['Benjamin Desmarez'] } } });
       expect(calls[2]!.body).toEqual({ data: { person_id: 'p-ben' } });
       expect(found).toMatchObject({
         status: 'found',
@@ -668,7 +674,9 @@ describe('Find contact info', () => {
       const third = await setUp([benjamin]);
       prospeo(null, { error: false, results: [lead('p-cto', 'Marc Roy', 'CTO')] }, { 'p-cto': 'marc@kohabit.ca' });
       const none = await findFor(third.id, third.jobId, 'ben');
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person']);
+      // Not there by the name: then its founders and chiefs.
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person']);
+      expect(calls[2]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } }, person_seniority: { include: ['Founder/Owner', 'C-Suite'] } } });
       expect(none.message).toContain('Prospeo’s people search at Kohabit (Founder) found 1, none named Benjamin.');
     });
 
@@ -684,8 +692,8 @@ describe('Find contact info', () => {
         { 'p-r': 'robin@wowhouse.studio' },
       );
       const found = await findFor(id, jobId, 'robin');
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/enrich-person']);
-      expect(calls[3]!.body).toEqual({ data: { person_id: 'p-r' } });
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/search-person', '/enrich-person']);
+      expect(calls[4]!.body).toEqual({ data: { person_id: 'p-r' } });
       expect(found).toMatchObject({ status: 'found', info: { email: 'robin@wowhouse.studio', warning: null } });
       expect(found.message).toContain('Prospeo has no match for this LinkedIn, nor for Robin Sisk at Wow House Studio.');
       expect(found.message).toContain('found Robin Neuss, Founder (the same LinkedIn; the name is Robin Neuss now).');
@@ -701,12 +709,33 @@ describe('Find contact info', () => {
       });
       prospeo(null, { error: false, results: [gated('p-r', 'Robin', 'S.'), gated('p-j', 'Jonah', 'N.')] }, {});
       const contact = await findFor(id, jobId, 'robin');
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/enrich-person']);
-      expect(calls[3]!.body).toEqual({ data: { person_id: 'p-r' } });
+      // The search says UNAVAILABLE: no lookup by its id (nothing to get).
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/search-person']);
       // Her LinkedIn was known already: no email added.
       expect(contact.info.email).toBeNull();
-      expect(contact.message).toContain('lists Robin S., but Prospeo has no contact details for them (Prospeo shows only “Robin S.”).');
+      expect(contact.message).toContain('found Robin S., but Prospeo has no email for them (its search says email: UNAVAILABLE).');
       expect((await view(id)).people[0].weak).toBeNull();
+    });
+
+    it('picks the one who really works there: a verified email, not a listed "CEO" without one (real Intercom answer, 2026-12-08)', async () => {
+      const row = (pid: string, name: string, title: string, status: string) => ({
+        person: { person_id: pid, full_name: name, current_job_title: title, linkedin_url: `https://www.linkedin.com/in/${pid}`, email: { status, revealed: false }, mobile: { status: 'UNAVAILABLE' } },
+        company: { name: 'Intercom', domain: 'intercom.io', website: 'https://intercom.com' },
+      });
+      const { id, jobId } = await setUp([], { clientCompany: 'Intercom', clientName: null, description: 'About us: https://intercom.com/' });
+      prospeo(null, { error: false, results: [row('mara', 'Mara Agazzone', 'CEO', 'UNAVAILABLE'), row('fergal', 'Fergal Reid', 'Chief AI Officer', 'VERIFIED')] }, { fergal: 'fergal@intercom.io' });
+      const found = await findFor(id, jobId, null);
+      expect(calls.map((c) => c.path)).toEqual(['/search-person', '/enrich-person']);
+      expect(calls[1]!.body).toEqual({ data: { person_id: 'fergal' } });
+      expect(found.info).toMatchObject({ name: 'Fergal Reid', email: 'fergal@intercom.io' });
+
+      // Only the one without: no lookup, said why, their LinkedIn kept as a guess.
+      const second = await setUp([], { clientCompany: 'Intercom', clientName: null, description: 'About us: https://intercom.com/ ' });
+      prospeo(null, { error: false, results: [row('mara', 'Mara Agazzone', 'CEO', 'UNAVAILABLE')] }, {});
+      const none = await findFor(second.id, second.jobId, null);
+      expect(calls.map((c) => c.path)).toEqual(['/search-person']);
+      expect(none.message).toContain('found Mara Agazzone, CEO, but Prospeo has no email for them (its search says email: UNAVAILABLE).');
+      expect(none.info).toMatchObject({ email: null, linkedin: 'https://www.linkedin.com/in/mara', sure: false });
     });
 
     it('a similar name from Prospeo (asked by the full name): its email kept, and the card says why it is only possible', async () => {

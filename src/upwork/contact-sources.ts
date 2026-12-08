@@ -377,6 +377,14 @@ export interface ProspeoLead {
   linkedin: string | null;
   /** The current company's name and websites, to compare with the job's company. */
   employers: string[];
+  /**
+   * What the search says of their email and mobile before any credit is spent:
+   * "VERIFIED", "UNAVAILABLE", or null. A wrong person listed at a company (a
+   * "CEO" at Intercom who is not) has none; its real people have a verified one
+   * (real answers, 2026-12-08).
+   */
+  emailStatus: string | null;
+  mobileStatus: string | null;
 }
 
 /**
@@ -386,10 +394,17 @@ export interface ProspeoLead {
  * role, or none: Prospeo's founders, owners and chiefs. 1 credit for a page of up
  * to 25 found, nothing when nobody is; the same page again within 30 days is free.
  */
-export async function prospeoSearch(key: string, where: { domain: string | null; company: string | null }, role: string | null): Promise<ProspeoLead[]> {
+export async function prospeoSearch(
+  key: string,
+  where: { domain: string | null; company: string | null },
+  role: string | null,
+  /** A full name: only that person at the company (Prospeo's name filter), whatever their role. */
+  name: string | null = null,
+): Promise<ProspeoLead[]> {
   const company = where.domain ? { websites: { include: [where.domain] } } : { names: { include: [where.company ?? ''] } };
-  const people =
-    role && titleRank(role) < 2
+  const people = name
+    ? { person_name: { include: [name.slice(0, 100)] } }
+    : role && titleRank(role) < 2
       ? { person_job_title: { include: [role.slice(0, 100)], match_mode: 'CONTAINS' } }
       : { person_seniority: { include: ['Founder/Owner', 'C-Suite'] } };
   const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-person', post({ 'X-KEY': key }, { page: 1, filters: { company, ...people } }));
@@ -419,6 +434,8 @@ export async function prospeoSearch(key: string, where: { domain: string | null;
         title: str(person['current_job_title'], 100),
         linkedin: linkedin ? linkedinUrl(linkedin, 'in') : null,
         employers: [...new Set([str(company['name']), ...current, str(company['domain']), str(company['website'])].filter((v): v is string => Boolean(v)))],
+        emailStatus: str(obj(person['email'])['status'])?.toUpperCase() ?? null,
+        mobileStatus: str(obj(person['mobile'])['status'])?.toUpperCase() ?? null,
       },
     ];
   });

@@ -424,20 +424,38 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   const onlyWanted = Boolean(search.person) || Boolean(c.name);
   // Prospeo's search shows small companies' people with an initial ("Robin S."): it fits "Robin Sisk".
   const fits = fitsName;
-  const leads = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, where, role));
-  if (!leads) return;
+  // The person's own LinkedIn among them: surely them, whatever their name is now ("Robin Sisk" is "Robin Neuss" on LinkedIn).
+  const bare = (url: string | null | undefined) => (url ?? '').toLowerCase().replace(/\/+$/, '');
+  const ownLinkedin = (l: ProspeoLead) => Boolean(missed?.linkedin && l.linkedin && bare(l.linkedin) === bare(missed.linkedin));
+  const searchedBefore = search.problems.length;
+  // A full name: that person at the company first, whatever their role (Prospeo's name filter; real answers
+  // 2026-12-08: its enrich by name and company matched nobody, not even its own docs' example).
+  let leads: ProspeoLead[] = [];
+  if (isFullName(wanted)) {
+    leads = (await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, where, null, wanted))) ?? [];
+    if (search.problems.length > searchedBefore) return;
+  }
+  // Not there by the name (or no full name): its founders and chiefs, or the role.
+  if (!leads.some((l) => ownLinkedin(l) || fits(l.name, wanted))) {
+    const more = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, where, role));
+    if (!more) return;
+    leads = [...leads, ...more.filter((m) => !leads.some((l) => l.id === m.id))];
+  }
   const roleWord = squash(role?.split(/\s*(?:[,&/]|\band\b)\s*/i)[0]);
   // The company itself before one whose name only has it in it ("Kohabit", not "Kohabit Shoes").
   const exactly = (lead: ProspeoLead) =>
     lead.employers.some((e) => (where.company && squashCompany(e) === squashCompany(where.company)) || (where.domain && domainOf(e) && domainName(domainOf(e)!) === domainName(where.domain)));
+  const finds = search.key?.finds ?? 'email';
+  // What the key is for, as the search says before any credit is spent.
+  const status = (lead: ProspeoLead) => (finds === 'phone' ? lead.mobileStatus : lead.emailStatus);
+  // A verified email (or mobile) says they really work there: Prospeo also lists people who only wrote the
+  // company's name ("CEO" at Intercom, its email UNAVAILABLE, while its real people's are VERIFIED).
   const score = (lead: ProspeoLead) =>
     (fits(lead.name, wanted) ? 20 : sameFirstName(lead.name, wanted) ? 10 : 0) +
     (exactly(lead) ? 8 : 0) +
+    (status(lead) === 'VERIFIED' ? 6 : 0) +
     (roleWord && squash(lead.title).includes(roleWord) ? 5 : 0) +
     titleRank(lead.title);
-  // The person's own LinkedIn among them: surely them, whatever their name is now ("Robin Sisk" is "Robin Neuss" on LinkedIn).
-  const bare = (url: string | null | undefined) => (url ?? '').toLowerCase().replace(/\/+$/, '');
-  const ownLinkedin = (l: ProspeoLead) => Boolean(missed?.linkedin && l.linkedin && bare(l.linkedin) === bare(missed.linkedin));
   const here = leads.filter((lead) => ownLinkedin(lead) || !lead.employers.length || worksAt(lead.employers, where));
   const lead = here
     .filter((l) => ownLinkedin(l) || (onlyWanted ? sameFirstName(l.name, wanted) : score(l) >= 1))
@@ -456,9 +474,19 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
       .join(' ');
     return;
   }
+  // The search says it has no email (or mobile) for them: nothing to look up, nothing spent; their LinkedIn kept.
+  if (status(lead) === 'UNAVAILABLE') {
+    const what = finds === 'phone' ? 'mobile' : 'email';
+    search.note = `${missedText ? `${missedText} ` : ''}${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}, but Prospeo has no ${what} for them (its search says ${what}: UNAVAILABLE).${lead.linkedin && !c.linkedin ? ` Their LinkedIn: ${lead.linkedin}` : ''}`;
+    if (lead.linkedin && !c.linkedin && (ownLinkedin(lead) || fits(lead.name, wanted) || !search.person)) {
+      take(search, { name: c.name ?? lead.name, linkedin: lead.linkedin }, 'Prospeo', true, true);
+      if (!fits(lead.name, wanted)) c.sure = false;
+    }
+    return;
+  }
   const problemsBefore = search.problems.length;
   const person = await attempt(search, userId, 'prospeo', (key) =>
-    prospeoPerson(key, { name: lead.name, domain: where.domain, company: where.company, linkedin: null, personId: lead.id }, search.key?.finds ?? 'email'),
+    prospeoPerson(key, { name: lead.name, domain: where.domain, company: where.company, linkedin: null, personId: lead.id }, finds),
   );
   if (search.problems.length > problemsBefore) return;
   // Listed in the search, but nothing behind it (a small company's "Robin S." at Wow House Studio, 2026-12-08): nothing taken, said plainly.

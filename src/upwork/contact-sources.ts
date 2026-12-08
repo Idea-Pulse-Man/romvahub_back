@@ -1,6 +1,6 @@
 /**
  * Find contact, the part that asks others: the client's own website, and the
- * contact services with the user's own key (Hunter, Tavily, Prospeo, Icypeas;
+ * contact services with the user's own key (Hunter, Tavily, Prospeo, Icypeas, SignalHire;
  * `service-keys.ts`). Each call answers with plain facts, or throws a
  * SourceError worded for the person who pressed the button (`keyProblem`: the
  * key was refused or its credits are gone). `contact.service.ts` decides what
@@ -9,6 +9,7 @@
 import { fetchJobPage } from '../jobs/fetch-page.js';
 import { readViaReader } from '../jobs/reader.js';
 import { logger } from '../logger.js';
+import { signalhireHook } from './signalhire-callback.js';
 import { goodEmail, goodPhone, linkedinUrl, readPage, titleRank, type PageFacts } from './contact-text.js';
 
 const TIMEOUT_MS = 15_000;
@@ -42,19 +43,26 @@ export class RateLimited extends SourceError {
 }
 
 /** The answer as JSON with its HTTP status. The request, which holds the key, is never in an error. */
-async function call(service: string, url: string, init: RequestInit): Promise<{ status: number; body: Json }> {
+async function call(
+  service: string,
+  url: string,
+  init: RequestInit,
+  /** What a 402 means here, when not "no credits left" (SignalHire's people search: its daily limit). */
+  paymentRequired?: string,
+): Promise<{ status: number; body: Json; raw: unknown; headers: Headers }> {
   let response: Response;
   try {
     response = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch {
     throw new SourceError(`${service} did not answer.`);
   }
-  const body = obj(await response.json().catch(() => null));
+  const raw: unknown = await response.json().catch(() => null);
+  const body = obj(raw);
   if (response.status === 401 || response.status === 403) throw new SourceError(`${service} refused the API key.`, true);
-  if (response.status === 402) throw new SourceError(`${service} has no credits left.`, true);
+  if (response.status === 402) throw new SourceError(paymentRequired ?? `${service} has no credits left.`, true);
   if (response.status === 429) throw new RateLimited(service, response.headers);
   if (response.status >= 500) throw new SourceError(`${service} has a problem (${response.status}).`);
-  return { status: response.status, body };
+  return { status: response.status, body, raw, headers: response.headers };
 }
 
 const post = (headers: Record<string, string>, body: unknown): RequestInit => ({
@@ -482,4 +490,139 @@ export async function icypeasEmail(key: string, name: string, domainOrCompany: s
     return email ? goodEmail(email) : null;
   }
   throw new SourceError('Icypeas took too long. Try again in a minute.');
+}
+
+// ------------------------------------------------------------------ SignalHire
+
+const SIGNALHIRE = 'https://www.signalhire.com/api/v1/candidate';
+
+/** One person SignalHire's people search found: no contacts yet (`signalhirePerson` with the uid gives them). */
+export interface SignalhireLead {
+  uid: string;
+  name: string;
+  title: string | null;
+  /** The companies of the first (latest) jobs, to compare with the job's company. */
+  employers: string[];
+}
+
+/** What SignalHire says besides the contact details. */
+export interface SignalhireExtra {
+  /** Every email and phone it gave, the best first (all are kept). */
+  emails: string[];
+  phones: string[];
+  /** Where the person works now, as SignalHire says (the first is shown). */
+  employer: string | null;
+  employers: string[];
+  /** It answered from its own records only (no public address to send fresh ones to). */
+  quick: boolean;
+}
+
+/** A boolean-query phrase: "Wow House Studio" as one, its quotes dropped. */
+const phrase = (text: string) => `"${text.replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100)}"`;
+
+/** The top of a company, for SignalHire's people search with no role asked. */
+const TOP_QUERY = '(Founder OR "Co-Founder" OR Owner OR CEO OR "Chief Executive Officer" OR President OR "Managing Director")';
+
+/**
+ * SignalHire's people search at a company (its name, else its website's name):
+ * by the full name when known, else by the role ("Head of Product"), else the
+ * top (founders, owners, chiefs). No credit: it counts against the account's
+ * daily search limit. Its profiles have no contacts and no LinkedIn.
+ */
+export async function signalhireSearch(key: string, query: { name: string | null; company: string; role: string | null }): Promise<SignalhireLead[]> {
+  const body: Json = { currentCompany: phrase(query.company), size: 10 };
+  if (query.name) body['fullName'] = query.name.slice(0, 100);
+  else body['currentTitle'] = query.role && titleRank(query.role) < 2 ? phrase(query.role) : TOP_QUERY;
+  const answer = await call('SignalHire', `${SIGNALHIRE}/searchByQuery`, post({ apikey: key }, body), 'SignalHire: today’s people searches are used up (its daily search limit).');
+  if (answer.status === 422 || answer.status === 406 || answer.status === 404) {
+    const why = str(answer.body['error'], 200) ?? str(answer.body['message'], 200);
+    throw new SourceError(`SignalHire could not search the company’s people${why ? `: ${why}` : ` (${answer.status})`}.`);
+  }
+  return list(answer.body['profiles']).flatMap((row): SignalhireLead[] => {
+    const uid = str(row['uid'], 64);
+    const name = str(row['fullName']);
+    if (!uid || !name) return [];
+    const jobs = list(row['experience']);
+    return [
+      {
+        uid,
+        name,
+        title: str(jobs[0]?.['title'], 100),
+        employers: [...new Set(jobs.slice(0, 2).map((job) => str(job['company'])).filter((v): v is string => Boolean(v)))],
+      },
+    ];
+  });
+}
+
+/** Best first: a work email before a personal one, a sure one (100) before a likely one (70). */
+const rank = (row: Json, best: string) => (str(row['subType']) === best ? 2 : 0) + (Number(row['rating']) >= 100 ? 1 : 0);
+
+/** One candidate SignalHire gave: its name, current job, emails, phones and LinkedIn. */
+export function signalhireCandidate(candidate: Json, quick: boolean): FoundPerson & SignalhireExtra {
+  const contacts = list(candidate['contacts']);
+  const of = (type: string, best: string) =>
+    contacts
+      .filter((row) => str(row['type']) === type)
+      .sort((a, b) => rank(b, best) - rank(a, best));
+  const emails = [...new Set(of('email', 'work').map((row) => (typeof row['value'] === 'string' ? goodEmail(row['value']) : null)).filter((v): v is string => Boolean(v)))];
+  const phones = [...new Set(of('phone', 'mobile').map((row) => (typeof row['value'] === 'string' ? goodPhone(row['value']) : null)).filter((v): v is string => Boolean(v)))];
+  const li = list(candidate['social']).find((row) => str(row['type']) === 'li');
+  const linkedin = str(li?.['link'], 300);
+  const jobs = list(candidate['experience']);
+  const now = jobs.filter((job) => job['current'] === true);
+  const site = (job: Json) => {
+    const value = str(job['website']);
+    return value && value !== 'n/a' ? value : null;
+  };
+  const employers = [...new Set((now.length ? now : jobs.slice(0, 1)).flatMap((job) => [str(job['company']), site(job)]).filter((v): v is string => Boolean(v)))];
+  return {
+    name: str(candidate['fullName']) ?? '',
+    title: str(now[0]?.['position'], 100) ?? str(candidate['headLine'], 100),
+    email: emails[0] ?? null,
+    phone: phones[0] ?? null,
+    linkedin: linkedin ? linkedinUrl(linkedin, 'in') : null,
+    emails: emails.slice(0, 5),
+    phones: phones.slice(0, 5),
+    employer: str(now[0]?.['company']) ?? null,
+    employers,
+    quick,
+  };
+}
+
+/** How long SignalHire's answer is waited for at the callback. An object so the tests can shorten it. */
+export const signalhireWait = { maxMs: 90_000 };
+
+/**
+ * One person by their LinkedIn or SignalHire's uid: 1 credit when found (none
+ * when not). SignalHire collects fresh contacts and sends them to romva's public
+ * address (`signalhire-callback.ts`); with none (a local server) it answers at
+ * once from its own records only. Null: not found.
+ */
+export async function signalhirePerson(key: string, item: string): Promise<(FoundPerson & SignalhireExtra) | null> {
+  const hook = signalhireHook(signalhireWait.maxMs);
+  try {
+    const answer = await call(
+      'SignalHire',
+      `${SIGNALHIRE}/search`,
+      post({ apikey: key }, hook ? { items: [item], callbackUrl: hook.url } : { items: [item], withoutWaterfall: true }),
+    );
+    if (answer.status >= 400) {
+      const why = str(answer.body['error'], 200) ?? str(answer.body['message'], 200);
+      throw new SourceError(`SignalHire could not look this person up${why ? `: ${why}` : ` (${answer.status})`}.`);
+    }
+    const rows = hook ? await hook.answer : answer.raw;
+    // Its answer never came: a credit may be spent all the same (SignalHire counts a match, sent or not).
+    if (rows === undefined) throw new SourceError(`SignalHire did not send its answer within ${Math.round(signalhireWait.maxMs / 1000)} s. Try again later.`);
+    const row = list(rows)[0];
+    if (!row) throw new SourceError('SignalHire sent an empty answer.');
+    const status = str(row['status']);
+    if (status === 'credits_are_over') throw new SourceError('SignalHire has no credits left.', true);
+    if (status === 'timeout_exceeded') throw new SourceError('SignalHire ran out of time on its side. Try again in a minute.');
+    if (status === 'duplicate_query') throw new SourceError('SignalHire is still on the same search from a moment ago. Try again in a few minutes.');
+    if (status !== 'success') return null;
+    const person = signalhireCandidate(obj(row['candidate']), !hook);
+    return person.name ? person : null;
+  } finally {
+    hook?.done();
+  }
 }

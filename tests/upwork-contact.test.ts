@@ -4,7 +4,8 @@ import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
 import { companyByDomain, companyInTitle, goodEmail, goodPhone, linkedinUrl, linkText, ownWebsite, plainSentence, readPage, realCompany, splitTitle } from '../src/upwork/contact-text.js';
-import { icypeasWait, markdownToHtml, prospeoPace, web } from '../src/upwork/contact-sources.js';
+import { icypeasWait, markdownToHtml, prospeoPace, signalhireWait, web } from '../src/upwork/contact-sources.js';
+import { signalhireAddress } from '../src/upwork/signalhire-callback.js';
 import { startContact, type StartContactInput } from '../src/upwork/contact.service.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
 
@@ -198,7 +199,7 @@ describe('Find contact info', () => {
       const path = url.hostname + url.pathname;
       if (typeof init?.body === 'string') sent[path] = JSON.parse(init.body);
       // Signing in looks up the address's place; a used key's credits are read again after: not part of this.
-      if (url.hostname !== 'ipwho.is' && !/\/(account|usage|account-information|subscription-information)$/.test(url.pathname)) asked.push(path);
+      if (url.hostname !== 'ipwho.is' && !/\/(account|usage|account-information|subscription-information|credits)$/.test(url.pathname)) asked.push(path);
       const answer = answers[path] ?? { body: {} };
       return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 });
     });
@@ -473,6 +474,121 @@ describe('Find contact info', () => {
     expect((await findKeith()).info.warning).toBeNull();
     // No doubt any more: no longer a weak match.
     expect((await view(id)).people[0].weak).toBeNull();
+  });
+
+  describe('SignalHire (2026-12-08)', () => {
+    const SH = 'www.signalhire.com/api/v1/candidate';
+    const candidate = {
+      fullName: 'Robin Neuss',
+      headLine: 'Founder at Wow House Studio',
+      contacts: [
+        { type: 'email', value: 'robin@gmail.com', rating: 70, subType: 'personal' },
+        { type: 'email', value: 'robin@wowhouse.studio', rating: 100, subType: 'work' },
+        { type: 'phone', value: '+1 512 555 0144', rating: 100, subType: 'work_phone' },
+        { type: 'phone', value: '+1 512 555 0199', rating: 100, subType: 'mobile' },
+      ],
+      social: [{ type: 'li', link: 'https://www.linkedin.com/in/robin-neuss', rating: 100 }],
+      experience: [{ position: 'Founder', company: 'Wow House Studio', current: true, website: 'wowhouse.studio' }],
+    };
+    afterEach(() => {
+      vi.restoreAllMocks();
+      signalhireWait.maxMs = 90_000;
+    });
+
+    it('by the LinkedIn, answered at once from its records when romva has no public address', async () => {
+      vi.spyOn(signalhireAddress, 'base').mockReturnValue(null);
+      await giveKey(user.id, 'signalhire');
+      const id = await addJob({ clientCompany: 'Wow House Studio', description: 'Fix the site.' });
+      await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Robin Sisk', linkedin: 'https://www.linkedin.com/in/robin-neuss' }).expect(200);
+      answers[`${SH}/search`] = { body: [{ item: 'https://www.linkedin.com/in/robin-neuss', status: 'success', candidate }] };
+      const contact = await find(id, { service: 'signalhire', again: true });
+      expect(sent[`${SH}/search`]).toEqual({ items: ['https://www.linkedin.com/in/robin-neuss'], withoutWaterfall: true });
+      expect(contact).toMatchObject({ status: 'found', message: 'SignalHire found Robin Neuss by this LinkedIn.' });
+      // The work email and the mobile first; every one kept.
+      expect(contact.info).toMatchObject({ email: 'robin@wowhouse.studio', phone: '+1 512 555 0199', sources: expect.arrayContaining(['SignalHire']), warning: null });
+      expect(contact.info.emails).toEqual(expect.arrayContaining(['robin@wowhouse.studio', 'robin@gmail.com']));
+      expect(contact.info.phones).toEqual(expect.arrayContaining(['+1 512 555 0199', '+1 512 555 0144']));
+    });
+
+    it('waits for its answer at romva’s own address (fresh contacts), and ignores one nobody waits for', async () => {
+      vi.spyOn(signalhireAddress, 'base').mockReturnValue('https://romva.test');
+      await giveKey(user.id, 'signalhire');
+      const id = await addJob({ clientCompany: 'Wow House Studio', description: 'Fix the site.' });
+      await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Robin Neuss', linkedin: 'https://www.linkedin.com/in/robin-neuss' }).expect(200);
+      let callback = '';
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        const url = new URL(input);
+        if (url.pathname === '/api/v1/candidate/search') {
+          callback = (JSON.parse(String(init?.body)) as { callbackUrl: string }).callbackUrl;
+          // SignalHire sends the answer a moment later, without signing in.
+          setTimeout(() => {
+            void user.agent.post(callback.replace('https://romva.test', '')).send([{ item: 'x', status: 'success', candidate }]).then(() => undefined);
+          }, 20);
+          return new Response(JSON.stringify({ requestId: 7 }), { status: 201 });
+        }
+        return new Response('{}', { status: 200 });
+      });
+      const contact = await find(id, { service: 'signalhire', again: true });
+      expect(callback).toMatch(/^https:\/\/romva\.test\/api\/upwork\/signalhire\/answer\/[0-9a-f]{48}$/);
+      expect(contact.info).toMatchObject({ email: 'robin@wowhouse.studio', phone: '+1 512 555 0199' });
+      // Late or made up: 200 (SignalHire wants it), nothing done.
+      await user.agent.post(callback.replace('https://romva.test', '')).send([]).expect(200);
+      await user.agent.post('/api/upwork/signalhire/answer/nope').send([]).expect(200);
+
+      // No answer in time: said so.
+      signalhireWait.maxMs = 50;
+      vi.stubGlobal('fetch', async (input: string) =>
+        new Response(JSON.stringify(new URL(input).pathname.endsWith('/search') ? { requestId: 8 } : {}), { status: new URL(input).pathname.endsWith('/search') ? 201 : 200 }),
+      );
+      const lateId = await addJob({ clientCompany: 'Wow House Studio', description: 'x' });
+      await user.agent.put(`/api/upwork/jobs/${lateId}/contact`).send({ name: 'Robin Neuss', linkedin: 'https://www.linkedin.com/in/robin-neuss' }).expect(200);
+      const late = await find(lateId, { service: 'signalhire', again: true });
+      expect(late.message).toContain('SignalHire did not send its answer within 0 s. Try again later.');
+    });
+
+    it('no LinkedIn: its people search at the company (the name, then the top), then the one picked by its uid', async () => {
+      vi.spyOn(signalhireAddress, 'base').mockReturnValue(null);
+      await giveKey(user.id, 'signalhire');
+      const id = await addJob({ clientCompany: 'Kohabit', clientName: 'Benjamin', description: 'Condo app design.' });
+      const bodies: unknown[] = [];
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        const path = new URL(input).pathname;
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        if (path.endsWith('/searchByQuery')) {
+          bodies.push(body);
+          return new Response(JSON.stringify({ requestId: 1, total: 2, profiles: [
+            { uid: 'u-cto', fullName: 'Marc Roy', experience: [{ company: 'Kohabit', title: 'CTO' }] },
+            { uid: 'u-ben', fullName: 'Benjamin Desmarez', experience: [{ company: 'Kohabit', title: 'Co-Founder & CEO' }] },
+          ] }), { status: 200 });
+        }
+        if (path.endsWith('/candidate/search')) {
+          bodies.push(body);
+          return new Response(JSON.stringify([{ item: 'u-ben', status: 'success', candidate: { fullName: 'Benjamin Desmarez', contacts: [{ type: 'email', value: 'ben@kohabit.ca', rating: 100, subType: 'work' }], social: [], experience: [{ position: 'CEO', company: 'Kohabit', current: true }] } }]), { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      });
+      const contact = await find(id, { service: 'signalhire', again: true });
+      expect(bodies).toEqual([
+        { currentCompany: '"Kohabit"', size: 10, currentTitle: '(Founder OR "Co-Founder" OR Owner OR CEO OR "Chief Executive Officer" OR President OR "Managing Director")' },
+        { items: ['u-ben'], withoutWaterfall: true },
+      ]);
+      expect(contact.info).toMatchObject({ name: 'Benjamin Desmarez', email: 'ben@kohabit.ca', sources: expect.arrayContaining(['SignalHire']), sure: false });
+      expect(contact.message).toBe('SignalHire’s people search at Kohabit found Benjamin Desmarez, Co-Founder & CEO.');
+    });
+
+    it('says plainly when the one it lists has no contacts, and when the day’s searches are used up', async () => {
+      vi.spyOn(signalhireAddress, 'base').mockReturnValue(null);
+      await giveKey(user.id, 'signalhire');
+      answers[`${SH}/searchByQuery`] = { body: { requestId: 1, total: 1, profiles: [{ uid: 'u-r', fullName: 'Robin Sisk', experience: [{ company: 'Wow House Studio', title: 'Founder' }] }] } };
+      answers[`${SH}/search`] = { body: [{ item: 'u-r', status: 'failed' }] };
+      const none = await find(await addJob({ clientCompany: 'Wow House Studio', clientName: 'Robin Sisk', description: 'x' }), { service: 'signalhire', again: true });
+      expect(sent[`${SH}/searchByQuery`]).toEqual({ currentCompany: '"Wow House Studio"', size: 10, fullName: 'Robin Sisk' });
+      expect(none.message).toContain('SignalHire’s people search at Wow House Studio lists Robin Sisk, Founder, but SignalHire has no contact details for them.');
+
+      answers[`${SH}/searchByQuery`] = { status: 402, body: {} };
+      const used = await find(await addJob({ clientCompany: 'Wow House Studio', clientName: 'Robin Sisk', description: 'y' }), { service: 'signalhire', again: true });
+      expect(used.message).toContain('SignalHire: today’s people searches are used up (its daily search limit).');
+    });
   });
 
   describe('Prospeo with the role and the company: "Founder, Kohabit" (2026-12-08)', () => {
@@ -825,6 +941,6 @@ describe('Find contact info', () => {
     await vi.waitFor(async () =>
       expect((await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).contactStatus).not.toBe('finding'),
     );
-    expect((await user.agent.get('/api/upwork/contact-services').expect(200)).body).toEqual({ website: true, hunter: false, tavily: false, prospeo: false, icypeas: false });
+    expect((await user.agent.get('/api/upwork/contact-services').expect(200)).body).toEqual({ website: true, hunter: false, tavily: false, prospeo: false, icypeas: false, signalhire: false });
   });
 });

@@ -8,7 +8,7 @@
  *    goes to the job's contact.)
  * 2. Then only the service the user chose runs, with the user's own key:
  *    Hunter (email), Tavily (LinkedIn), Icypeas (CEO or founder, then email),
- *    Prospeo (mobile and email), or an AI (`ai-tasks.ts` when in a new tab). A
+ *    Prospeo (mobile and email), SignalHire (email and phone), or an AI (`ai-tasks.ts` when in a new tab). A
  *    service that has nothing to look with, or nothing to add, does not run, so
  *    no credit is spent.
  * 3. New values fill empty ones and say where they came from. What was typed
@@ -58,10 +58,14 @@ import {
   prospeoPerson,
   prospeoSearch,
   readWebsite,
+  signalhirePerson,
+  signalhireSearch,
   webSearch,
   type FoundPerson,
   type ProspeoExtra,
   type ProspeoLead,
+  type SignalhireExtra,
+  type SignalhireLead,
 } from './contact-sources.js';
 import { clientKey } from './client-key.js';
 import {
@@ -141,6 +145,15 @@ export const sameFirstName = (a: string | null | undefined, b: string | null | u
   const [x, y] = [words(a ?? null)[0], words(b ?? null)[0]];
   if (!x || !y) return false;
   return x === y || (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x)));
+};
+
+/** The same person's name, or one shown with an initial ("Robin S." fits "Robin Sisk"). */
+export const fitsName = (x: string, y: string | null | undefined) => {
+  if (!y) return false;
+  if (sameName(x, y)) return true;
+  const [a, b] = [words(x), words(y)];
+  const [la, lb] = [a.at(-1) ?? '', b.at(-1) ?? ''];
+  return a.length > 1 && b.length > 1 && a[0] === b[0] && (la.length === 1 || lb.length === 1) && la[0] === lb[0];
 };
 
 /** What is looked for: the website and company, typed in or read from the description. */
@@ -371,6 +384,11 @@ function missing(service: ContactService, search: Search, where: { domain: strin
     if (c.linkedin) return null;
     return where.domain || where.company ? null : 'Prospeo needs the person’s LinkedIn, or the company or its website.';
   }
+  if (service === 'signalhire') {
+    // Their LinkedIn is all SignalHire needs; else its people search at the company.
+    if (c.linkedin) return null;
+    return where.domain || where.company ? null : 'SignalHire needs the person’s LinkedIn, or the company or its website.';
+  }
   if (service === 'tavily') return where.company || isFullName(name) ? null : 'Tavily needs the client’s company or a full name.';
   return where.domain || where.company ? null : `${SERVICE_NAMES[service]} needs the client’s company or website. Add it with the pencil.`;
 }
@@ -383,6 +401,7 @@ function nothingToAdd(service: ContactService, c: UpworkContact): boolean {
   if (service === 'hunter') return Boolean(c.email);
   if (service === 'tavily') return Boolean(c.linkedin);
   if (service === 'prospeo') return false;
+  if (service === 'signalhire') return Boolean(c.email && c.phone && c.linkedin);
   return Boolean(c.email && c.linkedin);
 }
 
@@ -404,13 +423,7 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   const wanted = search.person?.name ?? c.name ?? search.lookup.name;
   const onlyWanted = Boolean(search.person) || Boolean(c.name);
   // Prospeo's search shows small companies' people with an initial ("Robin S."): it fits "Robin Sisk".
-  const fits = (x: string, y: string | null | undefined) => {
-    if (!y) return false;
-    if (sameName(x, y)) return true;
-    const [a, b] = [words(x), words(y)];
-    const [la, lb] = [a.at(-1) ?? '', b.at(-1) ?? ''];
-    return a.length > 1 && b.length > 1 && a[0] === b[0] && (la.length === 1 || lb.length === 1) && la[0] === lb[0];
-  };
+  const fits = fitsName;
   const leads = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, where, role));
   if (!leads) return;
   const roleWord = squash(role?.split(/\s*(?:[,&/]|\band\b)\s*/i)[0]);
@@ -481,6 +494,101 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   search.note = `${missedText ? `${missedText} ` : ''}${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}${again}${what}.`;
 }
 
+/** What SignalHire found, taken: every email and phone kept, the best shown. Says what it found, or why nothing. */
+function keepSignalhire(search: Search, person: FoundPerson & SignalhireExtra, samePerson: boolean, intro: string) {
+  const c = search.contact;
+  if (!person.email && !person.phone) {
+    const why = person.quick ? ' in its own records (romva has no public address here, so SignalHire could not look further)' : '';
+    search.note = `${intro}, without an email or phone${why}.`;
+    if (person.linkedin && !c.linkedin) take(search, { name: c.name ?? person.name, linkedin: person.linkedin }, 'SignalHire', true, true);
+    return;
+  }
+  if (take(search, person, 'SignalHire', true, samePerson)) {
+    withAll(c, { emails: person.emails, phones: person.phones });
+    search.note = `${intro}.`;
+  }
+}
+
+/**
+ * SignalHire: by the person's LinkedIn (1 credit when found); else, or when it
+ * does not know it, its people search at the company (free, a daily limit) by
+ * the full name, then by the role ("Founder"), and the one picked by its uid.
+ */
+async function signalhireStep(search: Search, userId: string, where: { domain: string | null; company: string | null }) {
+  const c = search.contact;
+  // SignalHire looks again now: an old doubt, if any, goes.
+  c.warning = null;
+  const at = where.company ?? where.domain ?? '';
+  const problemsBefore = search.problems.length;
+  const failed = () => search.problems.length > problemsBefore;
+  let missedText = '';
+  if (c.linkedin) {
+    const linkedin = c.linkedin;
+    const person = await attempt(search, userId, 'signalhire', (key) => signalhirePerson(key, linkedin));
+    if (failed()) return;
+    if (person) {
+      if (at && person.employers.length && !worksAt(person.employers, where)) {
+        c.warning = `SignalHire says this LinkedIn is ${person.name} at ${person.employer ?? person.employers[0]}, not ${at}. It may be another person.`;
+      }
+      keepSignalhire(search, person, true, `SignalHire found ${person.name} by this LinkedIn`);
+      return;
+    }
+    missedText = 'SignalHire has no match for this LinkedIn. ';
+  }
+  const company = where.company ?? (where.domain ? domainName(where.domain) : null);
+  if (!company) {
+    search.note = missedText.trim() || 'SignalHire needs the person’s LinkedIn, or the company or its website.';
+    return;
+  }
+  const title = search.person?.title ?? c.title;
+  const role = splitTitle(title)?.role ?? (titleRank(title) > 0 ? title : null);
+  // A card is one person: only they will do. The job's own contact: the poster, else the top.
+  const wanted = search.person?.name ?? c.name ?? search.lookup.name;
+  const onlyWanted = Boolean(search.person) || Boolean(c.name);
+  const here = (leads: SignalhireLead[]) => leads.filter((lead) => !lead.employers.length || worksAt(lead.employers, where));
+  let leads: SignalhireLead[] = [];
+  if (isFullName(wanted)) {
+    leads = here((await attempt(search, userId, 'signalhire', (key) => signalhireSearch(key, { name: wanted, company, role: null }))) ?? []);
+    if (failed()) return;
+  }
+  // Not by the name (or none known): the role, or the top, there; a card still needs its first name.
+  if (!leads.some((lead) => fitsName(lead.name, wanted))) {
+    const more = (await attempt(search, userId, 'signalhire', (key) => signalhireSearch(key, { name: null, company, role }))) ?? [];
+    if (failed()) return;
+    leads = [...leads, ...here(more).filter((lead) => !leads.some((l) => l.uid === lead.uid))];
+  }
+  const roleWord = squash(role?.split(/\s*(?:[,&/]|\band\b)\s*/i)[0]);
+  const score = (lead: SignalhireLead) =>
+    (fitsName(lead.name, wanted) ? 20 : sameFirstName(lead.name, wanted) ? 10 : 0) +
+    (where.company && lead.employers.some((e) => squashCompany(e) === squashCompany(where.company)) ? 8 : 0) +
+    (roleWord && squash(lead.title).includes(roleWord) ? 5 : 0) +
+    titleRank(lead.title);
+  const lead = leads.filter((l) => (onlyWanted ? sameFirstName(l.name, wanted) : score(l) >= 1)).sort((a, b) => score(b) - score(a))[0];
+  const asked = `SignalHire’s people search at ${at}${role ? ` (${role})` : ''}`;
+  if (!lead) {
+    const first = (wanted ?? '').trim().split(/\s+/)[0] || null;
+    search.note = `${missedText}${leads.length === 0 ? `${asked} found nobody.` : `${asked} found ${leads.length}, none ${onlyWanted && first ? `named ${first}` : 'at the top'}.`}`;
+    return;
+  }
+  const person = await attempt(search, userId, 'signalhire', (key) => signalhirePerson(key, lead.uid));
+  if (failed()) return;
+  const who = `${lead.name}${lead.title ? `, ${lead.title}` : ''}`;
+  if (!person) {
+    search.note = `${missedText}${asked} lists ${who}, but SignalHire has no contact details for them.`;
+    return;
+  }
+  // The fuller name ("Ben" → "Benjamin Desmarez"): found by the role at the company.
+  if (!c.name || (sameFirstName(c.name, person.name) && person.name.length > c.name.length)) c.name = person.name;
+  c.title ??= person.title ?? lead.title;
+  const exact = fitsName(lead.name, wanted);
+  if (!where.domain || !exact) c.sure = false;
+  if (search.person && wanted && !exact && (person.email || person.phone)) {
+    // A possible person's email is kept, and the card says why it is only possible (user, 2026-12-08).
+    c.warning = `Possible match: ${asked} found ${who}: only the first name “${wanted.trim().split(/\s+/)[0]}” and the company fit. It may be another person.`;
+  }
+  keepSignalhire(search, person, true, `${missedText}${asked} found ${who}`);
+}
+
 async function serviceStep(search: Search, userId: string, service: ContactService, where: { domain: string | null; company: string | null }) {
   const c = search.contact;
   const name = search.person?.name ?? (isFullName(c.name) ? c.name : null);
@@ -501,6 +609,8 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
     }
     case 'tavily':
       return tavilyStep(search, userId, where);
+    case 'signalhire':
+      return signalhireStep(search, userId, where);
     case 'icypeas': {
       let who = name;
       if (!who) {

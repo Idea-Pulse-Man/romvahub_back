@@ -187,8 +187,8 @@ const linkedin = (kind: 'in' | 'company') =>
     .refine((value) => value === null || linkedinUrl(value, kind) !== null, `Not a LinkedIn link (linkedin.com/${kind}/…).`)
     .transform((value) => (value ? linkedinUrl(value, kind) : null));
 
-export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', ...AI_SITE_VALUES] as const;
-export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const;
+export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', ...AI_SITE_VALUES] as const;
+export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const;
 
 const personId = z.string().trim().min(1).max(40);
 const via = z.enum(['api', 'tab']).nullish();

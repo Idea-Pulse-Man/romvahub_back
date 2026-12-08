@@ -157,6 +157,14 @@ const EnvSchema = z
      */
     TELEGRAM_BOT_TOKEN: z.string().trim().optional(),
 
+    /**
+     * The site's public address (https://www.romva.space), where SignalHire sends
+     * the contacts it collects (`src/upwork/signalhire.ts`). Unset: the first
+     * https CORS_ORIGIN; none (a local server): SignalHire answers at once from
+     * its own records only.
+     */
+    PUBLIC_URL: z.string().trim().url().optional(),
+
     // Find contact on the Upwork jobs uses each user's own keys (Upwork → My profile,
     // `src/upwork/service-keys.ts`): HUNTER_API_KEY, TAVILY_API_KEY and PROSPEO_API_KEY are not read.
   })

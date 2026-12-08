@@ -134,17 +134,93 @@ export interface Lookup {
 
 const words = (name: string | null) => (name ?? '').trim().split(/\s+/).map(squash).filter(Boolean);
 export const isFullName = (name: string | null): name is string => words(name).length >= 2;
-/** The same first and last name; a middle name or initial does not matter. */
+
+/** Short forms of first names: "Mike" is "Michael" (Prospeo lists people by their formal name). */
+const SHORT_FORMS: Record<string, string[]> = {
+  michael: ['mike', 'mikey', 'mick'],
+  robert: ['rob', 'bob', 'bobby', 'robbie'],
+  william: ['will', 'bill', 'billy', 'liam'],
+  james: ['jim', 'jimmy', 'jamie'],
+  richard: ['rick', 'rich', 'ricky', 'dick'],
+  thomas: ['tom', 'tommy'],
+  david: ['dave'],
+  daniel: ['dan', 'danny'],
+  joseph: ['joe', 'joey'],
+  christopher: ['chris'],
+  christine: ['chris', 'tina'],
+  matthew: ['matt'],
+  nicholas: ['nick', 'nicky'],
+  alexander: ['alex'],
+  alexandra: ['alex', 'lexi'],
+  samuel: ['sam', 'sammy'],
+  samantha: ['sam'],
+  anthony: ['tony'],
+  steven: ['steve'],
+  stephen: ['steve'],
+  edward: ['ed', 'eddie', 'ted'],
+  andrew: ['andy', 'drew'],
+  gregory: ['greg'],
+  patrick: ['pat'],
+  patricia: ['pat', 'patty', 'trish'],
+  benjamin: ['ben', 'benji'],
+  jonathan: ['jon', 'jonny'],
+  timothy: ['tim'],
+  kenneth: ['ken', 'kenny'],
+  ronald: ['ron'],
+  donald: ['don'],
+  lawrence: ['larry'],
+  gerald: ['jerry'],
+  frederick: ['fred'],
+  jeffrey: ['jeff'],
+  charles: ['charlie', 'chuck'],
+  zachary: ['zach', 'zack'],
+  joshua: ['josh'],
+  nathan: ['nate'],
+  nathaniel: ['nate', 'nat'],
+  vincent: ['vince'],
+  raymond: ['ray'],
+  katherine: ['kate', 'katie', 'kathy'],
+  catherine: ['cathy', 'kate', 'katie'],
+  elizabeth: ['liz', 'beth', 'lizzie', 'betty'],
+  jennifer: ['jen', 'jenny'],
+  margaret: ['maggie', 'peggy', 'meg'],
+  rebecca: ['becky'],
+  susan: ['sue', 'suzy'],
+  victoria: ['vicky', 'tori'],
+  abigail: ['abby'],
+  deborah: ['debbie', 'deb'],
+  jessica: ['jess'],
+};
+const FORMAL = new Map<string, string[]>();
+for (const [formal, shorts] of Object.entries(SHORT_FORMS)) for (const short of shorts) FORMAL.set(short, [...(FORMAL.get(short) ?? []), formal]);
+/** The first names a squashed first name may stand for: itself, and the formal ones of a short form. */
+const firstForms = (first: string) => [first, ...(FORMAL.get(first) ?? [])];
+/** The same first name, or a short form of it ("mike", "michael"). */
+const sameFirst = (x: string, y: string) => x === y || firstForms(x).some((a) => firstForms(y).includes(a));
+
+/**
+ * A full name as Prospeo may list it: as given, and with the formal first name
+ * ("Mike Lancia" → "Michael Lancia") or the usual short one. At most 4.
+ */
+export function nameForms(name: string): string[] {
+  const [first = '', ...rest] = name.trim().split(/\s+/);
+  const key = squash(first);
+  const others = [...(FORMAL.get(key) ?? []), ...(SHORT_FORMS[key] ?? []).slice(0, 1)];
+  const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
+  return [...new Set([name.trim(), ...others.map((o) => [cap(o), ...rest].join(' '))])].slice(0, 4);
+}
+
+/** The same first and last name; a middle name or initial, or a short first name ("Mike"), does not matter. */
 export const sameName = (a: string, b: string) => {
   const [x, y] = [words(a), words(b)];
-  return x.length > 0 && y.length > 0 && x[0] === y[0] && x.at(-1) === y.at(-1);
+  return x.length > 0 && y.length > 0 && sameFirst(x[0]!, y[0]!) && x.at(-1) === y.at(-1);
 };
 
 /** The same first name, or the short form of it ("Ben", "Benjamin"). */
 export const sameFirstName = (a: string | null | undefined, b: string | null | undefined) => {
   const [x, y] = [words(a ?? null)[0], words(b ?? null)[0]];
   if (!x || !y) return false;
-  return x === y || (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x)));
+  return sameFirst(x, y) || (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x)));
 };
 
 /** The same person's name, or one shown with an initial ("Robin S." fits "Robin Sisk"). */
@@ -153,7 +229,7 @@ export const fitsName = (x: string, y: string | null | undefined) => {
   if (sameName(x, y)) return true;
   const [a, b] = [words(x), words(y)];
   const [la, lb] = [a.at(-1) ?? '', b.at(-1) ?? ''];
-  return a.length > 1 && b.length > 1 && a[0] === b[0] && (la.length === 1 || lb.length === 1) && la[0] === lb[0];
+  return a.length > 1 && b.length > 1 && sameFirst(a[0]!, b[0]!) && (la.length === 1 || lb.length === 1) && la[0] === lb[0];
 };
 
 /** What is looked for: the website and company, typed in or read from the description. */
@@ -428,18 +504,38 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   const bare = (url: string | null | undefined) => (url ?? '').toLowerCase().replace(/\/+$/, '');
   const ownLinkedin = (l: ProspeoLead) => Boolean(missed?.linkedin && l.linkedin && bare(l.linkedin) === bare(missed.linkedin));
   const searchedBefore = search.problems.length;
-  // A full name: that person at the company first, whatever their role (Prospeo's name filter; real answers
-  // 2026-12-08: its enrich by name and company matched nobody, not even its own docs' example).
-  let leads: ProspeoLead[] = [];
-  if (isFullName(wanted)) {
-    leads = (await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, where, null, wanted))) ?? [];
-    if (search.problems.length > searchedBefore) return;
-  }
-  // Not there by the name (or no full name): its founders and chiefs, or the role.
-  if (!leads.some((l) => ownLinkedin(l) || fits(l.name, wanted))) {
-    const more = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, where, role));
-    if (!more) return;
-    leads = [...leads, ...more.filter((m) => !leads.some((l) => l.id === m.id))];
+  /**
+   * The people Prospeo lists at the company: a full name first, that person whatever their role (its name
+   * filter, in the name's forms: "Mike" is listed as "Michael"); not there, its founders and chiefs, or the
+   * role. Null: the search failed (said in the problems). A search that finds nobody costs nothing.
+   */
+  const gather = async (at: { domain: string | null; company: string | null }): Promise<ProspeoLead[] | null> => {
+    let found: ProspeoLead[] = [];
+    if (isFullName(wanted)) {
+      found = (await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, at, null, nameForms(wanted)))) ?? [];
+      if (search.problems.length > searchedBefore) return null;
+    }
+    if (!found.some((l) => ownLinkedin(l) || fits(l.name, wanted))) {
+      const more = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, at, role));
+      if (!more) return null;
+      found = [...found, ...more.filter((m) => !found.some((l) => l.id === m.id))];
+    }
+    return found;
+  };
+  let leads = await gather(where);
+  if (!leads) return;
+  // Nobody at the website: Prospeo may know the company by its name without that website. One with another
+  // website is another company of the same name ("ZYNTRA" of zyntra.tec.br): left out.
+  let byCompanyName = false;
+  if (!leads.length && where.domain && where.company) {
+    const named = await gather({ domain: null, company: where.company });
+    if (!named) return;
+    const sites = (lead: ProspeoLead) => lead.employers.filter((e) => !/\s/.test(e.trim())).map((e) => domainOf(e)).filter((d): d is string => Boolean(d));
+    leads = named.filter((lead) => {
+      const own = sites(lead);
+      return !own.length || own.some((d) => domainName(d) === domainName(where.domain!));
+    });
+    byCompanyName = leads.length > 0;
   }
   const roleWord = squash(role?.split(/\s*(?:[,&/]|\band\b)\s*/i)[0]);
   // The company itself before one whose name only has it in it ("Kohabit", not "Kohabit Shoes").
@@ -448,6 +544,13 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   const finds = search.key?.finds ?? 'email';
   // What the key is for, as the search says before any credit is spent.
   const status = (lead: ProspeoLead) => (finds === 'phone' ? lead.mobileStatus : lead.emailStatus);
+  // An "Owner" of a company of hundreds owns another business of that name: Prospeo's Intercom (1,117 people)
+  // lists 15 such "owners" and "propietarios" (real answer, 2026-12-08). Its founders and chiefs still count.
+  const rank = (lead: ProspeoLead) => {
+    const t = lead.title ?? '';
+    const ownerOnly = /\b(owner|proprietor)\b/i.test(t) && !/\b(founder|ceo|chief|president|managing director)\b/i.test(t);
+    return ownerOnly && (lead.companySize ?? 0) >= 200 ? 0 : titleRank(t);
+  };
   // A verified email (or mobile) says they really work there: Prospeo also lists people who only wrote the
   // company's name ("CEO" at Intercom, its email UNAVAILABLE, while its real people's are VERIFIED).
   const score = (lead: ProspeoLead) =>
@@ -455,12 +558,12 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
     (exactly(lead) ? 8 : 0) +
     (status(lead) === 'VERIFIED' ? 6 : 0) +
     (roleWord && squash(lead.title).includes(roleWord) ? 5 : 0) +
-    titleRank(lead.title);
+    rank(lead);
   const here = leads.filter((lead) => ownLinkedin(lead) || !lead.employers.length || worksAt(lead.employers, where));
   const lead = here
     .filter((l) => ownLinkedin(l) || (onlyWanted ? sameFirstName(l.name, wanted) : score(l) >= 1))
     .sort((a, b) => Number(ownLinkedin(b)) - Number(ownLinkedin(a)) || score(b) - score(a))[0];
-  const asked = `Prospeo’s people search at ${at}${role ? ` (${role})` : ''}`;
+  const asked = `Prospeo’s people search at ${byCompanyName ? `the name ${where.company} (it has no company with the website ${where.domain})` : at}${role ? ` (${role})` : ''}`;
   const missedText = missed
     ? `Prospeo has no match for ${missed.linkedin ? `this LinkedIn${missed.name ? `, nor for ${missed.name} at ${at}` : ''}` : `${missed.name} at ${at}`}.`
     : null;
@@ -478,9 +581,10 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   if (status(lead) === 'UNAVAILABLE') {
     const what = finds === 'phone' ? 'mobile' : 'email';
     search.note = `${missedText ? `${missedText} ` : ''}${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}, but Prospeo has no ${what} for them (its search says ${what}: UNAVAILABLE).${lead.linkedin && !c.linkedin ? ` Their LinkedIn: ${lead.linkedin}` : ''}`;
-    if (lead.linkedin && !c.linkedin && (ownLinkedin(lead) || fits(lead.name, wanted) || !search.person)) {
+    // Their LinkedIn only for the one asked for: a stranger's would be taken for the client's.
+    if (lead.linkedin && !c.linkedin && (ownLinkedin(lead) || fits(lead.name, wanted))) {
       take(search, { name: c.name ?? lead.name, linkedin: lead.linkedin }, 'Prospeo', true, true);
-      if (!fits(lead.name, wanted)) c.sure = false;
+      if (byCompanyName) c.sure = false;
     }
     return;
   }
@@ -504,7 +608,7 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   take(search, { ...found, linkedin: found.linkedin ?? lead.linkedin }, 'Prospeo', true, true);
   // Not by their full name at the company's own website: a guess to check.
   const sure = ownLinkedin(lead);
-  if (!sure && (!where.domain || !fits(lead.name, wanted))) c.sure = false;
+  if (!sure && (!where.domain || byCompanyName || !fits(lead.name, wanted))) c.sure = false;
   // A possible person's email is kept, and the card says why it is only possible (user, 2026-12-08).
   const who = `${lead.name}${lead.title ? ` (${lead.title})` : ''}`;
   const elsewhere = exactly(lead) ? '' : ` at ${lead.employers[0] ?? 'another company'}, a company named like ${at}`;
@@ -655,12 +759,15 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       return;
     }
     case 'prospeo': {
+      // The job's own contact: the client who posted it, by their full name, as on a person's card.
+      const poster = !search.person && !c.name && isFullName(search.lookup.name) ? search.lookup.name : null;
+      const who = name ?? poster;
       // No LinkedIn and no full name ("Ben", or the job's own contact): Prospeo's people search at the company.
-      if (!c.linkedin && !isFullName(name)) return prospeoAtCompany(search, userId, where, null);
+      if (!c.linkedin && !isFullName(who)) return prospeoAtCompany(search, userId, where, null);
       const problemsBefore = search.problems.length;
       const ask = (linkedin: string | null) =>
         attempt(search, userId, 'prospeo', (key) =>
-          prospeoPerson(key, { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin }, search.key?.finds ?? 'email'),
+          prospeoPerson(key, { name: who ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin }, search.key?.finds ?? 'email'),
         );
       const byLinkedin = Boolean(c.linkedin);
       // Prospeo looks again now: its old doubt, if any, goes.
@@ -669,12 +776,12 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       let byName = false;
       const at = where.company ?? where.domain;
       // The LinkedIn unknown to Prospeo: the full name at the job's company instead (no match costs nothing).
-      if (byLinkedin && !person && search.problems.length === problemsBefore && isFullName(name) && at) {
+      if (byLinkedin && !person && search.problems.length === problemsBefore && isFullName(who) && at) {
         const other = await ask(null);
         if (other) {
           person = other;
           byName = true;
-          if (other.linkedin && c.linkedin && other.linkedin.toLowerCase() !== c.linkedin.toLowerCase() && sameName(other.name, name)) {
+          if (other.linkedin && c.linkedin && other.linkedin.toLowerCase() !== c.linkedin.toLowerCase() && sameName(other.name, who)) {
             c.warning = `Prospeo does not know this LinkedIn, but found ${other.name} at ${other.employer ?? at} with another LinkedIn: ${other.linkedin}. Check which one is right.`;
           }
         }
@@ -684,31 +791,34 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       }
       // The LinkedIn and the full name unknown to Prospeo at the company: its people search there, by the role ("Founder").
       if (!person && search.problems.length === problemsBefore && at) {
-        return prospeoAtCompany(search, userId, where, { name: isFullName(name) ? name : null, linkedin: byLinkedin ? c.linkedin : null });
+        return prospeoAtCompany(search, userId, where, { name: isFullName(who) ? who : null, linkedin: byLinkedin ? c.linkedin : null });
       }
       // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
       const sameAsAsked = byLinkedin && !byName;
       // Asked by the name, Prospeo gave a similar one ("Ben Desmarez" for "Benjamin Desmarez"): kept, and said why it is only possible.
       // Only the first or the last name the same: "John Smith" for "Jane Doe" is someone else, never taken.
       const lastSame = (a: string, b: string) => words(a).length > 1 && words(a).at(-1) === words(b).at(-1);
+      const named = c.name ?? poster;
       const similar = Boolean(
-        person && !sameAsAsked && c.name && !sameName(c.name, person.name) && (sameFirstName(c.name, person.name) || lastSame(c.name, person.name)) && (person.phone || person.email),
+        person && !sameAsAsked && named && !sameName(named, person.name) && (sameFirstName(named, person.name) || lastSame(named, person.name)) && (person.phone || person.email),
       );
       if (person && similar) {
-        c.warning = `Possible match: asked for ${c.name} at ${at}, Prospeo gave ${person.name}${person.title ? ` (${person.title})` : ''}${person.employer ? ` at ${person.employer}` : ''}, a similar name. It may be another person.`;
+        c.warning = `Possible match: asked for ${named} at ${at}, Prospeo gave ${person.name}${person.title ? ` (${person.title})` : ''}${person.employer ? ` at ${person.employer}` : ''}, a similar name. It may be another person.`;
         c.sure = false;
       }
-      const got = person && (person.phone || person.email || person.linkedin) && take(search, person, 'Prospeo', true, sameAsAsked || similar);
+      // Asked for the poster by name, Prospeo gave another name: someone else, never taken.
+      const someoneElse = Boolean(person && poster && !sameAsAsked && !similar && !sameName(poster, person.name));
+      const got = person && !someoneElse && (person.phone || person.email || person.linkedin) && take(search, person, 'Prospeo', true, sameAsAsked || similar);
       if (got && byName && !search.note) search.note = `Prospeo does not know this LinkedIn: found by the name at ${at}.`;
       if (!got && search.problems.length === problemsBefore) {
-        const asked = byName || (byLinkedin && isFullName(name) && at)
-          ? `this LinkedIn, nor for ${name} at ${at}`
+        const asked = byName || (byLinkedin && isFullName(who) && at)
+          ? `this LinkedIn, nor for ${who} at ${at}`
           : byLinkedin
             ? 'this LinkedIn'
-            : [name, where.domain ?? where.company].filter(Boolean).join(' at ');
+            : [who, where.domain ?? where.company].filter(Boolean).join(' at ');
         search.note = !person
           ? `Prospeo has no ${search.key?.finds === 'phone' ? 'mobile (the key is set to Phone)' : 'match'} for ${asked}.`
-          : person.email || person.phone
+          : person.email || person.phone || someoneElse
             ? `Prospeo found ${person.name}, not this person: nothing taken.`
             : `Prospeo found ${person.name}, without an email or phone.${person.emailSaid ? ` Its answer: ${person.emailSaid}.` : ''}`;
       } else if (got && person && !person.email && person.noEmail) {

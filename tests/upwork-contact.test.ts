@@ -612,9 +612,9 @@ describe('Find contact info', () => {
         calls.push({ path, body });
         const no = (code: string) => new Response(JSON.stringify({ error: true, error_code: code }), { status: 400 });
         if (path === '/search-person') {
-          // Its name filter: only that full name (as Prospeo has it) comes back.
-          const named = ((body['filters'] as { person_name?: { include: string[] } } | undefined)?.person_name?.include ?? [])[0];
-          const rows = ((search as { results?: Array<{ person: { full_name: string } }> } | null)?.results ?? []).filter((r) => !named || r.person.full_name === named);
+          // Its name filter: only those full names (as Prospeo has them) come back.
+          const named = (body['filters'] as { person_name?: { include: string[] } } | undefined)?.person_name?.include ?? null;
+          const rows = ((search as { results?: Array<{ person: { full_name: string } }> } | null)?.results ?? []).filter((r) => !named || named.includes(r.person.full_name));
           return rows.length ? new Response(JSON.stringify({ ...(search as object), results: rows }), { status: 200 }) : no('NO_RESULTS');
         }
         const data = (body['data'] ?? {}) as Record<string, string>;
@@ -656,7 +656,7 @@ describe('Find contact info', () => {
       const found = await findFor(id, jobId, 'ben');
       // By the name there first (Prospeo's name filter), whatever their role.
       expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/enrich-person']);
-      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } }, person_name: { include: ['Benjamin Desmarez'] } } });
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } }, person_name: { include: ['Benjamin Desmarez', 'Ben Desmarez'] } } });
       expect(calls[2]!.body).toEqual({ data: { person_id: 'p-ben' } });
       expect(found).toMatchObject({
         status: 'found',
@@ -729,22 +729,81 @@ describe('Find contact info', () => {
       expect(calls[1]!.body).toEqual({ data: { person_id: 'fergal' } });
       expect(found.info).toMatchObject({ name: 'Fergal Reid', email: 'fergal@intercom.io' });
 
-      // Only the one without: no lookup, said why, their LinkedIn kept as a guess.
+      // Only the one without: no lookup, said why; a stranger's LinkedIn is not kept as the client's.
       const second = await setUp([], { clientCompany: 'Intercom', clientName: null, description: 'About us: https://intercom.com/ ' });
       prospeo(null, { error: false, results: [row('mara', 'Mara Agazzone', 'CEO', 'UNAVAILABLE')] }, {});
       const none = await findFor(second.id, second.jobId, null);
       expect(calls.map((c) => c.path)).toEqual(['/search-person']);
       expect(none.message).toContain('found Mara Agazzone, CEO, but Prospeo has no email for them (its search says email: UNAVAILABLE).');
-      expect(none.info).toMatchObject({ email: null, linkedin: 'https://www.linkedin.com/in/mara', sure: false });
+      expect(none.info).toMatchObject({ email: null, linkedin: null });
     });
 
     it('a similar name from Prospeo (asked by the full name): its email kept, and the card says why it is only possible', async () => {
       const { id, jobId } = await setUp([benjamin]);
-      prospeo({ error: false, person: { full_name: 'Ben Desmarez', current_job_title: 'Founder', email: { revealed: true, email: 'ben@kohabit.ca' } }, company: { name: 'Kohabit' } }, null, {});
+      prospeo({ error: false, person: { full_name: 'Benoit Desmarez', current_job_title: 'Founder', email: { revealed: true, email: 'benoit@kohabit.ca' } }, company: { name: 'Kohabit' } }, null, {});
       const found = await findFor(id, jobId, 'ben');
-      expect(found).toMatchObject({ status: 'found', info: { email: 'ben@kohabit.ca', sure: false } });
-      expect(found.info.warning).toBe('Possible match: asked for Benjamin Desmarez at Kohabit, Prospeo gave Ben Desmarez (Founder) at Kohabit, a similar name. It may be another person.');
+      expect(found).toMatchObject({ status: 'found', info: { email: 'benoit@kohabit.ca', sure: false } });
+      expect(found.info.warning).toBe('Possible match: asked for Benjamin Desmarez at Kohabit, Prospeo gave Benoit Desmarez (Founder) at Kohabit, a similar name. It may be another person.');
       expect((await view(id)).people[0].weak).toBe(found.info.warning);
+
+      // A short form of the first name ("Ben" for "Benjamin") is the same name: no doubt.
+      const second = await setUp([benjamin]);
+      prospeo({ error: false, person: { full_name: 'Ben Desmarez', current_job_title: 'Founder', email: { revealed: true, email: 'ben@kohabit.ca' } }, company: { name: 'Kohabit' } }, null, {});
+      const same = await findFor(second.id, second.jobId, 'ben');
+      expect(same.info).toMatchObject({ email: 'ben@kohabit.ca', warning: null });
+    });
+
+    it('short first names: "Mike Lancia" is asked as "Michael Lancia" too, and taken as the same person (2026-12-08)', async () => {
+      const mike = { ...benjamin, id: 'mike', name: 'Mike Lancia', title: null, company: 'Zyntra' };
+      const { id, jobId } = await setUp([mike], { clientCompany: 'Zyntra', clientName: 'Mike' });
+      prospeo(null, { error: false, results: [lead('p-m', 'Michael Lancia', 'Founder', 'Zyntra')] }, { 'p-m': 'michael@zyntra.ca' });
+      const found = await findFor(id, jobId, 'mike');
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Zyntra'] } }, person_name: { include: ['Mike Lancia', 'Michael Lancia'] } } });
+      expect(found.info).toMatchObject({ email: 'michael@zyntra.ca', warning: null });
+    });
+
+    it('an "Owner" of a company of hundreds is not its owner: the chief with a verified email is taken (Intercom, 2026-12-08)', async () => {
+      const row = (pid: string, name: string, title: string, status: string) => ({
+        person: { person_id: pid, full_name: name, current_job_title: title, linkedin_url: null, email: { status, revealed: false } },
+        company: { name: 'Intercom', domain: 'intercom.io', website: 'https://intercom.com', employee_count: 1117 },
+      });
+      const { id, jobId } = await setUp([], { clientCompany: 'Intercom', clientName: null, description: 'About us: https://intercom.com/' });
+      prospeo(null, { error: false, results: [row('eugene', 'Eugene Potemkin', 'Owner', 'VERIFIED'), row('jordan', 'Jordan Neill', 'COO', 'VERIFIED')] }, { jordan: 'jordan@intercom.io', eugene: 'eugene@intercom.com' });
+      const found = await findFor(id, jobId, null);
+      expect(found.info).toMatchObject({ name: 'Jordan Neill', email: 'jordan@intercom.io' });
+
+      // A small company's owner is its owner.
+      const small = (pid: string, name: string, title: string) => ({ ...row(pid, name, title, 'VERIFIED'), company: { name: 'Brightleaf', website: 'https://brightleaf.co', employee_count: 6 } });
+      const second = await setUp([], { clientCompany: 'Brightleaf', clientName: null, description: 'About us: https://brightleaf.co/' });
+      prospeo(null, { error: false, results: [small('ops', 'Ann Lee', 'COO'), small('own', 'Tom Ray', 'Owner')] }, { own: 'tom@brightleaf.co', ops: 'ann@brightleaf.co' });
+      expect((await findFor(second.id, second.jobId, null)).info).toMatchObject({ name: 'Tom Ray', email: 'tom@brightleaf.co' });
+    });
+
+    it('nobody at the website: the company by its name, but not another company of that name (2026-12-08)', async () => {
+      const at = (pid: string, name: string, site: string | null) => ({
+        person: { person_id: pid, full_name: name, current_job_title: 'Founder', linkedin_url: null, email: { status: 'VERIFIED', revealed: false } },
+        company: { name: 'MVP Home Inspections', ...(site ? { website: `https://${site}`, domain: site } : {}) },
+      });
+      // Prospeo: nobody with the website; by the name, one with no website and one of another company.
+      const byName = { error: false, results: [at('p-other', 'Nick Other', 'mvp-inspect.com'), at('p-nick', 'Nick Bawadi', null)] };
+      const { id, jobId } = await setUp([], { clientCompany: 'MVP Home Inspections', clientName: 'Nick Bawadi', description: 'Our website is https://mvphomeinspections.com/' });
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        const path = new URL(input).pathname;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { data?: Record<string, string>; filters?: { company?: { websites?: unknown } } };
+        if (path === '/account-information') return new Response('{}', { status: 200 });
+        calls.push({ path, body: body as Record<string, unknown> });
+        const no = (code: string) => new Response(JSON.stringify({ error: true, error_code: code }), { status: 400 });
+        if (path === '/search-person') return body.filters?.company?.websites ? no('NO_RESULTS') : new Response(JSON.stringify(byName), { status: 200 });
+        if (body.data?.['person_id'] === 'p-nick') return new Response(JSON.stringify({ error: false, person: { full_name: 'Nick Bawadi', email: { revealed: true, email: 'nick@mvphomeinspections.com' } } }), { status: 200 });
+        return no('NO_MATCH');
+      });
+      const found = await findFor(id, jobId, null);
+      // The poster by name first (one request: the website), then the searches: at the website, then by the company's name.
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person', '/enrich-person']);
+      expect(calls[0]!.body).toEqual({ data: { full_name: 'Nick Bawadi', company_website: 'mvphomeinspections.com' } });
+      expect(calls[3]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['MVP Home Inspections'] } }, person_name: { include: ['Nick Bawadi', 'Nicholas Bawadi'] } } });
+      expect(found.info).toMatchObject({ name: 'Nick Bawadi', email: 'nick@mvphomeinspections.com', sure: false });
+      expect(found.message).toContain('Prospeo’s people search at the name MVP Home Inspections (it has no company with the website mvphomeinspections.com) found Nick Bawadi');
     });
 
     it('a first name only ("Ben"): the person of that first name at the company itself, before one at "Kohabit Shoes"', async () => {

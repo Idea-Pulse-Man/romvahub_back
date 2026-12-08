@@ -280,8 +280,9 @@ export interface ProspeoExtra {
  *
  * Asked with the person's LinkedIn alone when it is known (Prospeo needs nothing
  * else, and a company name that is off would only spoil the match); otherwise the
- * full name with the website, or the company name when there is no website
- * (Prospeo: a company name alone matches poorly).
+ * full name with the website, or the company name when there is no website (real
+ * answers, 2026-12-08: a name with the company matches when Prospeo has the person
+ * there; its people search, by name, then looks at the company by its name too).
  */
 export async function prospeoPerson(
   key: string,
@@ -295,6 +296,7 @@ export async function prospeoPerson(
   },
   finds: 'email' | 'phone' = 'email',
 ): Promise<(FoundPerson & ProspeoExtra) | null> {
+  // One request each time: Prospeo's Free plan allows 50 a day, a miss included (real answer, 2026-12-08).
   const data = who.personId
     ? { person_id: who.personId }
     : who.linkedin
@@ -385,6 +387,8 @@ export interface ProspeoLead {
    */
   emailStatus: string | null;
   mobileStatus: string | null;
+  /** How many people the company has, as Prospeo says (null: not said). */
+  companySize: number | null;
 }
 
 /**
@@ -398,12 +402,12 @@ export async function prospeoSearch(
   key: string,
   where: { domain: string | null; company: string | null },
   role: string | null,
-  /** A full name: only that person at the company (Prospeo's name filter), whatever their role. */
-  name: string | null = null,
+  /** A full name, in its forms ("Mike Lancia", "Michael Lancia"): only that person at the company (Prospeo's name filter), whatever their role. */
+  names: string[] | null = null,
 ): Promise<ProspeoLead[]> {
   const company = where.domain ? { websites: { include: [where.domain] } } : { names: { include: [where.company ?? ''] } };
-  const people = name
-    ? { person_name: { include: [name.slice(0, 100)] } }
+  const people = names?.length
+    ? { person_name: { include: names.map((name) => name.slice(0, 100)) } }
     : role && titleRank(role) < 2
       ? { person_job_title: { include: [role.slice(0, 100)], match_mode: 'CONTAINS' } }
       : { person_seniority: { include: ['Founder/Owner', 'C-Suite'] } };
@@ -436,6 +440,7 @@ export async function prospeoSearch(
         employers: [...new Set([str(company['name']), ...current, str(company['domain']), str(company['website'])].filter((v): v is string => Boolean(v)))],
         emailStatus: str(obj(person['email'])['status'])?.toUpperCase() ?? null,
         mobileStatus: str(obj(person['mobile'])['status'])?.toUpperCase() ?? null,
+        companySize: typeof company['employee_count'] === 'number' ? company['employee_count'] : null,
       },
     ];
   });

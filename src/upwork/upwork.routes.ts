@@ -86,7 +86,7 @@ import type { PortfolioItem } from './proposal-text.js';
  *                          `{ events: [{ kind: new|updated|trashed|restored|deleted, id, userId }] }` when a job
  *                          of this user (the Upwork Admin: anyone's) changes; the page reads the rows itself
  *   GET    /jobs/:id       one job, in full
- *   PATCH  /jobs/:id       { status?, notes?, read? } (read: the eye; this user's own mark)
+ *   PATCH  /jobs/:id       { status?, notes?, read?, important? } (read: the eye, important: the flag; this user's own marks)
  *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
  *   POST   /jobs/:id/linkedin/find  { ai?, via?, again? } Find LinkedIn, in the background (`task`: for betaU)
  *   POST   /jobs/:id/contact/find   { service?, personId?, via?, again? } Find contact info, in the background

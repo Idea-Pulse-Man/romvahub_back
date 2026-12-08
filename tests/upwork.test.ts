@@ -407,6 +407,24 @@ describe('one job, shared by the users who saved it', () => {
     await a.agent.patch(`/api/upwork/jobs/${idA}`).send({}).expect(400);
   });
 
+  it('marks a job important and not any more, for that user only', async () => {
+    const a = await upworkUser();
+    const b = await upworkUser();
+    const idA = (await a.agent.post('/api/upwork/jobs').send({ jobs: [job('52')] }).expect(200)).body.jobs[0].id as string;
+    const idB = (await b.agent.post('/api/upwork/jobs').send({ jobs: [job('52')] }).expect(200)).body.jobs[0].id as string;
+    expect((await a.agent.get('/api/upwork/jobs').expect(200)).body.items[0].importantAt).toBeNull();
+
+    const marked = await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ important: true }).expect(200);
+    expect(marked.body.importantAt).toEqual(expect.any(String));
+    expect(marked.body.readAt).toBeNull();
+    expect(marked.body.status).toBe('new');
+    expect((await a.agent.get('/api/upwork/jobs').expect(200)).body.items[0].importantAt).toEqual(expect.any(String));
+    expect((await b.agent.get(`/api/upwork/jobs/${idB}`).expect(200)).body.importantAt).toBeNull();
+
+    const unmarked = await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ important: false }).expect(200);
+    expect(unmarked.body.importantAt).toBeNull();
+  });
+
   it('shows a contact found by one user to the other users of the job, and to nobody else', async () => {
     const a = await upworkUser();
     const b = await upworkUser();

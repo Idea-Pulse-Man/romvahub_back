@@ -157,10 +157,13 @@ export const UpdateUpworkJobSchema = z
     notes: z.string().max(5000).nullable().optional(),
     /** Read (the eye in the list, or opening the job) or unread again. */
     read: z.boolean().optional(),
+    /** Marked important (the flag in the list) or not any more. */
+    important: z.boolean().optional(),
   })
-  .refine((value) => value.status !== undefined || value.notes !== undefined || value.read !== undefined, {
-    message: 'Supply status, notes or read.',
-  });
+  .refine(
+    (value) => value.status !== undefined || value.notes !== undefined || value.read !== undefined || value.important !== undefined,
+    { message: 'Supply status, notes, read or important.' },
+  );
 
 const optional = (max: number) =>
   z

@@ -250,6 +250,8 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     source: link.source,
     /** Read by this user since (null: unread): the list shows it faded. */
     readAt: link.readAt?.toISOString() ?? null,
+    /** Marked important by this user since (null: not marked): the list shows it amber. */
+    importantAt: link.importantAt?.toISOString() ?? null,
     /** In the Trash since (null: not deleted), and when it is removed for good. */
     deletedAt: link.deletedAt?.toISOString() ?? null,
     purgeAt: link.deletedAt ? new Date(link.deletedAt.getTime() + TRASH_MS).toISOString() : null,
@@ -632,6 +634,7 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
       ...(input.status ? { status: input.status.toUpperCase() as 'NEW' } : {}),
       ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
       ...(input.read !== undefined ? { readAt: input.read ? new Date() : null } : {}),
+      ...(input.important !== undefined ? { importantAt: input.important ? new Date() : null } : {}),
     },
     include,
   });

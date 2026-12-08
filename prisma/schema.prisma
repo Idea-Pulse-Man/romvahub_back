@@ -295,6 +295,8 @@ model UpworkJobUser {
   deletedAt DateTime?
   /// Read by this user since then (the eye in the list, or opening the job); null: unread.
   readAt    DateTime?
+  /// Marked important by this user since then (the flag in the list: the line shows amber); null: not marked.
+  importantAt DateTime?
 
   /// The Proposal tab: this user's note for this job's proposal ("say I can start Monday"), given to step 2.
   proposalNote   String?

@@ -303,7 +303,7 @@ export async function prospeoPerson(
     throw new SourceError(`Prospeo could not look this person up${code ? ` (${code})` : ''}.`);
   }
   const person = obj(body['person']);
-  const name = str(person['full_name']);
+  const name = str(person['full_name']) ?? ([str(person['first_name']), str(person['last_name'])].filter(Boolean).join(' ') || null);
   if (!name) return null;
   const mobile = obj(person['mobile']);
   const email = obj(person['email']);

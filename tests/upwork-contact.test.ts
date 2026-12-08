@@ -556,6 +556,26 @@ describe('Find contact info', () => {
       expect(none.message).toContain('Prospeo’s people search at Kohabit (Founder) found 1, none named Benjamin.');
     });
 
+    it('the LinkedIn and the name unknown to Prospeo: its people search finds them by their own LinkedIn, under a new name (Robin Sisk → Neuss)', async () => {
+      const robin = {
+        ...benjamin, id: 'robin', name: 'Robin Sisk', title: 'COO / Co-Founder / Marketing & Strategy at Wow House Studio', company: 'Wow House Studio',
+        linkedin: 'https://www.linkedin.com/in/robinsisk', match: 'strong',
+      };
+      const { id, jobId } = await setUp([robin], { clientCompany: 'Wow House Studio', clientName: 'Jonah' });
+      prospeo(
+        null,
+        { error: false, results: [lead('p-j', 'Jonah Neuss', 'CEO & Co-Founder', 'Wow House Studio'), lead('p-r', 'Robin Neuss', 'Founder', 'Wow House Studio', 'https://www.linkedin.com/in/robinsisk/')] },
+        { 'p-r': 'robin@wowhouse.studio' },
+      );
+      const found = await findFor(id, jobId, 'robin');
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/enrich-person']);
+      expect(calls[3]!.body).toEqual({ data: { person_id: 'p-r' } });
+      expect(found).toMatchObject({ status: 'found', info: { email: 'robin@wowhouse.studio', warning: null } });
+      expect(found.message).toContain('Prospeo has no match for this LinkedIn, nor for Robin Sisk at Wow House Studio.');
+      expect(found.message).toContain('found Robin Neuss, Founder (the same LinkedIn; the name is Robin Neuss now).');
+      expect((await view(id)).people[0].weak).toBeNull();
+    });
+
     it('a similar name from Prospeo (asked by the full name): its email kept, and the card says why it is only possible', async () => {
       const { id, jobId } = await setUp([benjamin]);
       prospeo({ error: false, person: { full_name: 'Ben Desmarez', current_job_title: 'Founder', email: { revealed: true, email: 'ben@kohabit.ca' } }, company: { name: 'Kohabit' } }, null, {});

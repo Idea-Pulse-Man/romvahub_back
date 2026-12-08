@@ -48,6 +48,6 @@ export function problemOfReason(reason: string): Problem {
 /** A contact service's failure (its message from `contact-sources.ts`), when it is the key's. */
 export function problemOfService(message: string): Problem {
   if (/no credits|credits left|insufficient/i.test(message)) return 'no credits';
-  if (/too many requests/i.test(message)) return 'limited';
+  if (/too many requests|limit\b.*used up/i.test(message)) return 'limited';
   return 'key failed';
 }

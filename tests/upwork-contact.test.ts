@@ -4,7 +4,7 @@ import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
 import { companyByDomain, goodEmail, goodPhone, linkedinUrl, ownWebsite, readPage, realCompany } from '../src/upwork/contact-text.js';
-import { icypeasWait, markdownToHtml, web } from '../src/upwork/contact-sources.js';
+import { icypeasWait, markdownToHtml, prospeoPace, web } from '../src/upwork/contact-sources.js';
 import { startContact, type StartContactInput } from '../src/upwork/contact.service.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
 
@@ -153,6 +153,7 @@ describe('Find contact info', () => {
     });
     vi.spyOn(web, 'rendered').mockResolvedValue(null);
     Object.assign(icypeasWait, { everyMs: 1, maxMs: 2_000 });
+    Object.assign(prospeoPace, { gapMs: 0, retryMs: [0, 0, 0] });
     asked = [];
     answers = {};
     sent = {};
@@ -173,6 +174,7 @@ describe('Find contact info', () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     Object.assign(icypeasWait, { everyMs: 3_000, maxMs: 60_000 });
+    Object.assign(prospeoPace, { gapMs: 1_100, retryMs: [3_000, 10_000, 30_000] });
   });
 
   const giveKey = (userId: string, service: string, key = 'test-key-1234') =>
@@ -265,18 +267,47 @@ describe('Find contact info', () => {
       return new Response(JSON.stringify({ error: false, person: { full_name: 'Jane Doe', email: { revealed: true, email: 'jane@appsbuiltwithai.com' } } }));
     });
     const contact = await find(id, { service: 'prospeo' });
-    expect(tried).toEqual(['AAAA', 'BBBB', 'CCCC']);
+    // A 429 is asked again 3 times (waited out) before the key counts as failed.
+    expect(tried).toEqual(['AAAA', 'AAAA', 'AAAA', 'AAAA', 'BBBB', 'CCCC']);
     expect(contact).toMatchObject({ status: 'found', info: { email: 'jane@appsbuiltwithai.com' } });
     expect(contact.message).toContain('Prospeo key ····AAAA, ····BBBB failed, so key ····CCCC was used.');
     // The key that worked is the default now; the failed ones follow, each with its reason.
     const keys = await prisma.userServiceKey.findMany({ where: { userId: user.id, service: 'prospeo' }, orderBy: { position: 'asc' } });
     expect(keys.map((k) => k.id)).toEqual([c.id, a.id, b.id]);
-    expect(keys.map((k) => k.problem)).toEqual([null, 'Prospeo: too many requests, or no credits left.', 'Prospeo has no credits left.']);
+    expect(keys.map((k) => k.problem)).toEqual([null, 'Prospeo: too many requests (its rate limit), even after waiting. Try again in a minute.', 'Prospeo has no credits left.']);
 
     // The next search starts with it.
     tried.length = 0;
     await find(id, { service: 'prospeo', again: true });
     expect(tried).toEqual(['CCCC']);
+  });
+
+  it('waits out Prospeo’s rate limit instead of failing, and says when today’s limit is used up (2026-12-07)', async () => {
+    const key = await giveKey(user.id, 'prospeo', 'prospeo-key-AAAA');
+    const id = await addJob();
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Jane Doe' }).expect(200);
+    let calls = 0;
+    let daily = false;
+    vi.stubGlobal('fetch', async (input: string) => {
+      const url = new URL(input);
+      if (url.pathname !== '/enrich-person') return new Response('{}', { status: url.hostname === 'api.prospeo.io' ? 200 : 404 });
+      calls++;
+      if (daily) return new Response('{}', { status: 429, headers: { 'x-daily-request-left': '0', 'x-daily-rate-limit': '75', 'x-daily-reset-seconds': '7200' } });
+      if (calls === 1) return new Response('{}', { status: 429, headers: { 'x-daily-request-left': '40', 'x-minute-request-left': '3' } });
+      return new Response(JSON.stringify({ error: false, person: { full_name: 'Jane Doe', email: { revealed: true, email: 'jane@appsbuiltwithai.com' } } }));
+    });
+    // Too many at once: asked again, found, the key is fine.
+    const contact = await find(id, { service: 'prospeo' });
+    expect(calls).toBe(2);
+    expect(contact).toMatchObject({ status: 'found', info: { email: 'jane@appsbuiltwithai.com' } });
+    expect((await prisma.userServiceKey.findUniqueOrThrow({ where: { id: key.id } })).problem).toBeNull();
+
+    // Today's requests used up: not asked again, said so.
+    daily = true;
+    calls = 0;
+    const later = await find(id, { service: 'prospeo', again: true });
+    expect(calls).toBe(1);
+    expect(later.message).toContain("Prospeo: today's limit of 75 requests is used up (again in 2 h).");
   });
 
   it('does not take another person’s number, and notes a refused key on My profile', async () => {

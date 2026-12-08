@@ -30,6 +30,16 @@ const list = (value: unknown): Json[] => (Array.isArray(value) ? value.map(obj) 
 const str = (value: unknown, max = 200): string | null =>
   typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
 
+/** 429: the service's rate limit. Its headers say which limit (Prospeo: per minute or per day). */
+export class RateLimited extends SourceError {
+  constructor(
+    service: string,
+    readonly headers: Headers,
+  ) {
+    super(`${service}: too many requests, or no credits left.`, true);
+  }
+}
+
 /** The answer as JSON with its HTTP status. The request, which holds the key, is never in an error. */
 async function call(service: string, url: string, init: RequestInit): Promise<{ status: number; body: Json }> {
   let response: Response;
@@ -41,7 +51,7 @@ async function call(service: string, url: string, init: RequestInit): Promise<{ 
   const body = obj(await response.json().catch(() => null));
   if (response.status === 401 || response.status === 403) throw new SourceError(`${service} refused the API key.`, true);
   if (response.status === 402) throw new SourceError(`${service} has no credits left.`, true);
-  if (response.status === 429) throw new SourceError(`${service}: too many requests, or no credits left.`, true);
+  if (response.status === 429) throw new RateLimited(service, response.headers);
   if (response.status >= 500) throw new SourceError(`${service} has a problem (${response.status}).`);
   return { status: response.status, body };
 }
@@ -184,6 +194,64 @@ export async function webSearch(key: string, query: string, domains?: string[]):
 
 // ------------------------------------------------------------------ Prospeo
 
+/**
+ * Prospeo's rate limit is per second (5 on paid plans, unknown on Free) and per
+ * minute and day. "Contact info" for all people starts every person's search at
+ * once, so one key's calls go one at a time, `gapMs` apart; a 429 is waited out
+ * (`retryMs`, or the minute's reset when Prospeo gives it) before the key counts
+ * as failed. An object so the tests can shorten it.
+ */
+export const prospeoPace = { gapMs: 1_100, retryMs: [3_000, 10_000, 30_000] };
+const prospeoTurns = new Map<string, Promise<void>>();
+
+/** `work` after the key's calls before it, and `gapMs` before the next one. */
+function prospeoInTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const run = (prospeoTurns.get(key) ?? Promise.resolve()).then(work);
+  const next = run.then(
+    () => undefined,
+    () => undefined,
+  ).then(() => new Promise<void>((resolve) => setTimeout(resolve, prospeoPace.gapMs)));
+  prospeoTurns.set(key, next);
+  void next.then(() => {
+    if (prospeoTurns.get(key) === next) prospeoTurns.delete(key);
+  });
+  return run;
+}
+
+const headerNumber = (headers: Headers, name: string): number | null => {
+  const value = Number(headers.get(name));
+  return headers.get(name) !== null && Number.isFinite(value) ? value : null;
+};
+
+/** One Prospeo call in the key's turn; a 429 is asked again after a wait, and worded by the limit hit. */
+async function prospeoCall(key: string, url: string, init: RequestInit) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await prospeoInTurn(key, () => call('Prospeo', url, init));
+    } catch (error) {
+      if (!(error instanceof RateLimited)) throw error;
+      const dayLeft = headerNumber(error.headers, 'x-daily-request-left');
+      if (dayLeft === 0) {
+        const perDay = headerNumber(error.headers, 'x-daily-rate-limit');
+        const hours = headerNumber(error.headers, 'x-daily-reset-seconds');
+        throw new SourceError(
+          `Prospeo: today's limit${perDay ? ` of ${perDay} requests` : ''} is used up${hours !== null ? ` (again in ${Math.max(1, Math.ceil(hours / 3600))} h)` : ''}.`,
+          true,
+        );
+      }
+      if (retry >= prospeoPace.retryMs.length) {
+        throw new SourceError('Prospeo: too many requests (its rate limit), even after waiting. Try again in a minute.', true);
+      }
+      // The minute's requests used up: wait for the minute's reset; else (the per-second limit) a few seconds.
+      const planned = prospeoPace.retryMs[retry]!;
+      const minuteReset = headerNumber(error.headers, 'x-minute-reset-seconds');
+      const minuteUsedUp = headerNumber(error.headers, 'x-minute-request-left') === 0 && minuteReset !== null && minuteReset <= 65;
+      const waitMs = planned > 0 && minuteUsedUp ? Math.max(1_000, minuteReset * 1_000) : planned;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+}
+
 /** What Prospeo says besides the contact details. */
 export interface ProspeoExtra {
   /** No email: Prospeo has none, or has one it did not reveal. */
@@ -217,8 +285,8 @@ export async function prospeoPerson(
   const data = who.linkedin
     ? { linkedin_url: who.linkedin }
     : { full_name: who.name, ...(who.domain ? { company_website: who.domain } : who.company ? { company_name: who.company } : {}) };
-  const { body } = await call(
-    'Prospeo',
+  const { body } = await prospeoCall(
+    key,
     'https://api.prospeo.io/enrich-person',
     post({ 'X-KEY': key }, { ...(finds === 'phone' ? { enrich_mobile: true, only_verified_mobile: true } : {}), data }),
   );

@@ -5,8 +5,9 @@ import { AiKeyError, providers, type Turn } from '../src/ai/web-search/index.js'
 import { startLinkedin } from '../src/upwork/linkedin.service.js';
 import { checkSilentWatches, watchHooks } from '../src/upwork/watch.js';
 import { tokenHooks } from '../src/upwork/upwork-tokens.js';
+import { englishOfAnswer, forgetEnglish, translator } from '../src/upwork/translate.js';
 import { parseLinkedinAnswer, questionData, realProfile } from '../src/upwork/questions.js';
-import { createUser, request, type TestUser } from './helpers.js';
+import { createUser, keyOn, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
   const user = await createUser();
@@ -97,8 +98,12 @@ describe('Find LinkedIn', () => {
     vi.restoreAllMocks();
   });
 
-  const giveKey = (userId: string, service = 'openai') =>
-    prisma.userServiceKey.create({ data: { userId, service, keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234' } });
+  // The key, put on the searches (a key runs only where the user puts it).
+  const giveKey = async (userId: string) => {
+    const key = await prisma.userServiceKey.create({ data: { userId, service: 'openai', keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234' } });
+    await keyOn(userId, 'chatgpt', ['findPeople', 'contactAi']);
+    return key;
+  };
   const save = async (who: TestUser, data: Record<string, unknown> = {}) =>
     (await who.agent.post('/api/upwork/jobs').send({ jobs: [job(data)] }).expect(200)).body.jobs[0].id as string;
   const jobOf = async (id: string) => (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
@@ -133,6 +138,45 @@ describe('Find LinkedIn', () => {
     expect((await view(otherId, other)).people).toHaveLength(2);
     const stranger = await upworkUser();
     expect(JSON.stringify((await stranger.agent.get('/api/upwork/jobs').expect(200)).body)).not.toContain('jane-doe-4b2a1c');
+  });
+
+  it('shows a Chinese answer in English (romva translates it), keeps the original, and asks Google once', async () => {
+    forgetEnglish();
+    const asked: string[] = [];
+    const words: Record<string, string> = { 王忻怡: 'Wang Xinyi', 董事: 'Director', 溧阳市蓝橡网络信息科技有限公司: 'Liyang Lanxiang Network Information Technology Co., Ltd.' };
+    const real = translator.english;
+    translator.english = async (text) => {
+      asked.push(text);
+      return words[text] ?? null;
+    };
+    try {
+      await giveKey(user.id);
+      const id = await save(user);
+      replies.push(answerWith([person('王忻怡', 'https://www.linkedin.com/in/wang-xinyi-1a2b', { title: '董事', company: '溧阳市蓝橡网络信息科技有限公司' })]));
+      const seen = await find(id);
+      expect(seen.people[0]).toMatchObject({
+        name: 'Wang Xinyi',
+        title: 'Director',
+        company: 'Liyang Lanxiang Network Information Technology Co., Ltd.',
+        reason: 'same company and city',
+        original: { name: '王忻怡', title: '董事', company: '溧阳市蓝橡网络信息科技有限公司' },
+      });
+      // The list shows the English too; English text is never sent to Google.
+      const list = (await user.agent.get('/api/upwork/jobs').expect(200)).body.items[0];
+      expect(list.reach.person).toBe('Wang Xinyi');
+      expect(asked.sort()).toEqual(Object.keys(words).sort());
+      // Saved: Google is not asked again, even after a restart.
+      forgetEnglish();
+      expect((await view(id)).people[0].name).toBe('Wang Xinyi');
+      expect(asked).toHaveLength(3);
+      // The original stays saved: the searches use it.
+      const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id: await jobOf(id) } });
+      expect((row.people as Array<{ name: string }>)[0]!.name).toBe('王忻怡');
+    } finally {
+      translator.english = real;
+    }
+    expect(englishOfAnswer([[['Wang Xinyi', '王忻怡'], [' (Director)', '（董事）']], null, 'zh-CN'])).toBe('Wang Xinyi (Director)');
+    expect(englishOfAnswer(null)).toBeNull();
   });
 
   it('a job with only a name and a place: whoever the AI finds is "possible"', async () => {
@@ -189,6 +233,39 @@ describe('Find LinkedIn', () => {
     expect(me.body.keys.find((k: { service: string }) => k.service === 'openai').problem).toBe('The OpenAI API account has no credit left.');
   });
 
+  it('goes on with the next key when one has no credit or too many requests, and that key is the default after', async () => {
+    const first = await giveKey(user.id);
+    const second = await prisma.userServiceKey.create({
+      data: { userId: user.id, service: 'openai', keyEncrypted: encryptSecret('sk-test-5678'), last4: '5678', position: 1 },
+    });
+    const tried: string[] = [];
+    providers.chatgpt = {
+      ask: async (key) => {
+        tried.push(key.slice(-4));
+        if (key.endsWith('1234')) throw new AiKeyError('The OpenAI API account has no credit left.', 'credits');
+        return answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]);
+      },
+      check: async () => ({}),
+    };
+    const id = await save(user);
+    const seen = await find(id);
+    expect(seen.linkedin).toMatchObject({ status: 'found' });
+    expect(tried).toEqual(['1234', '5678']);
+    // The failed key went to the end: the next search starts with the one that worked.
+    const keys = await prisma.userServiceKey.findMany({ where: { userId: user.id, service: 'openai' }, orderBy: { position: 'asc' } });
+    expect(keys.map((k) => k.id)).toEqual([second.id, first.id]);
+    expect(keys[1]!.problem).toBe('The OpenAI API account has no credit left.');
+    const me = await user.agent.get('/api/upwork/me').expect(200);
+    const openai = me.body.keys.find((k: { service: string }) => k.service === 'openai');
+    expect(openai).toMatchObject({ id: second.id, last4: '5678' });
+    expect(openai.backups).toEqual([expect.objectContaining({ id: first.id, last4: '1234', problem: 'The OpenAI API account has no credit left.' })]);
+
+    // Every key failing: the last one's reason, and each noted.
+    providers.chatgpt = { ask: async () => { throw new AiKeyError('Too many requests to OpenAI now.', 'limited'); }, check: async () => ({}) };
+    const failed = await find(id, { again: true });
+    expect(failed.linkedin).toMatchObject({ status: 'failed', message: 'Too many requests to OpenAI now.' });
+  });
+
   it('uses the people found for another job of the same client, with no AI asked', async () => {
     await giveKey(user.id);
     replies.push(answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]));
@@ -199,9 +276,11 @@ describe('Find LinkedIn', () => {
     expect(questions).toHaveLength(1);
   });
 
-  it('needs an AI, and something to look for', async () => {
+  it('with no key on the method: asks in the window; and needs something to look for', async () => {
     const id = await save(user);
-    await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({}).expect(400);
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({}).expect(202);
+    expect(started.body.linkedin).toMatchObject({ service: 'chatgpt', via: 'tab' });
+    expect(questions).toHaveLength(0);
     const empty = await save(user, { description: '', clientName: null, clientCity: null, clientCountry: null });
     const seen = await find(empty);
     expect(seen.linkedin).toMatchObject({ status: 'need_info' });
@@ -245,6 +324,43 @@ describe('an AI in a new tab (betaU)', () => {
     expect(seen.linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'tab' });
     expect(seen.people[0]).toMatchObject({ name: 'Jane Doe', foundBy: 'Gemini' });
     await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: '{}' }).expect(409);
+  });
+
+  it('stops a running search: the window’s answer is refused after, and what was found before stays', async () => {
+    const admin = await upworkUser('ADMIN');
+    const user = await upworkUser();
+    const bearer = { Authorization: `Bearer ${await tokenFor(admin, user)}` };
+    const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job()] }).expect(200)).body.jobs[0].id as string;
+
+    // Find people in a window, stopped: nothing found before, so "failed: Stopped.", and no task for betaU.
+    const people = await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ ai: 'gemini' }).expect(202);
+    const stopped = await user.agent.post(`/api/upwork/jobs/${id}/search/stop`).send({ kind: 'linkedin' }).expect(200);
+    expect(stopped.body.linkedin).toMatchObject({ status: 'failed', message: 'Stopped.' });
+    expect((await request().get('/api/upwork/ai-tasks/next').set(bearer).expect(200)).body.task).toBeNull();
+    await request().post(`/api/upwork/ai-tasks/${people.body.task.id}/answer`).set(bearer).send({ answer: answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe')]) }).expect(409);
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.people).toEqual([]);
+
+    // A person's contact info, with an email found before: stopped, the email stays and it says "found".
+    const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+    await prisma.upworkJob.update({
+      where: { id: jobId },
+      data: {
+        people: [
+          {
+            id: 'sam', name: 'Sam Leon', title: 'Founder', company: null, linkedin: null, match: 'possible', foundBy: 'Gemini', right: false,
+            contact: { status: 'found', message: null, at: new Date().toISOString(), by: 'gemini:tab', info: { name: 'Sam Leon', email: 'hello@millennialcpa.tax', sources: ['Gemini'] } },
+          },
+        ],
+      },
+    });
+    const finding = await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({ service: 'chatgpt', personId: 'sam' }).expect(202);
+    expect(finding.body.people[0].contact).toMatchObject({ status: 'finding', service: 'chatgpt', via: 'tab' });
+    const after = await user.agent.post(`/api/upwork/jobs/${id}/search/stop`).send({ kind: 'contact', personId: 'sam' }).expect(200);
+    expect(after.body.people[0].contact).toMatchObject({ status: 'found', message: 'Stopped.', info: { email: 'hello@millennialcpa.tax' } });
+    await request().post(`/api/upwork/ai-tasks/${finding.body.task.id}/answer`).set(bearer).send({ answer: '{}' }).expect(409);
+    // Nothing running: nothing to stop.
+    await user.agent.post(`/api/upwork/jobs/${id}/search/stop`).send({ kind: 'contact', personId: 'sam' }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${id}/search/stop`).send({ kind: 'contact', personId: 'nobody' }).expect(404);
   });
 
   it('says why the tab could not ask, and gives the search up when betaU never takes it', async () => {

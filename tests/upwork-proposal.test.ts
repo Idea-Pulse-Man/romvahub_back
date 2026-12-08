@@ -1,0 +1,682 @@
+/**
+ * The Proposal tab (UPWORK-PROPOSAL-PLAN.md): the four steps, the chain, Out of
+ * date, Run all, Undo, betaU's window, and "a key runs only where the user puts
+ * it" (AI per method).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encryptSecret } from '../src/crypto/secret-box.js';
+import { prisma } from '../src/prisma.js';
+import { providers, type ApiChoice, type AskOptions, type Turn } from '../src/ai/web-search/index.js';
+import { capOf, routeFor } from '../src/upwork/methods.js';
+import { problemHooks } from '../src/upwork/problems.js';
+import { personOf } from '../src/upwork/proposal.service.js';
+import { pickedReference, proposalCheck, proposalQuestion, proposalResult, referenceItems, rulesClean, splitProposal } from '../src/upwork/proposal-text.js';
+
+const FIVE_WORKS = [
+  'Here are the closest:',
+  '1. **Sales dashboard** — https://github.com/me/dash',
+  '   Fits: a React dashboard for a sales team.',
+  '2. Shop admin — https://example.com/shop.',
+  '   Fits: charts and tables.',
+  '3) CRM sync (https://example.com/crm)',
+  '4. Invoice app — https://example.com/invoice',
+  '5. Landing page — no link',
+].join('\n');
+
+// A mobile-app job's answer (the user's sample, 2026-12-07): live apps, each with its website and both stores.
+const LIVE_APPS = [
+  '1. Ark — Christian Dating (USA)',
+  '',
+  'Website: https://www.arkdating.app/',
+  '',
+  'Google Play: https://play.google.com/store/apps/details?id=app.ark.dating',
+  '',
+  'Apple App Store: https://apps.apple.com/us/app/ark-christian-dating-app/id1671028117',
+  '',
+  '2. **SALT — Christian Dating (UK)**',
+  '- **Website:** [be-salt.com](https://www.be-salt.com/)',
+  '- Google Play: https://play.google.com/store/apps/details?id=com.besalt.app',
+  'Why: the same swipe-and-match flow.',
+].join('\n');
+
+describe('step 1: live products from the web', () => {
+  it('reads a mobile app’s website and store links, each with its label', () => {
+    const items = referenceItems(LIVE_APPS);
+    expect(items.map((item) => [item.n, item.title, item.link])).toEqual([
+      [1, 'Ark — Christian Dating (USA)', 'https://www.arkdating.app/'],
+      [2, 'SALT — Christian Dating (UK)', 'https://www.be-salt.com/'],
+    ]);
+    expect(items[0]!.links).toEqual([
+      { label: 'Website', url: 'https://www.arkdating.app/' },
+      { label: 'Google Play', url: 'https://play.google.com/store/apps/details?id=app.ark.dating' },
+      { label: 'Apple App Store', url: 'https://apps.apple.com/us/app/ark-christian-dating-app/id1671028117' },
+    ]);
+    expect(items[1]!.links.map((link) => link.label)).toEqual(['Website', 'Google Play']);
+    expect(items[1]!.text).toContain('Why: the same swipe-and-match flow.');
+  });
+});
+
+describe('step 1: five works to tick', () => {
+  it('reads each numbered work with its title and link', () => {
+    const items = referenceItems(FIVE_WORKS);
+    expect(items.map((item) => [item.n, item.title, item.link])).toEqual([
+      [1, 'Sales dashboard', 'https://github.com/me/dash'],
+      [2, 'Shop admin', 'https://example.com/shop'],
+      [3, 'CRM sync', 'https://example.com/crm'],
+      [4, 'Invoice app', 'https://example.com/invoice'],
+      [5, 'Landing page — no link', null],
+    ]);
+    expect(items[0]!.text).toBe('1. **Sales dashboard** — https://github.com/me/dash\n   Fits: a React dashboard for a sales team.');
+    expect(items[2]!.links).toEqual([{ label: 'Link', url: 'https://example.com/crm' }]);
+    expect(pickedReference(FIVE_WORKS, null)).toBe(items[0]!.text);
+    expect(pickedReference(FIVE_WORKS, [2, 4])).toBe('2. Shop admin — https://example.com/shop.\n   Fits: charts and tables.\n\n4. Invoice app — https://example.com/invoice');
+    expect(pickedReference('None of my projects fits.', [1])).toBe('None of my projects fits.');
+    expect(referenceItems('None fits.')).toEqual([]);
+  });
+});
+import { createUser, keyOn, request, type TestUser } from './helpers.js';
+
+async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
+  const user = await createUser();
+  await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: level } });
+  await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
+  return user;
+}
+
+let n = 0;
+function job(overrides: Record<string, unknown> = {}) {
+  n += 1;
+  return {
+    upworkId: `~03${String(n).padStart(16, '0')}`,
+    url: `https://www.upwork.com/jobs/~03${String(n).padStart(16, '0')}`,
+    title: 'React developer for a sales dashboard',
+    description: 'We need a React dashboard for our sales team. Please share relevant references from similar projects.',
+    clientName: 'Justin',
+    clientCity: 'Atlanta',
+    clientCountry: 'United States',
+    ...overrides,
+  };
+}
+
+const openAiKey = (userId: string, extra: Record<string, unknown> = {}) =>
+  prisma.userServiceKey.create({ data: { userId, service: 'openai', keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234', ...extra } });
+
+describe('the proposal’s words (no AI)', () => {
+  it('reads the result between the markers, without fences or quotes', () => {
+    expect(proposalResult('Sure!\n===BEGIN===\nHi Justin,\n\nI built…\n===END===\nHope it helps')).toBe('Hi Justin,\n\nI built…');
+    expect(proposalResult('===BEGIN===\n```\nThe text\n```\n===END===')).toBe('The text');
+    expect(proposalResult('"Just the text"')).toBe('Just the text');
+    expect(proposalResult('===BEGIN===\n\n===END===')).toBe('');
+  });
+
+  it('the free check finds contact info, other links, placeholders, AI words, em dashes, repeats and caps', () => {
+    const text =
+      'Hi Justin. I can delve into this — fast. Email me at jane@example.com or call +1 404 555 0100. ' +
+      'See https://github.com/jane/dash and https://evil.example.com. I will finish in X days [Your name]. ' +
+      'I can start on your dashboard today. I can start on your dashboard today. THIS IS URGENT NOW.';
+    const check = proposalCheck(text, ['https://github.com/jane/dash']);
+    const kinds = check.issues.map((issue) => issue.kind);
+    expect(kinds).toEqual(expect.arrayContaining(['contact', 'link', 'placeholder', 'ai', 'dash', 'repeat', 'caps']));
+    const link = check.issues.find((issue) => issue.kind === 'link')!;
+    expect(link.count).toBe(1);
+    const [from, to] = link.ranges[0]!;
+    expect(text.slice(from, to)).toContain('evil.example.com');
+    expect(check.limit).toBe(5000);
+    expect(proposalCheck('A clean short proposal about the dashboard.').issues).toEqual([]);
+  });
+
+  it('step 2 gets the picked person’s name, role and company only; a possible one only the company', () => {
+    const people = [
+      { id: 'p1', name: 'Jane Doe', title: 'CEO', company: 'Acme', match: 'strong', right: true, reason: '', foundBy: 'ChatGPT', linkedin: 'https://www.linkedin.com/in/jane', contact: { status: 'found', info: { email: 'jane@acme.com' } } },
+    ];
+    expect(personOf(people as never)).toEqual({ name: 'Jane Doe', title: 'CEO', company: 'Acme' });
+    expect(personOf([{ ...people[0], match: 'possible' }] as never)).toEqual({ name: null, title: null, company: 'Acme' });
+    expect(personOf([{ ...people[0], right: false }] as never)).toBeNull();
+    // A weak match (Prospeo doubts the LinkedIn is them): the company only, never their name.
+    const weak = 'Prospeo says this LinkedIn is Nash Ogden at TargetBay, not Factual Minds. It may be another person.';
+    expect(personOf([{ ...people[0], weak }] as never)).toEqual({ name: null, title: null, company: 'Acme' });
+    // No company on the card: the job's client company, not the one Prospeo named.
+    expect(personOf([{ ...people[0], weak, company: null }] as never, 'Factual Minds')).toEqual({ name: null, title: null, company: 'Factual Minds' });
+    const question = proposalQuestion(2, 'Write it.', {
+      job: { title: 'T', description: 'D', skills: [], pay: null, category: null, experience: null, duration: null, workload: null, location: null },
+      person: personOf(people as never),
+      reference: 'Project A',
+    });
+    expect(question).toContain('### Who I write to\nName: Jane Doe\nRole: CEO\nCompany: Acme');
+    expect(question).not.toContain('jane@acme.com');
+    expect(question).not.toContain('linkedin');
+  });
+
+  const JOB = { title: 'T', description: 'D', skills: [], pay: null, category: null, experience: null, duration: null, workload: null, location: null };
+
+  it('step 2 answers the screening questions after the proposal; steps 3–4 keep their frame', () => {
+    const question = proposalQuestion(2, 'Write it.', { job: JOB, reference: 'A', questions: ['Describe your recent experience with React.', 'Can you start this week?'] });
+    expect(question).toContain('### The job\'s screening questions\nQ1: Describe your recent experience with React.\nQ2: Can you start this week?');
+    expect(question).toContain('The job also asks 2 screening questions');
+    expect(proposalQuestion(2, 'Write it.', { job: JOB, reference: 'A', questions: [] })).not.toContain('screening');
+    const text = 'Hi Justin,\n\nI built a dashboard.\n\n### Screening questions\nQ1: Describe your recent experience with React.\nFive years of React.\n\nQ2: Can you start this week?\nYes, Monday.';
+    expect(splitProposal(text)).toEqual({
+      letter: 'Hi Justin,\n\nI built a dashboard.',
+      answers: [
+        { n: 1, question: 'Describe your recent experience with React.', answer: 'Five years of React.' },
+        { n: 2, question: 'Can you start this week?', answer: 'Yes, Monday.' },
+      ],
+    });
+    expect(splitProposal('Just a letter.')).toEqual({ letter: 'Just a letter.', answers: [] });
+    expect(proposalQuestion(3, 'Rewrite.', { job: JOB, before: text })).toContain('Keep the line "### Screening questions"');
+    expect(proposalQuestion(3, 'Rewrite.', { job: JOB, before: 'No answers.' })).not.toContain('Keep the line');
+    // Step 3 that does step 4 too: both prompts, and the links step 4 may keep.
+    const joined = proposalQuestion(3, 'Rewrite.', { job: JOB, before: 'x', with4: { prompt: 'Clean it.', allowedLinks: ['https://a.dev'] } });
+    expect(joined.startsWith('Rewrite.\n\nThen, in the same answer: Clean it.')).toBe(true);
+    expect(joined).toContain('### Links I may keep\nhttps://a.dev');
+    // The length is the cover letter's; a question's own words are not checked.
+    const long = `${'word '.repeat(900)}\n\n### Screening questions\nQ1: How do you leverage robust tools?\n${'answer '.repeat(400)}`;
+    const check = proposalCheck(long);
+    expect(check.chars).toBeLessThan(5000);
+    expect(check.issues.map((i) => i.label)).not.toContain('“leverage”');
+  });
+
+  it('the free check knows more template phrases', () => {
+    const labels = proposalCheck('I came across your job post and I am excited to ensure a robust result.').issues.map((i) => i.label);
+    expect(labels).toEqual(expect.arrayContaining(['“I came across your job post”', '“I am excited / passionate”', '“ensure”', '“robust”']));
+  });
+
+  it('the spam clean by rules: contact sentences, other links, repeats, em dashes and caps out; the rest word for word', () => {
+    const text = [
+      'Hi Justin, I read your post about the dashboard — and I can help.',
+      'Email me at jane@example.com for details. You can also reach me on WhatsApp.',
+      'I built a similar one: https://github.com/jane/dash. See https://evil.example.com.',
+      'My old site (mysite.io) has more of my React work for sales teams.',
+      'I can start on your dashboard today. I can start on your dashboard today.',
+      'THIS IS VERY URGENT NOW for the API.',
+      '',
+      '### Screening questions',
+      'Q1: Can you start — this week?',
+      'Yes — Monday. Call me on Skype.',
+    ].join('\n');
+    const { text: out, changes } = rulesClean(text, ['https://github.com/jane/dash']);
+    expect(out).toBe(
+      [
+        'Hi Justin, I read your post about the dashboard, and I can help.',
+        'I built a similar one: https://github.com/jane/dash.',
+        'My old site has more of my React work for sales teams.',
+        'I can start on your dashboard today.',
+        'This is very urgent now for the API.',
+        '',
+        '### Screening questions',
+        'Q1: Can you start — this week?',
+        'Yes, Monday.',
+      ].join('\n'),
+    );
+    expect(changes).toEqual(['3 sentences with contact info', '2 links', '1 repeated sentence', '2 em dashes', 'ALL CAPS']);
+    expect(rulesClean('A clean proposal.').changes).toEqual([]);
+  });
+});
+
+describe('AI per method: a key runs only where the user puts it', () => {
+  let user: TestUser;
+  beforeEach(async () => {
+    user = await upworkUser();
+  });
+
+  it('every method uses the window until its key is put on it', async () => {
+    await openAiKey(user.id);
+    expect(await routeFor(user.id, 'findPeople')).toMatchObject({ site: 'chatgpt', via: 'tab', key: null });
+    expect(await routeFor(user.id, 'proposal2')).toMatchObject({ site: 'chatgpt', via: 'tab', key: null });
+    await keyOn(user.id, 'chatgpt', ['proposal2']);
+    expect(await routeFor(user.id, 'proposal2')).toMatchObject({ via: 'api', key: expect.objectContaining({ kind: 'own' }) });
+    // The other methods stay in the window.
+    expect(await routeFor(user.id, 'findPeople')).toMatchObject({ via: 'tab' });
+    expect(await routeFor(user.id, 'proposal3')).toMatchObject({ via: 'tab' });
+    const me = await user.agent.get('/api/upwork/me').expect(200);
+    expect(me.body.methods.proposal2).toMatchObject({ site: 'chatgpt', via: 'key', key: { last4: '1234', kind: 'own' }, fellBack: null });
+    expect(me.body.methods.proposal3).toMatchObject({ via: 'window', key: null });
+  });
+
+  it('a key an admin shares is never used unless picked', async () => {
+    const admin = await upworkUser('ADMIN');
+    const shared = await openAiKey(admin.id, { shareWith: 'upwork' });
+    // Set to "key" with no key of the user's own: nothing paid runs.
+    await keyOn(user.id, 'chatgpt', ['proposal1']);
+    expect(await routeFor(user.id, 'proposal1')).toMatchObject({ via: 'tab', fellBack: 'gone' });
+    // Picked on the method: used.
+    await user.agent.put('/api/upwork/me/methods').send({ proposal1: { via: 'key', keyId: shared.id } }).expect(200);
+    expect(await routeFor(user.id, 'proposal1')).toMatchObject({ via: 'api', key: expect.objectContaining({ id: shared.id, kind: 'provided' }) });
+    // A key the user may not use is refused.
+    const stranger = await upworkUser();
+    const theirs = await openAiKey(stranger.id);
+    await user.agent.put('/api/upwork/me/methods').send({ proposal1: { via: 'key', keyId: theirs.id } }).expect(400);
+  });
+
+  it('a removed key goes back to the window', async () => {
+    const key = await openAiKey(user.id);
+    await user.agent.put('/api/upwork/me/methods').send({ proposal2: { site: 'chatgpt', via: 'key', keyId: key.id } }).expect(200);
+    expect(await routeFor(user.id, 'proposal2')).toMatchObject({ via: 'api' });
+    await user.agent.delete('/api/upwork/me/keys/openai').expect(204);
+    expect(await routeFor(user.id, 'proposal2')).toMatchObject({ via: 'tab', key: null, fellBack: 'gone' });
+    const me = await user.agent.get('/api/upwork/me/methods').expect(200);
+    expect(me.body.methods.proposal2).toMatchObject({ via: 'key', key: null, fellBack: 'gone' });
+  });
+
+  it('another AI for a method starts in the window; the quick find can be off', async () => {
+    await openAiKey(user.id);
+    await keyOn(user.id, 'chatgpt', ['proposal3']);
+    const saved = await user.agent.put('/api/upwork/me/methods').send({ proposal3: { site: 'claude' } }).expect(200);
+    expect(saved.body.methods.proposal3).toMatchObject({ site: 'claude', via: 'window', keyId: null });
+    await user.agent.put('/api/upwork/me/methods').send({ proposal3: { site: 'off' } }).expect(400);
+    await user.agent.put('/api/upwork/me/methods').send({ quickFind: { site: 'off' } }).expect(200);
+    expect(await routeFor(user.id, 'quickFind')).toBeNull();
+    // The searches' AI is also kept in the old columns older pages read.
+    await user.agent.put('/api/upwork/me/methods').send({ findPeople: { site: 'grok' } }).expect(200);
+    expect((await user.agent.get('/api/upwork/me').expect(200)).body).toMatchObject({ preferredAi: 'grok', quickFind: 'off' });
+  });
+
+  it('the monthly cap: runs are counted, and at the cap the method asks in the window (one Telegram line)', async () => {
+    const alerts: Array<[string, string]> = [];
+    const before = problemHooks.failed;
+    problemHooks.failed = async (_userId, problem, name) => {
+      alerts.push([problem, name]);
+    };
+    try {
+      const key = await openAiKey(user.id);
+      await keyOn(user.id, 'chatgpt', ['proposal4']);
+      await user.agent.put('/api/upwork/me/keys/openai/cap').send({ monthlyCap: 2 }).expect(200);
+      await prisma.upworkKeyUse.create({ data: { keyId: key.id, userId: user.id, method: 'proposal4', month: new Date().toISOString().slice(0, 7), runs: 2 } });
+      expect(await capOf(key.id)).toEqual({ cap: 2, runs: 2, reached: true });
+      expect(await routeFor(user.id, 'proposal4')).toMatchObject({ via: 'tab', fellBack: 'cap' });
+      expect(alerts).toEqual([['key cap', expect.stringMatching(/^openai · 2 runs \(\w+\)$/)]]);
+      // Picked for one run at the cap: refused, with the reason.
+      await expect(routeFor(user.id, 'proposal4', { via: 'api' })).rejects.toThrow(/used its 2 runs/);
+      const uses = await user.agent.get('/api/upwork/me/key-uses').expect(200);
+      expect(uses.body.keys).toEqual([expect.objectContaining({ id: key.id, monthlyCap: 2, runs: 2, mine: { proposal4: 2 } })]);
+      await user.agent.put('/api/upwork/me/keys/openai/cap').send({ monthlyCap: null }).expect(200);
+      expect(await routeFor(user.id, 'proposal4')).toMatchObject({ via: 'api' });
+    } finally {
+      problemHooks.failed = before;
+    }
+  });
+});
+
+describe('the Proposal tab', () => {
+  let user: TestUser;
+  let asked: Array<{ turns: Turn[]; choice?: ApiChoice; options?: AskOptions }>;
+  let replies: string[];
+
+  beforeEach(async () => {
+    user = await upworkUser();
+    asked = [];
+    replies = [];
+    providers.chatgpt = {
+      ask: async (_key, turns, _level, choice, options) => {
+        asked.push({ turns, choice, options });
+        return replies.shift() ?? `===BEGIN===\nText ${asked.length}\n===END===`;
+      },
+      check: async () => ({}),
+    };
+  });
+  afterEach(() => {
+    delete providers.chatgpt;
+    vi.restoreAllMocks();
+  });
+
+  const save = async (who: TestUser = user, data: Record<string, unknown> = {}) =>
+    (await who.agent.post('/api/upwork/jobs').send({ jobs: [job(data)] }).expect(200)).body.jobs[0].id as string;
+  const proposalOf = async (id: string, who: TestUser = user) => (await who.agent.get(`/api/upwork/jobs/${id}/proposal`).expect(200)).body;
+  const settle = async (id: string) =>
+    vi.waitFor(
+      async () => {
+        const seen = await proposalOf(id);
+        expect(seen.steps.some((step: { status: string }) => step.status === 'working')).toBe(false);
+        expect(seen.runAll).toBe(false);
+      },
+      { timeout: 5000, interval: 30 },
+    );
+  const onKeys = async () => {
+    await openAiKey(user.id);
+    await keyOn(user.id, 'chatgpt', ['proposal1', 'proposal2', 'proposal3', 'proposal4']);
+  };
+
+  it('chains the steps on a key: each from the one before, steps 2–4 without web search', async () => {
+    await onKeys();
+    await user.agent.put('/api/upwork/me/portfolio').send({ items: [{ title: 'Sales dashboard', link: 'https://github.com/me/dash', description: 'React + charts', skills: ['React'] }] }).expect(200);
+    const id = await save();
+    const empty = await proposalOf(id);
+    expect(empty).toMatchObject({ mine: true, runAll: false, final: null, portfolioCount: 1 });
+    expect(empty.steps.map((s: { step: number; blocked: boolean }) => [s.step, s.blocked])).toEqual([[1, false], [2, true], [3, true], [4, true]]);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(400);
+
+    replies.push('===BEGIN===\n1. Sales dashboard https://github.com/me/dash\n===END===');
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
+    expect(started.body.task).toBeNull();
+    await settle(id);
+    let seen = await proposalOf(id);
+    expect(seen.steps[0]).toMatchObject({ text: '1. Sales dashboard https://github.com/me/dash', status: 'done', via: 'api', site: 'chatgpt', version: 1 });
+    // Step 1 always searches the web for reference solutions; the question has the job, never the portfolio.
+    expect(asked[0]!.options).toEqual({ webSearch: true });
+    expect(asked[0]!.turns[0]!.text).toContain('### The job');
+    expect(asked[0]!.turns[0]!.text).not.toContain('portfolio');
+
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/note`).send({ note: 'Say I can start Monday.' }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
+    await settle(id);
+    const question2 = asked[1]!.turns[0]!.text;
+    expect(question2).toContain('### Reference solutions from the web (step 1)\nOther people’s work, found on the web, for ideas only: never say or suggest I built them.\n1. Sales dashboard');
+    expect(question2).toContain('### My note for this proposal\nSay I can start Monday.');
+    expect(question2).not.toContain('### Who I write to');
+    expect(asked[1]!.options).toEqual({ webSearch: false });
+
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/3/generate`).send({}).expect(200);
+    await settle(id);
+    replies.push('===BEGIN===\nFinal text, email me at a@b.com\n===END===');
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({}).expect(200);
+    await settle(id);
+    seen = await proposalOf(id);
+    expect(asked[3]!.turns[0]!.text).toContain('### Links I may keep\nhttps://github.com/me/dash');
+    expect(seen.final).toBe('Final text, email me at a@b.com');
+    expect(seen.steps[3].check.issues.map((i: { kind: string }) => i.kind)).toContain('contact');
+    expect(seen.steps.every((s: { outOfDate: boolean }) => !s.outOfDate)).toBe(true);
+
+    // Step 1 again: the steps after it are out of date, and kept.
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
+    await settle(id);
+    seen = await proposalOf(id);
+    expect(seen.steps.map((s: { outOfDate: boolean }) => s.outOfDate)).toEqual([false, true, false, false]);
+    expect(seen.steps[1].text).toBeTruthy();
+
+    // Runs are counted per method.
+    const uses = await user.agent.get('/api/upwork/me/key-uses').expect(200);
+    expect(uses.body.keys[0].mine).toEqual({ proposal1: 2, proposal2: 1, proposal3: 1, proposal4: 1 });
+  });
+
+  it('Run all runs every empty or out-of-date step in order, and stops at a failure', async () => {
+    await onKeys();
+    const id = await save();
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
+    await settle(id);
+    let seen = await proposalOf(id);
+    expect(seen.steps.map((s: { text: string }) => s.text)).toEqual(['Text 1', 'Text 2', 'Text 3', 'Text 4']);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(400);
+
+    // A hand edit of step 2: steps 3 and 4 run again; 1 and 2 stay.
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'My own step 2' }).expect(200);
+    seen = await proposalOf(id);
+    expect(seen.steps[1]).toMatchObject({ text: 'My own step 2', via: 'hand', undo: 1 });
+    expect(seen.steps[2].outOfDate).toBe(true);
+    replies.push('===BEGIN===\nStep 3 from my text\n===END===', '===BEGIN===\n\n===END===', '===BEGIN===\n===END===');
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
+    await settle(id);
+    seen = await proposalOf(id);
+    expect(asked[4]!.turns[0]!.text).toContain('### The proposal to rewrite\nMy own step 2');
+    expect(seen.steps[2]).toMatchObject({ text: 'Step 3 from my text', outOfDate: false });
+    // Step 4 answered nothing twice: failed, its old text kept, Run all off.
+    expect(asked[5]!.turns).toHaveLength(1);
+    expect(asked[6]!.turns.map((t) => t.role)).toEqual(['user', 'assistant', 'user']);
+    expect(seen.steps[3]).toMatchObject({ status: 'failed', text: 'Text 4', outOfDate: true });
+    expect(seen.runAll).toBe(false);
+
+    // Undo: the text before comes back.
+    const undone = await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/undo`).send({}).expect(200);
+    expect(undone.body.steps[1]).toMatchObject({ text: 'Text 2', via: 'api', undo: 0 });
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/undo`).send({}).expect(400);
+  });
+
+  it('in betaU’s window: a task for the step, without web search, and the answer is the step’s text', async () => {
+    const admin = await upworkUser('ADMIN');
+    const token = (await admin.agent.post('/api/upwork/tokens').send({ userId: user.id }).expect(201)).body.token as string;
+    const bearer = { Authorization: `Bearer ${token}` };
+    const id = await save();
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'My references, typed' }).expect(200);
+
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
+    const task = started.body.task as { id: string; site: string };
+    expect(task.site).toBe('chatgpt');
+    expect(started.body.steps[1]).toMatchObject({ status: 'waiting', task: { id: task.id, auto: false } });
+    // Asked again while it runs: refused.
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(409);
+
+    const read = await request().get(`/api/upwork/ai-tasks/${task.id}`).set(bearer).expect(200);
+    expect(read.body).toMatchObject({ kind: 'proposal', step: 2, webSearch: false, choice: { model: 'GPT-6.2 Sol', effort: 'medium' } });
+    expect(read.body.question).toContain('My references, typed');
+    expect((await proposalOf(id)).steps[1].status).toBe('working');
+
+    const again = await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: '===BEGIN===\n===END===' }).expect(200);
+    expect(again.body).toMatchObject({ again: true });
+    const done = await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: '===BEGIN===\nHi Justin, …\n===END===' }).expect(200);
+    expect(done.body).toMatchObject({ done: true });
+    expect((await proposalOf(id)).steps[1]).toMatchObject({ text: 'Hi Justin, …', status: 'done', via: 'tab', model: 'GPT-6.2 Sol' });
+    expect(asked).toHaveLength(0);
+  });
+
+  it('Run all in the window: the later steps wait for betaU by themselves; Stop ends it', async () => {
+    const admin = await upworkUser('ADMIN');
+    const token = (await admin.agent.post('/api/upwork/tokens').send({ userId: user.id }).expect(201)).body.token as string;
+    const bearer = { Authorization: `Bearer ${token}` };
+    const id = await save();
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
+    const first = started.body.task.id as string;
+    await request().get(`/api/upwork/ai-tasks/${first}`).set(bearer).expect(200);
+    await request().post(`/api/upwork/ai-tasks/${first}/answer`).set(bearer).send({ answer: '===BEGIN===\nRefs\n===END===' }).expect(200);
+    const seen = await proposalOf(id);
+    expect(seen.runAll).toBe(true);
+    expect(seen.steps[1]).toMatchObject({ status: 'waiting', task: expect.objectContaining({ auto: true }) });
+    const next = await request().get('/api/upwork/ai-tasks/next').set(bearer).expect(200);
+    expect(next.body.task).toMatchObject({ id: seen.steps[1].task.id, auto: true });
+
+    const stopped = await user.agent.post(`/api/upwork/jobs/${id}/proposal/stop`).send({}).expect(200);
+    expect(stopped.body.runAll).toBe(false);
+    expect(stopped.body.steps[1]).toMatchObject({ status: 'idle', message: 'Stopped.', task: null });
+    // The stopped task's late answer changes nothing.
+    await request().post(`/api/upwork/ai-tasks/${seen.steps[1].task.id}/answer`).set(bearer).send({ answer: 'late' }).expect(409);
+    expect((await proposalOf(id)).steps[1].text).toBeNull();
+  });
+
+  it('a failed window run: the step says why; an admin reads another user’s proposal but cannot change it', async () => {
+    const admin = await upworkUser('ADMIN');
+    const token = (await admin.agent.post('/api/upwork/tokens').send({ userId: user.id }).expect(201)).body.token as string;
+    const id = await save();
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
+    await request().post(`/api/upwork/ai-tasks/${started.body.task.id}/failed`).set({ Authorization: `Bearer ${token}` }).send({ reason: 'ChatGPT is signed out.' }).expect(204);
+    expect((await proposalOf(id)).steps[0]).toMatchObject({ status: 'failed', message: 'ChatGPT is signed out.' });
+
+    const read = await proposalOf(id, admin);
+    expect(read.mine).toBe(false);
+    await admin.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'x' }).expect(403);
+    await admin.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(403);
+    const stranger = await upworkUser();
+    await stranger.agent.get(`/api/upwork/jobs/${id}/proposal`).expect(404);
+  });
+
+  it('step 1 lists 5 solutions from the web; the best match is ticked, the user ticks one or two, and only those reach step 2', async () => {
+    await onKeys();
+    const id = await save();
+    replies.push(`===BEGIN===\n${FIVE_WORKS}\n===END===`);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
+    await settle(id);
+    expect(asked[0]!.turns[0]!.text).toContain('Search the web for the 5 live products');
+    expect(asked[0]!.turns[0]!.text).toContain('Write each product as a numbered item');
+    let seen = await proposalOf(id);
+    expect(seen.steps[0].items).toHaveLength(5);
+    expect(seen.steps[0].picked).toEqual([1]);
+    expect(seen.steps[1].items).toBeUndefined();
+
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
+    await settle(id);
+    expect(asked[1]!.turns[0]!.text).toContain('1. **Sales dashboard**');
+    expect(asked[1]!.turns[0]!.text).not.toContain('Invoice app');
+
+    // Ticking changes step 1 for the steps after it.
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [] }).expect(400);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [9] }).expect(400);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [1, 2, 3] }).expect(400);
+    const ticked = await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [3, 1] }).expect(200);
+    expect(ticked.body.steps[0]).toMatchObject({ picked: [1, 3], undo: 0 });
+    expect(ticked.body.steps[1].outOfDate).toBe(true);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
+    await settle(id);
+    const question = asked[2]!.turns[0]!.text;
+    expect(question).toContain('1. **Sales dashboard**');
+    expect(question).toContain('3) CRM sync');
+    expect(question).not.toContain('Shop admin');
+    expect(question).not.toContain('Invoice app');
+    seen = await proposalOf(id);
+    expect(seen.steps[1].outOfDate).toBe(false);
+
+    // A new step 1: the best match is ticked again.
+    replies.push(`===BEGIN===\n${FIVE_WORKS}\n===END===`);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
+    await settle(id);
+    expect((await proposalOf(id)).steps[0].picked).toEqual([1]);
+  });
+
+  it('prompts: one’s own per step, Reset to default; and they reach the question', async () => {
+    await onKeys();
+    const saved = await user.agent.put('/api/upwork/me/prompts').send({ '1': 'Pick ONE project only.' }).expect(200);
+    expect(saved.body.prompts['1']).toEqual({ text: 'Pick ONE project only.', custom: true });
+    expect(saved.body.prompts['2'].custom).toBe(false);
+    const id = await save();
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
+    await settle(id);
+    expect(asked[0]!.turns[0]!.text.startsWith('Pick ONE project only.')).toBe(true);
+    const reset = await user.agent.put('/api/upwork/me/prompts').send({ '1': null }).expect(200);
+    expect(reset.body.prompts['1'].custom).toBe(false);
+    await user.agent.put('/api/upwork/me/portfolio').send({ items: [{ title: 'X', link: 'not a link' }] }).expect(400);
+  });
+
+  it('out of date when the note, the prompt or the portfolio changes, and says why; Run all runs it again', async () => {
+    await onKeys();
+    const id = await save();
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
+    await settle(id);
+    expect((await proposalOf(id)).steps.every((s: { outOfDate: boolean }) => !s.outOfDate)).toBe(true);
+
+    let seen = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/note`).send({ note: 'Say I can start Monday.' }).expect(200)).body;
+    expect(seen.steps[1]).toMatchObject({ outOfDate: true, staleWhy: ['your note changed'] });
+    expect(seen.steps.map((s: { outOfDate: boolean }) => s.outOfDate)).toEqual([false, true, false, false]);
+    expect(seen.finalWarnings).toEqual(['Step 2 is out of date: your note changed.']);
+
+    await user.agent.put('/api/upwork/me/prompts').send({ '1': 'Find two solutions.', '3': 'Rewrite it plainly.' }).expect(200);
+    await user.agent.put('/api/upwork/me/portfolio').send({ items: [{ title: 'New work', link: 'https://new.dev' }] }).expect(200);
+    seen = await proposalOf(id);
+    // Step 1 is from the web: the portfolio is not what it is made from (2026-12-07).
+    expect(seen.steps[0].staleWhy).toEqual(['its prompt changed']);
+    expect(seen.steps[2].staleWhy).toEqual(['its prompt changed']);
+    expect(seen.steps[3].staleWhy).toEqual(['your portfolio’s links changed']);
+
+    // Run all: step 1 first (out of date), then every step after it.
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
+    await settle(id);
+    seen = await proposalOf(id);
+    expect(asked).toHaveLength(8);
+    expect(seen.steps.every((s: { outOfDate: boolean }) => !s.outOfDate)).toBe(true);
+    expect(seen.finalWarnings).toEqual([]);
+    // Undo brings back the old text and what it was made from: out of date again.
+    const undone = await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/undo`).send({}).expect(200);
+    expect(undone.body.steps[1].staleWhy).toEqual(expect.arrayContaining(['step 1 changed', 'your note changed']));
+  });
+
+  it('step 4 by romva’s rules by default: free, at once, no AI; Run all ends with it', async () => {
+    const id = await save();
+    await user.agent.put('/api/upwork/me/portfolio').send({ items: [{ title: 'Dash', link: 'https://github.com/me/dash' }] }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'Refs' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Draft' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/3`).send({ text: 'Hi Justin — I built https://github.com/me/dash. Email me at me@x.com. See evil.com.' }).expect(200);
+    const methods = await user.agent.get('/api/upwork/me/methods').expect(200);
+    expect(methods.body.methods.proposal4.clean).toBe('rules');
+
+    const done = await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({}).expect(200);
+    expect(done.body.task).toBeNull();
+    expect(done.body.steps[3]).toMatchObject({
+      text: 'Hi Justin, I built https://github.com/me/dash.',
+      status: 'done',
+      via: 'rules',
+      message: 'Cleaned: 1 sentence with contact info, 1 link, 1 em dash.',
+      outOfDate: false,
+    });
+    expect(done.body).toMatchObject({ final: 'Hi Justin, I built https://github.com/me/dash.', finalStep: 4, finalWarnings: [], clean: 'rules' });
+    expect(asked).toHaveLength(0);
+
+    // Run all after a new step 3: step 4 by the rules, and Run all is over.
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/3`).send({ text: 'New text — here.' }).expect(200);
+    const run = await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
+    expect(run.body).toMatchObject({ runAll: false, task: null });
+    expect(run.body.steps[3]).toMatchObject({ text: 'New text, here.', via: 'rules' });
+
+    // An AI picked for one run from ▾: the window.
+    const once = await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({ site: 'chatgpt', via: 'tab' }).expect(200);
+    expect(once.body.task).toMatchObject({ site: 'chatgpt' });
+  });
+
+  it('Run all that cannot start a step marks it failed, not done', async () => {
+    const id = await save();
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'Refs' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Draft' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/3`).send({ text: 'A fine text.' }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({}).expect(200);
+    // Step 3 on a key answers only contact info: the rules of step 4 would leave nothing.
+    await openAiKey(user.id);
+    await keyOn(user.id, 'chatgpt', ['proposal3']);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Draft, edited' }).expect(200);
+    replies.push('===BEGIN===\nEmail me at me@x.com.\n===END===');
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
+    await settle(id);
+    const seen = await proposalOf(id);
+    expect(seen.runAll).toBe(false);
+    expect(seen.steps[2].text).toBe('Email me at me@x.com.');
+    expect(seen.steps[3]).toMatchObject({ status: 'failed', text: 'A fine text.', outOfDate: true });
+    expect(seen.steps[3].message).toMatch(/Nothing would be left/);
+    expect(seen.finalWarnings).toEqual(expect.arrayContaining(['Step 4 is out of date: step 3 changed.']));
+  });
+
+  it('“In step 3’s run”: step 3 asks both prompts, and step 4 is made from its answer', async () => {
+    await onKeys();
+    await user.agent.put('/api/upwork/me/methods').send({ proposal4: { clean: 'with3' } }).expect(200);
+    const id = await save();
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'Refs' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Draft' }).expect(200);
+    replies.push('===BEGIN===\nHi Justin — rewritten and clean.\n===END===');
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
+    await settle(id);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.turns[0]!.text).toContain('Then, in the same answer: Remove anything Upwork or the client could see as spam');
+    const seen = await proposalOf(id);
+    expect(seen.steps[2]).toMatchObject({ text: 'Hi Justin — rewritten and clean.', via: 'api' });
+    expect(seen.steps[3]).toMatchObject({ text: 'Hi Justin, rewritten and clean.', via: 'with3', site: 'chatgpt', outOfDate: false });
+    expect(seen.steps[3].message).toMatch(/^Made in step 3’s run \(both prompts\); then cleaned: 1 em dash\.$/);
+    expect(seen.runAll).toBe(false);
+  });
+
+  it('screening questions: saved from betaU, answered by step 2 after the letter; Copy final is the letter, each answer apart', async () => {
+    await onKeys();
+    const questions = ['Describe your recent experience with similar projects', 'What is your availability?'];
+    const id = await save(user, { screeningQuestions: questions });
+    const detail = await user.agent.get(`/api/upwork/jobs/${id}`).expect(200);
+    expect(detail.body.screeningQuestions).toEqual(questions);
+    // A later save that read none keeps them.
+    await user.agent.post('/api/upwork/jobs').send({ jobs: [{ ...job(), upworkId: detail.body.upworkId, url: detail.body.url, screeningQuestions: [] }] }).expect(200);
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.screeningQuestions).toEqual(questions);
+
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'Refs' }).expect(200);
+    replies.push('===BEGIN===\nHi Justin,\nI built it.\n\n### Screening questions\nQ1: Describe your recent experience with similar projects\nA sales dashboard.\n\nQ2: What is your availability?\n30 hours a week.\n===END===');
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
+    await settle(id);
+    expect(asked[0]!.turns[0]!.text).toContain("### The job's screening questions\nQ1: Describe your recent experience with similar projects\nQ2: What is your availability?");
+    const seen = await proposalOf(id);
+    expect(seen).toMatchObject({ questions, final: 'Hi Justin,\nI built it.', finalStep: 2 });
+    expect(seen.finalAnswers).toEqual([
+      { n: 1, question: 'Describe your recent experience with similar projects', answer: 'A sales dashboard.' },
+      { n: 2, question: 'What is your availability?', answer: '30 hours a week.' },
+    ]);
+    expect(seen.finalWarnings).toEqual(['Step 4 (Spam clean) has not run: this is step 2’s text.']);
+
+    // New questions read later: step 2 is out of date.
+    await user.agent.post('/api/upwork/jobs').send({ jobs: [{ ...job(), upworkId: detail.body.upworkId, url: detail.body.url, screeningQuestions: ['Only one now?'] }] }).expect(200);
+    expect((await proposalOf(id)).steps[1].staleWhy).toEqual(['the job’s screening questions changed']);
+  });
+
+  it('a job never read for questions shows null; one read with none shows []', async () => {
+    const id = await save();
+    expect((await proposalOf(id)).questions).toBeNull();
+    const none = await save(user, { screeningQuestions: [] });
+    expect((await proposalOf(none)).questions).toEqual([]);
+  });
+});

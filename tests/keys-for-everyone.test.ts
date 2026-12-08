@@ -93,6 +93,44 @@ describe('My API keys (both areas)', () => {
   });
 });
 
+describe('several keys of one service', () => {
+  it('adds keys after the default, makes one the default, replaces and removes one by its id', async () => {
+    const admin = await upworkAdmin();
+    const user = await upworkUser();
+    await admin.agent.put('/api/me/keys/hunter').send({ key: 'hunter-key-one-1111', shareWith: 'upwork' }).expect(200);
+    const second = await admin.agent.put('/api/me/keys/hunter').send({ key: 'hunter-key-two-2222', add: true }).expect(200);
+    const third = await admin.agent.put('/api/me/keys/hunter').send({ key: 'hunter-key-three-3333', add: true }).expect(200);
+    // The same key twice: refused.
+    await admin.agent.put('/api/me/keys/hunter').send({ key: 'hunter-key-two-2222', add: true }).expect(400);
+
+    const view = async () => (await admin.agent.get('/api/me/keys').expect(200)).body.keys.find((k: { service: string }) => k.service === 'hunter');
+    let hunter = await view();
+    expect(hunter.last4).toBe('1111');
+    expect(hunter.backups.map((k: { last4: string }) => k.last4)).toEqual(['2222', '3333']);
+    // One more key is shared like the others, so it can take over for the users too.
+    expect(hunter.backups.map((k: { shareWith: string }) => k.shareWith)).toEqual(['upwork', 'upwork']);
+    expect((await usableKeys(user.id, 'upwork', 'hunter')).map((k) => k.last4)).toEqual(['1111', '2222', '3333']);
+
+    await admin.agent.patch('/api/me/keys/hunter').send({ defaultKeyId: third.body.id }).expect(200);
+    hunter = await view();
+    expect([hunter.last4, ...hunter.backups.map((k: { last4: string }) => k.last4)]).toEqual(['3333', '1111', '2222']);
+    expect(await keyToUse(user.id, 'upwork', 'hunter')).toMatchObject({ key: 'hunter-key-three-3333' });
+
+    // Replace one by its id; refresh and remove one by its id.
+    await admin.agent.put('/api/me/keys/hunter').send({ key: 'hunter-key-new-4444', keyId: second.body.id }).expect(200);
+    await admin.agent.post(`/api/me/keys/hunter/refresh?keyId=${second.body.id}`).expect(200);
+    await admin.agent.delete(`/api/me/keys/hunter?keyId=${third.body.id}`).expect(204);
+    hunter = await view();
+    expect([hunter.last4, ...hunter.backups.map((k: { last4: string }) => k.last4)]).toEqual(['1111', '4444']);
+    // Who uses them is set for the service: every key alike.
+    await admin.agent.patch('/api/me/keys/hunter').send({ shareWith: 'me' }).expect(200);
+    expect(await usableKeys(user.id, 'upwork', 'hunter')).toEqual([]);
+    // Another user's key id is not theirs to touch.
+    await user.agent.delete(`/api/me/keys/hunter?keyId=${second.body.id}`).expect(204);
+    expect((await view()).backups).toHaveLength(1);
+  });
+});
+
 describe('a key an admin provides', () => {
   it('reaches the users of the area it is shared with, who see its last 4 but never the key', async () => {
     const admin = await upworkAdmin();

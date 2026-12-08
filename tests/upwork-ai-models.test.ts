@@ -5,7 +5,7 @@ import { providers, type ApiChoice, type SearchLevel } from '../src/ai/web-searc
 import { resolveModels } from '../src/upwork/ai-models.js';
 import { clearKeyModelCache, keyModelLister, listKeyModels } from '../src/ai/key-models.js';
 import { quickFind, startLinkedin } from '../src/upwork/linkedin.service.js';
-import { createUser, request, type TestUser } from './helpers.js';
+import { createUser, keyOn, request, type TestUser } from './helpers.js';
 
 describe('the model and effort per search (My profile)', () => {
   it('defaults to what was used before there was a choice; what an AI cannot take is its default', () => {
@@ -114,6 +114,7 @@ describe('the model and effort per search (My profile)', () => {
 
     it('with an API key: the quick find asks with the light choice, Find people with the deep one', async () => {
       await prisma.userServiceKey.create({ data: { userId: user.id, service: 'gemini', keyEncrypted: encryptSecret('gm-key-1234'), last4: '1234' } });
+      await keyOn(user.id, 'gemini', ['quickFind', 'findPeople']);
       await user.agent
         .put('/api/upwork/me')
         .send({

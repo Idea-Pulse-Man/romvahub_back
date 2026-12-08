@@ -2,7 +2,8 @@
  * An AI platform or an API key that could not be used, for the user's Telegram
  * (`telegram/upwork-alerts.ts` sets the hooks): "signout gemini", "limited
  * chatgpt", "verify human claude", "key failed hunter", "no credits prospeo",
- * "not working grok". Each problem is sent once; it is cleared when that AI or
+ * "not working grok", "key cap openai · 200 runs (December)" (a key's monthly cap:
+ * its methods use the window until the month ends). Each problem is sent once; it is cleared when that AI or
  * key works again (`reportWorks`), so the next failure is sent again.
  *
  * `name` is the AI ("gemini") or the contact service ("hunter"). A problem is
@@ -11,7 +12,7 @@
 import { logger } from '../logger.js';
 import { AiError, AiKeyError } from '../ai/web-search/index.js';
 
-export type Problem = 'signout' | 'limited' | 'verify human' | 'key failed' | 'no credits' | 'not working';
+export type Problem = 'signout' | 'limited' | 'verify human' | 'key failed' | 'no credits' | 'not working' | 'key cap';
 
 export const problemHooks: {
   failed?: (userId: string, problem: Problem, name: string) => Promise<void>;

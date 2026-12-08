@@ -5,7 +5,7 @@
  * types, so this is plain HTTP. A JSON response format is refused with them:
  * the answer is asked for as JSON text in the question.
  */
-import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
+import { AiError, AiKeyError, WEB_SEARCH_MODELS, WEB_SEARCH_TIMEOUT_MS, type ApiChoice, type AskOptions, type SearchLevel, type Turn, type WebSearchAi } from './index.js';
 
 const API = 'https://api.deepseek.com';
 
@@ -29,7 +29,8 @@ async function call(apiKey: string, path: string, init: RequestInit = {}, timeou
 }
 
 export const deepSeekSearch: WebSearchAi = {
-  async ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice): Promise<string> {
+  async ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice, options: AskOptions = {}): Promise<string> {
+    const search = options.webSearch !== false;
     const thinking = choice?.effort ? choice.effort !== 'none' : level === 'deep';
     const body = await call(
       apiKey,
@@ -41,7 +42,7 @@ export const deepSeekSearch: WebSearchAi = {
           // Thinking off: a plain web search. On: DeepSeek's "deep thinking search".
           thinking: { type: thinking ? 'enabled' : 'disabled' },
           ...(thinking ? { reasoning_effort: 'high' } : {}),
-          tools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }],
+          ...(search ? { tools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }] } : {}),
           messages: turns.map((turn) => ({ role: turn.role, content: turn.text })),
           stream: false,
         }),

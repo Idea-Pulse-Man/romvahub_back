@@ -13,16 +13,21 @@
  * asks for the next waiting task (`nextTask`) after each save and every minute,
  * and asks them one at a time. They wait as "queued" (2 hours at most). Its
  * level (light / deep) tells betaU which model to pick in the AI's window.
+ *
+ * A proposal step (`kind: 'proposal'`, `step` 1–4) is a task too: its answer is
+ * plain text, asked for once more only when it is empty (`proposal.service.ts`
+ * keeps the step). Its `webSearch` tells betaU to switch the AI's search off.
  */
 import { randomUUID } from 'node:crypto';
 import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { AI_NAMES, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
-import { applyDetails, claimContact, endContact, factsOf, personFacts, savedContact, searchEnded, type Started } from './contact.service.js';
-import { modelsFor } from './upwork-settings.js';
+import { applyDetails, claimContact, endContact, factsOf, personFacts, reachable, savedContact, searchEnded, type Started } from './contact.service.js';
+import { stepMethod, windowChoice, type Method, type ProposalStep } from './methods.js';
 import { applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
-import { byText, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
+import { byText, parseBy, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
 import { problemOfReason, reportProblem, reportWorks } from './problems.js';
+import { AGAIN_QUESTION } from './proposal-text.js';
 import { contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, retryQuestion, type QuickFindContext } from './questions.js';
 
 const KEEP_DAYS = 7;
@@ -30,6 +35,15 @@ const KEEP_DAYS = 7;
 type TaskRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkAiTask.findUnique>>>;
 
 const targetOf = (task: TaskRow) => ({ jobId: task.jobId, personId: task.personId, at: task.createdAt.toISOString() });
+
+/** The method a task runs for (its AI's models on My profile → AI per method). */
+export function methodOfTask(task: Pick<TaskRow, 'kind' | 'level' | 'step'>): Method {
+  if (task.kind === 'proposal') return stepMethod((task.step ?? 1) as ProposalStep);
+  if (task.kind === 'contact') return 'contactAi';
+  return task.level === 'light' ? 'quickFind' : 'findPeople';
+}
+
+const proposalService = () => import('./proposal.service.js');
 
 /** Starts a search in a new tab: the search is marked started and its question kept for betaU. */
 export async function startTabSearch(
@@ -79,6 +93,10 @@ async function ownTask(userId: string, id: string): Promise<TaskRow> {
 
 /** The search's "how" moves on (waiting for betaU → betaU asks), with a message for the page. */
 async function moveOn(task: TaskRow, from: string, to: string, message: string) {
+  if (task.kind === 'proposal') {
+    await (await proposalService()).proposalTaskTaken(task);
+    return;
+  }
   if (task.kind === 'linkedin') {
     await prisma.upworkJob.updateMany({ where: { id: task.jobId, linkedinStatus: 'finding', linkedinBy: from }, data: { linkedinBy: to, linkedinMessage: message } });
     return;
@@ -112,16 +130,21 @@ export async function taskForBetaU(userId: string, id: string, { peek = false } 
     );
   }
   const level: SearchLevel = task.level === 'light' ? 'light' : 'deep';
+  const { window, webSearch } = await windowChoice(task.userId, methodOfTask(task), task.site as AiSite);
   return {
     id: task.id,
     site: task.site as AiSite,
     kind: task.kind,
+    /** `proposal`: the step (1–4). */
+    step: task.step,
     question: task.question,
     attempt: task.attempt,
     level,
     auto: task.auto,
-    /** What betaU picks in the AI's page (betaU 1.5.2+): the user's choice for this search (My profile). */
-    choice: (await modelsFor(task.userId, task.site as AiSite, level)).window,
+    /** What betaU picks in the AI's page (betaU 1.5.2+): the user's choice for this method (My profile → AI per method). */
+    choice: window,
+    /** False: the AI's web search off (betaU 1.8.3+: proposal steps 2–4, and step 1 unless switched on). */
+    webSearch,
   };
 }
 
@@ -145,6 +168,11 @@ export async function nextTask(userId: string, busy: AiSite[] = []): Promise<{ i
 }
 
 async function giveUp(task: TaskRow, message: string) {
+  if (task.kind === 'proposal') {
+    await (await proposalService()).proposalTaskFailed(task, message);
+    await close(task, 'failed', message);
+    return;
+  }
   const by = byText(task.site, task.auto ? 'queued' : 'tab-wait', task.id);
   const target = targetOf(task);
   if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by });
@@ -161,6 +189,22 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
   const task = await ownTask(userId, id);
   if (task.status === 'done' || task.status === 'failed') throw new ConflictError('This search has ended.');
   const site = task.site as AiSite;
+  if (task.kind === 'proposal') {
+    const model = (await windowChoice(userId, methodOfTask(task), site)).window.model ?? null;
+    const { text } = await (await proposalService()).proposalTaskAnswer(task, answer, model);
+    if (!text && task.attempt < 2) {
+      await prisma.upworkAiTask.update({ where: { id }, data: { attempt: 2 } });
+      return { again: true, question: [task.question, AGAIN_QUESTION].join('\n\n') };
+    }
+    if (!text) {
+      const message = `${AI_NAMES[site] ?? site} gave no proposal text. Try again.`;
+      await (await proposalService()).proposalTaskFailed(task, message);
+      await close(task, 'failed', message);
+      return { done: true, status: 'failed' };
+    }
+    await close(task, 'done', null);
+    return { done: true, status: 'found' };
+  }
   const by = byText(site, 'tab', task.id);
   const target = targetOf(task);
   let status: SearchStatus;
@@ -189,6 +233,43 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
   return { done: true, status };
 }
 
+/** The words a stopped search shows. */
+export const STOPPED = 'Stopped.';
+
+/**
+ * The user stops a running search: Find people (`linkedin`), or the job's or
+ * one person's contact info (`contact`). It ends at once; what was found
+ * before stays ("found" when there is some, else "failed: Stopped."). A
+ * search in betaU's window is closed, so its answer is refused when it comes
+ * (and a waiting one is never handed out); one on an API key runs on, but
+ * what it brings is not taken. False: nothing was running.
+ */
+export async function stopSearch(jobId: string, kind: 'linkedin' | 'contact', personId: string | null): Promise<boolean> {
+  const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
+  const person = personId ? peopleOf(job.people).find((p) => p.id === personId) : null;
+  if (personId && !person) throw new NotFoundError('No such person on this job.');
+  const now =
+    kind === 'linkedin'
+      ? { status: job.linkedinStatus, at: job.linkedinAt?.toISOString() ?? null, by: job.linkedinBy }
+      : person
+        ? { status: person.contact.status, at: person.contact.at, by: person.contact.by }
+        : { status: job.contactStatus, at: job.contactAt?.toISOString() ?? null, by: job.contactBy };
+  if (now.status !== 'finding' || !now.at) return false;
+
+  const taskId = parseBy(now.by)?.taskId;
+  if (taskId) {
+    const task = await prisma.upworkAiTask.findUnique({ where: { id: taskId } });
+    if (task && task.status !== 'done' && task.status !== 'failed') await close(task, 'failed', STOPPED);
+  }
+  const by = now.by ?? 'stopped';
+  if (kind === 'linkedin') {
+    const found = peopleOf(job.people).some((p) => p.foundBy !== 'Job page');
+    return endLinkedin({ jobId, at: now.at }, { status: found ? 'found' : 'failed', message: STOPPED, by });
+  }
+  const before = person ? person.contact.info : savedContact(job.contact);
+  return endContact({ jobId, personId, at: now.at }, { status: reachable(before) ? 'found' : 'failed', message: STOPPED, by });
+}
+
 /** One line for the page, without links or codes. */
 const shortReason = (reason: string) =>
   reason
@@ -205,6 +286,11 @@ export async function failTask(userId: string, id: string, reason: string): Prom
   // Signed out, a "verify you are human" check, or a limit: the user's Telegram (once until it works again).
   const problem = problemOfReason(reason);
   if (problem === 'signout' || problem === 'verify human' || problem === 'limited') await reportProblem(userId, problem, task.site);
+  if (task.kind === 'proposal') {
+    await (await proposalService()).proposalTaskFailed(task, message);
+    await close(task, 'failed', message);
+    return;
+  }
   const by = byText(task.site, task.status === 'waiting' ? (task.auto ? 'queued' : 'tab-wait') : 'tab', task.id);
   const target = targetOf(task);
   if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by });

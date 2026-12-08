@@ -3,10 +3,10 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
-import { companyByDomain, goodEmail, goodPhone, linkedinUrl, ownWebsite, readPage } from '../src/upwork/contact-text.js';
+import { companyByDomain, goodEmail, goodPhone, linkedinUrl, ownWebsite, readPage, realCompany } from '../src/upwork/contact-text.js';
 import { icypeasWait, markdownToHtml, web } from '../src/upwork/contact-sources.js';
 import { startContact, type StartContactInput } from '../src/upwork/contact.service.js';
-import { createUser, type TestUser } from './helpers.js';
+import { createUser, keyOn, type TestUser } from './helpers.js';
 
 // No network: the client's website is this map, the services are `answers`.
 const pages = new Map<string, string>();
@@ -31,6 +31,25 @@ describe('reading the description', () => {
     expect(ownWebsite('Apps Built With AI (https://appsbuiltwithai.com/) builds apps.')).toBe('appsbuiltwithai.com');
     expect(ownWebsite('Our website is https://www.acme.co.uk/shop and it is slow.')).toBe('acme.co.uk');
     expect(ownWebsite('Please fix https://acme.com/cart today', 'Acme, Inc.')).toBe('acme.com');
+  });
+
+  it('takes no company that is none: "Individual", or the job title or a task in it (2026-12-07)', () => {
+    expect(realCompany('Individual')).toBeNull();
+    expect(realCompany('individual client.')).toBeNull();
+    expect(realCompany('N/A')).toBeNull();
+    // Upwork's sizes are no name either.
+    for (const size of ['Small company', 'Small company (2-9 people)', 'Mid-sized company (10-99 people)', 'Medium company', 'Large company (1,000+ people)', 'Enterprise', 'Startup']) {
+      expect(realCompany(size)).toBeNull();
+    }
+    expect(realCompany('Small Batch Coffee')).toBe('Small Batch Coffee');
+    expect(realCompany('Large Media Group LLC')).toBe('Large Media Group LLC');
+    const title = 'Consumer Electronics Engineer Needed — Compact Wearable Product Prototype';
+    expect(realCompany('Compact Wearable Product Prototype', title)).toBeNull();
+    expect(realCompany(title, title)).toBeNull();
+    // A real company named in the title stays.
+    expect(realCompany('BrightLeaf', 'BrightLeaf — Shopify store fixes')).toBe('BrightLeaf');
+    expect(realCompany('Sterling Consulting Group', 'Website for Sterling Consulting Group')).toBe('Sterling Consulting Group');
+    expect(realCompany('Individual Labs')).toBe('Individual Labs');
   });
 
   it('finds the sites the study log of 2026-12-07 showed it missed', () => {
@@ -229,6 +248,37 @@ describe('Find contact info', () => {
     expect(contact.info).toMatchObject({ name: 'Jane Doe', linkedin: 'https://www.linkedin.com/in/janedoe', email: 'jane@appsbuiltwithai.com', sources: ['Icypeas'] });
   });
 
+  it('goes on with the next key of the service when one is out of credits or busy (several keys, 2026-12-07)', async () => {
+    const a = await giveKey(user.id, 'prospeo', 'prospeo-key-AAAA');
+    const b = await prisma.userServiceKey.create({ data: { userId: user.id, service: 'prospeo', keyEncrypted: encryptSecret('prospeo-key-BBBB'), last4: 'BBBB', position: 1 } });
+    const c = await prisma.userServiceKey.create({ data: { userId: user.id, service: 'prospeo', keyEncrypted: encryptSecret('prospeo-key-CCCC'), last4: 'CCCC', position: 2 } });
+    const id = await addJob();
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Jane Doe' }).expect(200);
+    const tried: string[] = [];
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) => {
+      const url = new URL(input);
+      if (url.pathname !== '/enrich-person') return new Response('{}', { status: url.hostname === 'api.prospeo.io' ? 200 : 404 });
+      const key = (init.headers as Record<string, string>)['X-KEY']!;
+      tried.push(key.slice(-4));
+      if (key.endsWith('AAAA')) return new Response('{}', { status: 429 });
+      if (key.endsWith('BBBB')) return new Response(JSON.stringify({ error: true, error_code: 'INSUFFICIENT_CREDITS' }), { status: 400 });
+      return new Response(JSON.stringify({ error: false, person: { full_name: 'Jane Doe', email: { revealed: true, email: 'jane@appsbuiltwithai.com' } } }));
+    });
+    const contact = await find(id, { service: 'prospeo' });
+    expect(tried).toEqual(['AAAA', 'BBBB', 'CCCC']);
+    expect(contact).toMatchObject({ status: 'found', info: { email: 'jane@appsbuiltwithai.com' } });
+    expect(contact.message).toContain('Prospeo key ····AAAA, ····BBBB failed, so key ····CCCC was used.');
+    // The key that worked is the default now; the failed ones follow, each with its reason.
+    const keys = await prisma.userServiceKey.findMany({ where: { userId: user.id, service: 'prospeo' }, orderBy: { position: 'asc' } });
+    expect(keys.map((k) => k.id)).toEqual([c.id, a.id, b.id]);
+    expect(keys.map((k) => k.problem)).toEqual([null, 'Prospeo: too many requests, or no credits left.', 'Prospeo has no credits left.']);
+
+    // The next search starts with it.
+    tried.length = 0;
+    await find(id, { service: 'prospeo', again: true });
+    expect(tried).toEqual(['CCCC']);
+  });
+
   it('does not take another person’s number, and notes a refused key on My profile', async () => {
     await giveKey(user.id, 'prospeo');
     const id = await addJob();
@@ -283,6 +333,81 @@ describe('Find contact info', () => {
     expect(none.message).toContain('Prospeo has no match for this LinkedIn.');
   });
 
+  it('Prospeo: a LinkedIn it does not know is asked again by the full name at the company; another employer is warned of', async () => {
+    await giveKey(user.id, 'prospeo');
+    const id = await addJob({ description: 'Need help with a strategy deck.', clientName: 'Keith', clientCompany: 'Sterling Consulting Group' });
+    const jobId = await jobOf(id);
+    const keith = {
+      id: 'keith', name: 'Keith Bailey', title: 'Co-founder', company: 'Sterling Consulting Group', location: null,
+      linkedin: 'https://www.linkedin.com/in/keithfbailey', match: 'possible', reason: 'same name', source: null, foundBy: 'ChatGPT',
+      right: false, addedAt: new Date().toISOString(), contact: { status: 'none', message: null, at: null, by: null, info: null },
+    };
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { people: [keith] } });
+    const bodies: Array<Record<string, unknown>> = [];
+    /** What Prospeo answers: by the LinkedIn, and by the name. */
+    const prospeo = (byLinkedin: unknown, byName: unknown) =>
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { data?: Record<string, unknown> };
+        if (!new URL(input).pathname.endsWith('/enrich-person')) return new Response('{}', { status: 200 });
+        bodies.push(body.data ?? {});
+        const answer = body.data?.['linkedin_url'] ? byLinkedin : byName;
+        return new Response(JSON.stringify(answer ?? { error: true, error_code: 'NO_MATCH' }), { status: answer ? 200 : 400 });
+      });
+    const findKeith = async () => {
+      bodies.length = 0;
+      await (await startContact(user.id, jobId, { service: 'prospeo', personId: 'keith' })).done;
+      return (await view(id)).people[0].contact;
+    };
+
+    // Neither: both were asked, and the card says so.
+    prospeo(null, null);
+    const none = await findKeith();
+    expect(bodies).toEqual([
+      { linkedin_url: 'https://www.linkedin.com/in/keithfbailey' },
+      { full_name: 'Keith Bailey', company_name: 'Sterling Consulting Group' },
+    ]);
+    expect(none.message).toContain('Prospeo has no match for this LinkedIn, nor for Keith Bailey at Sterling Consulting Group.');
+
+    // Found by the name, with another LinkedIn: taken, with a warning.
+    prospeo(null, {
+      error: false,
+      person: { full_name: 'Keith Bailey', linkedin_url: 'https://www.linkedin.com/in/keith-bailey-scg', email: { revealed: true, email: 'keith@sterlingcg.com' } },
+      company: { name: 'Sterling Consulting Group', domain: 'sterlingcg.com' },
+    });
+    const byName = await findKeith();
+    expect(byName).toMatchObject({ status: 'found', info: { email: 'keith@sterlingcg.com', sources: ['Prospeo'] } });
+    expect(byName.message).toContain('Prospeo does not know this LinkedIn: found by the name at Sterling Consulting Group.');
+    expect(byName.info.warning).toContain('with another LinkedIn: https://www.linkedin.com/in/keith-bailey-scg');
+
+    // Found by the LinkedIn, working somewhere else: warned, and not asked again.
+    prospeo(
+      {
+        error: false,
+        person: {
+          full_name: 'Keith Bailey',
+          email: { revealed: true, email: 'keith@keithbaileycommunications.com' },
+          job_history: [{ company_name: 'Keith Bailey Communications', current: true }, { company_name: 'Decker Communications', current: false }],
+        },
+        company: { name: 'Keith Bailey Communications', domain: 'keithbaileycommunications.com' },
+      },
+      null,
+    );
+    const other = await findKeith();
+    expect(bodies).toHaveLength(1);
+    expect(other.info.warning).toBe('Prospeo says this LinkedIn is Keith Bailey at Keith Bailey Communications, not Sterling Consulting Group. It may be another person.');
+    // The person is a weak match now: a proposal gets only the company (proposal.service personOf).
+    expect((await view(id)).people[0].weak).toBe(other.info.warning);
+
+    // The same company: no warning (the old one goes).
+    prospeo(
+      { error: false, person: { full_name: 'Keith Bailey', email: { revealed: true, email: 'kb@sterlingcg.com' } }, company: { name: 'Sterling Consulting', domain: 'sterlingcg.com' } },
+      null,
+    );
+    expect((await findKeith()).info.warning).toBeNull();
+    // No doubt any more: no longer a weak match.
+    expect((await view(id)).people[0].weak).toBeNull();
+  });
+
   it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile; keeps every email and phone', async () => {
     const key = await giveKey(user.id, 'prospeo');
     const id = await addJob();
@@ -334,6 +459,12 @@ describe('Find contact info', () => {
     expect(second.info.phone).toBe('+1 404-555-0188');
     expect(second.info.phones).toEqual(['+1 404-555-0188', '+1 404-555-0177']);
     expect(second.info.email).toBe('jd@appsbuiltwithai.com');
+    // The phone came without an email: the card says Prospeo had none, so it is not taken for one lost here.
+    expect(second.message).toContain('Prospeo has no email for Jane Doe (only the phone).');
+
+    prospeo({ mobile: { revealed: true, mobile_international: '+1 404-555-0199' }, email: { status: 'VERIFIED', revealed: false } });
+    const hidden = await find(id, { service: 'prospeo', again: true });
+    expect(hidden.message).toContain('Prospeo has an email for Jane Doe but did not reveal it.');
   });
 
   it('sets what a Prospeo key finds only for a saved Prospeo key', async () => {
@@ -410,6 +541,7 @@ describe('Find contact info', () => {
 
   it('asks an AI with the user’s key, keeping only details it gives a page for', async () => {
     await giveKey(user.id, 'openai');
+    await keyOn(user.id, 'chatgpt', ['contactAi']);
     const ask = vi.fn(async () =>
       JSON.stringify({
         name: 'Jane Doe',

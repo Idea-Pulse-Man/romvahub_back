@@ -70,6 +70,14 @@ export const UpworkJobInputSchema = z.object({
   clientHours: z.number().int().min(0).max(1_000_000_000).nullish(),
   clientIndustry: text(100),
   clientCompanySize: text(100),
+  /**
+   * betaU 1.8.5+: the screening questions Upwork asks with a proposal, in order ([]: none).
+   * Left out (older betaU, or not read): the ones known stay.
+   */
+  screeningQuestions: z
+    .array(z.string().trim().min(1).max(1000))
+    .max(20)
+    .nullish(),
   source: z.enum(['page', 'watch']).nullish(),
   /**
    * betaU 1.5.0+: read on the page: the "About the client" box and the client's recent
@@ -129,6 +137,11 @@ export const ListUpworkJobsQuerySchema = z.object({
   userId: z.uuid().optional(),
   /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
   trash: z.enum(['true', 'false']).optional(),
+  /**
+   * The list's tabs: `true` only the Applied jobs (the Applied tab), `false` all but them (the Jobs tab).
+   * A `status` asked for wins over `false`. Unset: every status. The Trash holds every status.
+   */
+  applied: z.enum(['true', 'false']).optional(),
   /** Every column header of the list sorts (`newest`: the "#" column, the order the jobs were saved in). */
   sort: z.enum(UPWORK_SORTS).default('newest'),
   /** A header clicked once more: the other way round. Unset: each sort's own way (UPWORK_SORT_DIR). */
@@ -265,11 +278,82 @@ export const MyUpworkSchema = z.object({
     )
     .optional(),
 });
+// ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
+
+export const METHOD_VALUES = ['quickFind', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4'] as const;
+
+const methodModels = {
+  window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
+  api: z.object({ model: z.string().max(100).optional(), effort: z.string().max(10).optional() }).optional(),
+};
+
+/** My profile → AI per method: each method's AI, window or key, the key, the models (only what is given changes). */
+export const MethodsSchema = z.partialRecord(
+  z.enum(METHOD_VALUES),
+  z.object({
+    site: z.enum([...AI_SITE_VALUES, 'off']).optional(),
+    via: z.enum(['window', 'key']).optional(),
+    keyId: z.uuid().nullish(),
+    ...methodModels,
+    /** Proposal step 1 only: the AI looks on the web. */
+    webSearch: z.boolean().optional(),
+    /** Proposal step 4 only: by romva's rules (free), an AI, or in step 3's run. */
+    clean: z.enum(['rules', 'ai', 'with3']).optional(),
+  }),
+);
+
+const PROMPT_MAX = 8000;
+/** The four proposal prompts; null or "": back to the default. */
+export const PromptsSchema = z.partialRecord(z.enum(['1', '2', '3', '4']), z.string().max(PROMPT_MAX, 'A prompt is 8,000 characters at most.').nullable());
+
+export const PortfolioSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1, 'Each project needs a title.').max(200),
+        link: z
+          .string()
+          .trim()
+          .max(500)
+          .nullish()
+          .transform((value) => value || null)
+          .refine((value) => value === null || /^https?:\/\/\S+$/i.test(value), 'A link starts with http:// or https://.'),
+        description: z.string().trim().max(2000).nullish().transform((value) => value || null),
+        skills: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
+      }),
+    )
+    .max(50, 'At most 50 projects.'),
+});
+
+export const KeyCapSchema = z.object({ monthlyCap: z.number().int().min(1).max(1_000_000).nullable(), keyId: z.uuid().nullish() });
+
+export const ProposalStepParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), step: z.coerce.number().int().min(1).max(4) });
+/** One run's choice from the ▾ menu: another AI, the window, or a key. Left out: the step's own (My profile). */
+export const GenerateStepSchema = z.object({
+  site: z.enum(AI_SITE_VALUES).nullish(),
+  via,
+  keyId: z.uuid().nullish(),
+  /** Step 4: by romva's rules this once (free, no AI). */
+  rules: z.boolean().optional(),
+});
+export const StepTextSchema = z.object({ text: z.string().max(20_000) });
+/** Step 1: the works (their places in its list, from 1) step 2 writes from. */
+export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).min(1, 'Tick at least one work.').max(99) });
+export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });
+
 export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) });
 export const SaveKeySchema = z.object({
   key: z.string().trim().min(8, 'This key is too short.').max(500),
   accountEmail: z.email().max(200).nullish(),
+  /** Replaces this key; `add`: one more key of the service. Neither: the default key. */
+  keyId: z.uuid().nullish(),
+  add: z.boolean().nullish(),
 });
+/** Stops a running search: Find people, or the job's (no `personId`) or a person's contact info. */
+export const StopSearchSchema = z.object({ kind: z.enum(['linkedin', 'contact']), personId: z.string().min(1).max(100).nullish() });
+
+/** Which of the service's keys; left out: the default one. */
+export const KeyIdQuery = z.object({ keyId: z.uuid('Not a valid key id.').optional() });
 
 export const DeleteUpworkJobsSchema = z.object({
   ids: z.array(z.uuid()).min(1).max(500),

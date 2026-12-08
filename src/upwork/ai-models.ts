@@ -87,11 +87,11 @@ function defaults(site: AiSite, level: SearchLevel): SiteModels {
 /** A model id as an AI's model list gives it (`gpt-6.2-sol`, `models/…` dropped, `grok-4.7`): any of the key's models may be saved. */
 const isModelId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][\w.:\/-]{0,99}$/.test(value);
 
-const obj = (value: unknown): Record<string, unknown> =>
+export const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
 /** One AI's saved window choice, only what that AI's page can take. */
-function windowOf(site: AiSite, saved: Record<string, unknown>, base: WindowPick): WindowPick {
+export function windowOf(site: AiSite, saved: Record<string, unknown>, base: WindowPick): WindowPick {
   const bool = (name: string, fallback: boolean | undefined) => (typeof saved[name] === 'boolean' ? (saved[name] as boolean) : fallback);
   const pick = (name: string, list: readonly string[], fallback: string | undefined) =>
     typeof saved[name] === 'string' && list.includes(saved[name] as string) ? (saved[name] as string) : fallback;
@@ -107,6 +107,17 @@ function windowOf(site: AiSite, saved: Record<string, unknown>, base: WindowPick
   }
 }
 
+/** One AI's saved API choice: any model id the key lists, and an effort that AI takes; else `base`. */
+export function apiOf(site: AiSite, saved: Record<string, unknown>, base: ApiPick): ApiPick {
+  return {
+    model: isModelId(saved['model']) ? saved['model'] : base.model,
+    effort:
+      typeof saved['effort'] === 'string' && (API_EFFORT_CHOICES[site] as string[]).includes(saved['effort'])
+        ? (saved['effort'] as ApiEffort)
+        : base.effort,
+  };
+}
+
 /** The saved choices (`upwork_user_settings.aiModels`) over the defaults; what is not allowed (any more) is the default. */
 export function resolveModels(saved: unknown): AiModels {
   const out = {} as AiModels;
@@ -115,16 +126,9 @@ export function resolveModels(saved: unknown): AiModels {
     for (const site of AI_SITES) {
       const base = defaults(site, level);
       const mine = obj(obj(obj(saved)[level])[site]);
-      const api = obj(mine['api']);
       out[level][site] = {
         window: windowOf(site, obj(mine['window']), base.window),
-        api: {
-          model: isModelId(api['model']) ? api['model'] : base.api.model,
-          effort:
-            typeof api['effort'] === 'string' && (API_EFFORT_CHOICES[site] as string[]).includes(api['effort'])
-              ? (api['effort'] as ApiEffort)
-              : base.api.effort,
-        },
+        api: apiOf(site, obj(mine['api']), base.api),
       };
     }
   }

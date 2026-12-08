@@ -10,7 +10,7 @@ import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
 import { EMPTY_CONTACT, linkedinUrl, samePhone, withAll } from '../src/upwork/contact-text.js';
 import { linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, questionData } from '../src/upwork/questions.js';
 import { addPeople, peopleOf, samePerson } from '../src/upwork/people.js';
-import { createUser, request, type TestUser } from './helpers.js';
+import { createUser, keyOn, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
   const user = await createUser();
@@ -100,8 +100,10 @@ describe('the quick find', () => {
     const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId, userId: who.id } });
     return (await who.agent.get(`/api/upwork/jobs/${link.id}`).expect(200)).body;
   };
-  const giveGeminiKey = () =>
-    prisma.userServiceKey.create({ data: { userId: user.id, service: 'gemini', keyEncrypted: encryptSecret('gm-key-1234'), last4: '1234' } });
+  const giveGeminiKey = async () => {
+    await prisma.userServiceKey.create({ data: { userId: user.id, service: 'gemini', keyEncrypted: encryptSecret('gm-key-1234'), last4: '1234' } });
+    await keyOn(user.id, 'gemini', ['quickFind', 'findPeople']);
+  };
 
   it('without AI: the poster from the job page and the people on the client’s website', async () => {
     const jobId = await save(user);
@@ -409,6 +411,7 @@ describe('the study log', () => {
     providers.gemini = { ask: async () => answer(), check: async () => ({}) };
     try {
       await prisma.userServiceKey.create({ data: { userId: user.id, service: 'gemini', keyEncrypted: encryptSecret('gm-key-1234'), last4: '1234' } });
+      await keyOn(user.id, 'gemini', ['quickFind']);
       const id = (await user.agent.post('/api/upwork/jobs').set('x-betau-version', '1.4.0').send({ jobs: [job({ clientName: null })] }).expect(200)).body.jobs[0].id;
       const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
       await (await quickFind(user.id, jobId)).done;

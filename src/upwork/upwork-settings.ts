@@ -49,18 +49,6 @@ export async function upworkChoices(userId: string): Promise<UpworkChoices> {
   };
 }
 
-/** The model and effort `userId` searches with on `site` at `level`: in its window (betaU), and with an API key. */
-export async function modelsFor(userId: string, site: AiSite, level: SearchLevel) {
-  const row = await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { aiModels: true } });
-  return resolveModels(row?.aiModels)[level][site];
-}
-
-/** The AI the quick find asks for this user, or null ("off"). */
-export async function quickFindAi(userId: string): Promise<AiSite | null> {
-  const { quickFind } = await upworkChoices(userId);
-  return quickFind === 'off' ? null : quickFind;
-}
-
 export async function saveUpworkChoices(
   userId: string,
   input: Partial<Omit<UpworkChoices, 'aiModels'>> & { aiModels?: unknown },

@@ -19,12 +19,14 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
-import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite } from './contact-text.js';
+import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
 import { clientKey } from './client-key.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { peopleOf, personView, samePerson, type UpworkPerson } from './people.js';
+import { contactInEnglish, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
+import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
+import { questionsOf } from './proposal-text.js';
 import type {
   FindAllContactsInput,
   FindContactInput,
@@ -130,15 +132,16 @@ function clientPeople(row: { clientName: string | null; clientNames: string[] },
  * have it too.
  */
 export function clientCompany(
-  row: { description: string; clientCompany: string | null },
+  row: { description: string; clientCompany: string | null; title?: string | null },
   found: { company: string | null; website: string | null; sure: boolean; mode: string } | null,
 ) {
   const typed = found?.mode === 'manual' ? found : null;
   const sure = found?.sure ? found : null;
-  const site = ownWebsite(row.description, row.clientCompany);
+  const own = realCompany(row.clientCompany, row.title);
+  const site = ownWebsite(row.description, own);
   return {
     company:
-      typed?.company || row.clientCompany || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
+      typed?.company || own || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
     website: domainOf(typed?.website) || site || domainOf(sure?.website) || null,
   };
 }
@@ -181,6 +184,9 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
   const name = [link.user.profile?.firstName, link.user.profile?.lastName].filter(Boolean).join(' ');
   const contact = contactView(row);
   const people = peopleOf(row.people);
+  const client = clientPeople(row, people);
+  const company = clientCompany(row, contact.info);
+  const reach = reachOf(people, contact.info);
   return {
     id: link.id,
     upworkId: row.upworkId,
@@ -191,6 +197,8 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
           description: row.description,
           /** The client's reviews as betaU read them on the job page (not shown: the page copies them). */
           reviewText: row.clientReviewText,
+          /** The screening questions (null: betaU has not read them yet; []: none). */
+          screeningQuestions: questionsOf(row.screeningQuestions),
         }
       : { snippet: row.description.slice(0, 300) }),
     category: row.category,
@@ -219,21 +227,24 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
       hireRate: row.clientHireRate,
       paymentVerified: row.clientPaymentVerified,
       memberSince: row.clientMemberSince,
-      ...clientPeople(row, people),
-      ...clientCompany(row, contact.info),
+      // In English when an AI wrote them in another script (translate.ts).
+      name: english(client.name),
+      names: client.names.map((one) => english(one)),
+      company: english(company.company),
+      website: company.website,
       avgHourly: row.clientAvgHourly,
       hours: row.clientHours,
       industry: row.clientIndustry,
       companySize: row.clientCompanySize,
     },
     /** Find contact info for the job's poster, CEO or founder: where it stands, and what was found. */
-    contact,
+    contact: { ...contact, info: contactInEnglish(contact.info) },
     /** Find people: where it stands (`queued`: a quick find waiting for betaU). */
     linkedin: linkedinView(row),
     /** The people found (job page, website, AI), each with their own contact. Shared by the job's users. */
     people: people.map(personView),
     /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
-    reach: reachOf(people, contact.info),
+    reach: { ...reach, person: english(reach.person) },
     status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
     notes: link.notes,
     source: link.source,
@@ -247,6 +258,27 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     createdAt: link.createdAt.toISOString(),
     updatedAt: new Date(Math.max(link.updatedAt.getTime(), row.updatedAt.getTime())).toISOString(),
   };
+}
+
+/**
+ * Before `toJob`: the English of what the jobs' people cards and contact show
+ * when an AI wrote it in another script (the user reads English only).
+ */
+async function learnJobsEnglish(rows: Array<{ job: JobRow }>): Promise<void> {
+  await learnEnglish(
+    rows.flatMap(({ job }) => {
+      const info = savedContact(job.contact);
+      return [
+        ...peopleOf(job.people).flatMap(shownTexts),
+        info?.name,
+        info?.title,
+        info?.company,
+        job.clientName,
+        ...job.clientNames,
+        job.clientCompany,
+      ];
+    }),
+  );
 }
 
 const include = {
@@ -287,7 +319,7 @@ function scraped(job: UpworkJobInput) {
     clientMemberSince: job.clientMemberSince ?? null,
     clientName: job.clientName || null,
     clientNames: job.clientNames ?? [],
-    clientCompany: job.clientCompany || null,
+    clientCompany: realCompany(job.clientCompany, job.title),
     clientAvgHourly: job.clientAvgHourly ?? null,
     clientHours: job.clientHours ?? null,
     clientIndustry: job.clientIndustry || null,
@@ -313,11 +345,16 @@ const isPrismaError = (error: unknown, code: string) =>
 /** The shared job, made or updated, with its client key up to date. */
 async function upsertJob(job: UpworkJobInput, betaUVersion: string | null) {
   const data = { ...scraped(job), betaUVersion };
-  const row = await prisma.upworkJob.upsert({
+  // Screening questions: a list read now replaces the one known; "none" ([]) only fills a job never read.
+  const questions = job.screeningQuestions ? [...new Set(job.screeningQuestions)] : null;
+  let row = await prisma.upworkJob.upsert({
     where: { upworkId: job.upworkId },
-    create: { upworkId: job.upworkId, ...data },
-    update: known(data),
+    create: { upworkId: job.upworkId, ...data, ...(questions ? { screeningQuestions: questions } : {}) },
+    update: { ...known(data), ...(questions?.length ? { screeningQuestions: questions } : {}) },
   });
+  if (questions && !questions.length && row.screeningQuestions === null) {
+    row = await prisma.upworkJob.update({ where: { id: row.id }, data: { screeningQuestions: [] } });
+  }
   const key = clientKey(row);
   if (row.clientKey !== key) await prisma.upworkJob.update({ where: { id: row.id }, data: { clientKey: key } });
   return row;
@@ -422,6 +459,9 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     ...(query.status ? { status: query.status.toUpperCase() as 'NEW' } : {}),
     job,
   };
+  // The Applied tab: only Applied jobs; the Jobs tab: all but them (a status asked for wins).
+  if (!trash && query.applied === 'true') where.status = 'APPLIED';
+  else if (!trash && query.applied === 'false' && !query.status) where.status = { not: 'APPLIED' };
   if (query.from || query.to) {
     where.createdAt = {
       ...(query.from ? { gte: zonedMidnight(query.from, query.tz) } : {}),
@@ -472,17 +512,20 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
   const orderBy = byColumn[sort] ?? (trash ? [{ deletedAt: 'desc' as const }, ...newest] : newest);
   const skip = (query.page - 1) * query.pageSize;
 
-  const [total, trashCount, rows] = await Promise.all([
+  const [total, trashCount, appliedCount, rows] = await Promise.all([
     prisma.upworkJobUser.count({ where }),
     prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: { not: null } } }),
+    prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: null, status: 'APPLIED' } }),
     COMPUTED_SORTS.has(sort)
       ? computedPage(where, sort, way, skip, query.pageSize)
       : prisma.upworkJobUser.findMany({ where, orderBy, include, skip, take: query.pageSize }),
   ]);
+  await learnJobsEnglish(rows);
   return {
     items: rows.map((row) => toJob(row, { full: false })),
     total,
     trashCount,
+    appliedCount,
     trashDays: TRASH_DAYS,
     page: query.page,
     pageSize: query.pageSize,
@@ -576,7 +619,9 @@ export async function findOwned(actor: UpworkActor, id: string) {
 }
 
 export async function getJob(actor: UpworkActor, id: string) {
-  return toJob(await findOwned(actor, id), { full: true });
+  const row = await findOwned(actor, id);
+  await learnJobsEnglish([row]);
+  return toJob(row, { full: true });
 }
 
 export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpworkJobInput) {
@@ -591,6 +636,7 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
     include,
   });
   publish([{ kind: 'updated', id: row.id, userId: row.userId }]);
+  await learnJobsEnglish([row]);
   return toJob(row, { full: true });
 }
 
@@ -609,6 +655,14 @@ export async function findJobContact(actor: UpworkActor, id: string, input: Find
 export async function findJobContactAll(actor: UpworkActor, id: string, input: FindAllContactsInput) {
   const link = await findOwned(actor, id);
   return started(actor, id, await startContactAll(actor.id, link.jobId, input));
+}
+
+/** Stops a running Find people, or the job's or a person's Find contact info (`ai-tasks.ts`). */
+export async function stopJobSearch(actor: UpworkActor, id: string, input: { kind: 'linkedin' | 'contact'; personId?: string | null }) {
+  const link = await findOwned(actor, id);
+  const { stopSearch } = await import('./ai-tasks.js');
+  await stopSearch(link.jobId, input.kind, input.personId ?? null);
+  return getJob(actor, id);
 }
 
 /** Starts Find LinkedIn with the user's AI. */

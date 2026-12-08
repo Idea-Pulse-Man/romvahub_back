@@ -10,6 +10,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
 import { EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
+import { english } from './translate.js';
 
 export type SearchStatus = 'none' | 'finding' | 'found' | 'not_found' | 'need_info' | 'failed';
 
@@ -113,6 +114,13 @@ export interface UpworkPerson {
   linkedin: string | null;
   match: 'strong' | 'possible';
   reason: string;
+  /**
+   * A weak match (2026-12-07): a contact service doubts this is the person, e.g. "Prospeo says this
+   * LinkedIn is Nash Ogden at TargetBay, not Factual Minds." The card says "weak match" and a
+   * proposal gets only the company, as for a possible match. It follows the person's
+   * `contact.info.warning`: a search that no longer doubts it, or a contact typed by hand, clears it.
+   */
+  weak: string | null;
   /** The page the AI found them on. */
   source: string | null;
   /** What suggested them: an AI ("ChatGPT"), "Job page" (betaU's rules) or "Website". */
@@ -152,6 +160,7 @@ export function peopleOf(json: unknown): UpworkPerson[] {
         linkedin: str(row['linkedin']),
         match: row['match'] === 'strong' ? 'strong' : 'possible',
         reason: str(row['reason']) ?? '',
+        weak: str(row['weak']),
         source: str(row['source']),
         foundBy: str(row['foundBy']) ?? 'AI',
         right: row['right'] === true,
@@ -170,9 +179,43 @@ export function peopleOf(json: unknown): UpworkPerson[] {
 
 export const peopleJson = (people: UpworkPerson[]) => people as unknown as Prisma.InputJsonValue;
 
+/** The words of a person a card shows, translated when not in English letters (`translate.ts`). */
+const SHOWN = ['name', 'title', 'company', 'location', 'reason'] as const;
+
+/** The texts `personView` shows, to translate first (`learnEnglish`). */
+export const shownTexts = (person: UpworkPerson) => [
+  ...SHOWN.map((field) => person[field]),
+  person.contact.info?.name,
+  person.contact.info?.title,
+  person.contact.info?.company,
+];
+
+/**
+ * A person as the API sends it: in English (the user reads English only), and
+ * `original` with the words as the AI wrote them when any was translated.
+ */
 export function personView(person: UpworkPerson) {
   const { by: _by, ...contact } = person.contact;
-  return { ...person, contact: { ...searchView(person.contact), info: contact.info } };
+  const shown = { ...person };
+  const original: Partial<Record<(typeof SHOWN)[number], string>> = {};
+  for (const field of SHOWN) {
+    const value = person[field];
+    const text = english(value);
+    if (value && text !== value) {
+      original[field] = value;
+      shown[field] = text as never;
+    }
+  }
+  return {
+    ...shown,
+    original: Object.keys(original).length ? original : null,
+    contact: { ...searchView(person.contact), info: contactInEnglish(contact.info) },
+  };
+}
+
+/** A contact's person and company in English. */
+export function contactInEnglish(info: UpworkContact | null): UpworkContact | null {
+  return info ? { ...info, name: english(info.name), title: english(info.title), company: english(info.company) } : null;
 }
 
 const nameWords = (name: string) =>
@@ -332,6 +375,7 @@ export function addPeople(existing: UpworkPerson[], given: FoundProfile[], found
       linkedin: profile.linkedin,
       match: profile.match,
       reason: profile.reason,
+      weak: null,
       source: profile.source,
       foundBy,
       right: false,

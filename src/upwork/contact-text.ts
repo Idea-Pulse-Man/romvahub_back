@@ -30,6 +30,13 @@ export interface UpworkContact {
   sources: string[];
   /** False: the company was matched by its name only, so check it is the right one. */
   sure: boolean;
+  /**
+   * A service doubts this is the right person: Prospeo says the LinkedIn works
+   * somewhere else than the job's company, or found the name there with another
+   * LinkedIn. Shown on the card; a new search by the same service, or typing it
+   * in by hand, clears it.
+   */
+  warning: string | null;
   mode: 'easy' | 'manual';
 }
 
@@ -48,6 +55,7 @@ export const EMPTY_CONTACT: UpworkContact = {
   phones: [],
   sources: [],
   sure: true,
+  warning: null,
   mode: 'easy',
 };
 
@@ -112,6 +120,35 @@ export function clientNames(job: { clientName: string | null; clientNames?: stri
 /** A company's name without "Inc", "LLC"…, squashed. */
 export const squashCompany = (text: string | null | undefined) =>
   squash((text ?? '').replace(/[,.]?\s+(inc|llc|ltd|limited|corp|corporation|co|gmbh|pty|plc|bv|sarl|srl|llp|ag)\b\.?/gi, ' '));
+
+/** Upwork's "Individual", and what people write for "no company". */
+const NOT_A_COMPANY =
+  /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?)$/i;
+/** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
+const COMPANY_SIZE =
+  /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
+/** Words of a task, not of a company's name ("Compact Wearable Product Prototype"). */
+const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|engineer|freelancer|expert|redesign|fix|help|build|setup)\b/i;
+
+/**
+ * The client's company, or null when it is none: Upwork's "Individual", a
+ * placeholder, the job's title, or a part of the title that reads as a task
+ * ("Consumer Electronics Engineer Needed — Compact Wearable Product Prototype").
+ * A betaU rule or an AI may take those for a company.
+ */
+export function realCompany(company: string | null | undefined, title?: string | null): string | null {
+  const name = (company ?? '').trim();
+  const bare = name.replace(/[.!]+$/, '');
+  if (!name || NOT_A_COMPANY.test(bare) || COMPANY_SIZE.test(bare)) return null;
+  const key = squashCompany(name);
+  if (key.length < 2) return null;
+  if (title) {
+    if (squash(title) === key) return null;
+    const parts = title.split(/\s+[—–-]\s+|\s*[:|()]\s*/).map(squash);
+    if (TASK_WORDS.test(name) && parts.includes(key)) return null;
+  }
+  return name;
+}
 
 /** "https://www.Acme.com/about" or "acme.com" → "acme.com"; null when it is not a website. */
 export function domainOf(value: string | null | undefined): string | null {

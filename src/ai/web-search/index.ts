@@ -94,9 +94,21 @@ export interface ApiChoice {
   effort?: 'none' | 'low' | 'medium' | 'high';
 }
 
-export async function askWithWebSearch(site: AiSite, apiKey: string, turns: Turn[], level: SearchLevel = 'deep', choice?: ApiChoice): Promise<string> {
+/** `webSearch: false`: a plain answer, without the AI's web search tool (a proposal step that only writes: cheaper and faster). */
+export interface AskOptions {
+  webSearch?: boolean;
+}
+
+export async function askWithWebSearch(
+  site: AiSite,
+  apiKey: string,
+  turns: Turn[],
+  level: SearchLevel = 'deep',
+  choice?: ApiChoice,
+  options: AskOptions = {},
+): Promise<string> {
   const ai = await provider(site);
-  const text = (await ai.ask(apiKey, turns, level, choice)).trim();
+  const text = (await ai.ask(apiKey, turns, level, choice, options)).trim();
   if (!text) throw new AiError(`${AI_NAMES[site]} gave an empty answer.`);
   return text;
 }
@@ -106,7 +118,7 @@ export async function checkAiKey(site: AiSite, apiKey: string): Promise<KeyCheck
 }
 
 export interface WebSearchAi {
-  ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice): Promise<string>;
+  ask(apiKey: string, turns: Turn[], level: SearchLevel, choice?: ApiChoice, options?: AskOptions): Promise<string>;
   check(apiKey: string): Promise<KeyCheck>;
 }
 

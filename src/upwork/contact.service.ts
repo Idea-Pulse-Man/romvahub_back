@@ -40,6 +40,7 @@ import {
   isSharedHost,
   linkedinUrl,
   ownWebsite,
+  realCompany,
   samePhone,
   squash,
   squashCompany,
@@ -60,21 +61,23 @@ import {
 } from './contact-sources.js';
 import { clientKey } from './client-key.js';
 import {
+  GUESS_REASON,
   NO_CONTACT,
   byText,
   isRunning,
   peopleJson,
   peopleOf,
+  samePerson,
   searchView,
   withJobLock,
   type SearchStatus,
   type UpworkPerson,
 } from './people.js';
 import { problemOfAiError, problemOfService, reportProblem, reportWorks } from './problems.js';
-import { FIX_QUESTION, contactQuestion, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
-import { SERVICE_NAMES, afterUse, keyProblem, type ContactService, type UsedKey } from './service-keys.js';
-import { modelsFor } from './upwork-settings.js';
-import { keyToUse, type ResolvedKey } from '../keys/key-access.js';
+import { FIX_QUESTION, contactQuestion, onlyNameAndPlace, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
+import { SERVICE_NAMES, afterUse, keyProblem, type ContactService } from './service-keys.js';
+import { onRouteKeys, routeFor, type Route } from './methods.js';
+import { keyFailedOver, keysToTry, type ResolvedKey } from '../keys/key-access.js';
 import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
 import type { SaveContactInput } from './upwork.schemas.js';
 
@@ -145,7 +148,7 @@ export function lookupOf(job: JobRow): Lookup {
   const manual = typed?.mode === 'manual' ? typed : null;
   return {
     name: manual?.name ?? job.clientName,
-    company: manual?.company ?? job.clientCompany,
+    company: manual?.company ?? realCompany(job.clientCompany, job.title),
     website: manual?.website ?? null,
     city: job.clientCity,
     country: job.clientCountry,
@@ -209,8 +212,12 @@ interface Search {
   problems: string[];
   /** A service ran (its credits are read again after). */
   used: boolean;
-  /** The key the chosen service uses (its owner's credits are spent). */
-  key: UsedKey | null;
+  /** The key the chosen service uses now (its owner's credits are spent). */
+  key: ResolvedKey | null;
+  /** The owner's next keys of the service: each takes over when the one before fails (no credits, too many requests, refused). */
+  backups: ResolvedKey[];
+  /** Keys that failed in this search and were replaced by the next one. */
+  replaced: string[];
   /** The key was refused, or its credits are gone (Telegram was told). */
   keyFailed?: boolean;
   /** Why the service found nothing (shown with "not found"). */
@@ -246,19 +253,33 @@ function take(search: Search, person: Partial<FoundPerson> & { name: string }, s
   return true;
 }
 
-async function attempt<T>(search: Search, userId: string, service: ContactService | null, work: () => Promise<T>): Promise<T | null> {
-  try {
-    if (service) search.used = true;
-    return await work();
-  } catch (error) {
-    if (!(error instanceof SourceError)) throw error;
-    if (!search.problems.includes(error.message)) search.problems.push(error.message);
-    if (error.keyProblem && service && search.key) {
-      await keyProblem(search.key, error.message);
-      search.keyFailed = true;
-      await reportProblem(userId, problemOfService(error.message), service);
+/**
+ * One call to a source; `work` is given the key in use. A key problem (no
+ * credits, too many requests, refused) with another key of the owner left:
+ * the next key takes over and the call is made again on it (the failed key
+ * goes to the end of the owner's order: `keyFailedOver`).
+ */
+async function attempt<T>(search: Search, userId: string, service: ContactService | null, work: (key: string) => Promise<T>): Promise<T | null> {
+  for (;;) {
+    try {
+      if (service) search.used = true;
+      return await work(search.key?.key ?? '');
+    } catch (error) {
+      if (!(error instanceof SourceError)) throw error;
+      if (error.keyProblem && service && search.key && search.backups.length) {
+        await keyFailedOver(search.key.id, error.message);
+        search.replaced.push(`····${search.key.last4}`);
+        search.key = search.backups.shift()!;
+        continue;
+      }
+      if (!search.problems.includes(error.message)) search.problems.push(error.message);
+      if (error.keyProblem && service && search.key) {
+        await keyProblem(search.key, error.message);
+        search.keyFailed = true;
+        await reportProblem(userId, problemOfService(error.message), service);
+      }
+      return null;
     }
-    return null;
   }
 }
 
@@ -285,11 +306,11 @@ async function websiteStep(search: Search, userId: string, domain: string) {
 }
 
 /** Tavily: LinkedIn, from what the search results say. */
-async function tavilyStep(search: Search, userId: string, key: string, where: { domain: string | null; company: string | null }) {
+async function tavilyStep(search: Search, userId: string, where: { domain: string | null; company: string | null }) {
   const c = search.contact;
   const place = [search.lookup.city, search.lookup.country].filter(Boolean).join(' ');
   const query = c.name ? `${c.name} ${where.company ?? place}` : `${where.company} ${search.lookup.name ?? ''} founder CEO owner ${place}`;
-  const results = (await attempt(search, userId, 'tavily', () => webSearch(key, query, ['linkedin.com']))) ?? [];
+  const results = (await attempt(search, userId, 'tavily', (key) => webSearch(key, query, ['linkedin.com']))) ?? [];
   const at = squashCompany(where.company);
   const near = squash(search.lookup.city || search.lookup.country);
   const people = results.flatMap((r) => {
@@ -313,6 +334,21 @@ async function tavilyStep(search: Search, userId: string, key: string, where: { 
       add(c, 'Tavily');
     }
   }
+}
+
+/**
+ * Prospeo's companies for a person (names, websites) include the job's company:
+ * the same website, or the same name, one within the other ("Sterling Consulting"
+ * in "Sterling Consulting Group").
+ */
+export function worksAt(employers: string[], where: { domain: string | null; company: string | null }): boolean {
+  const wanted = [squashCompany(where.company), where.domain ? domainName(where.domain) : ''].filter((w) => w.length >= 3);
+  return employers.some((employer) => {
+    const site = /\s/.test(employer.trim()) ? null : domainOf(employer);
+    if (site && where.domain && (site === where.domain || domainName(site) === domainName(where.domain))) return true;
+    const names = [squashCompany(employer), ...(site ? [domainName(site)] : [])].filter((n) => n.length >= 3);
+    return names.some((n) => wanted.some((w) => n === w || (n.length >= 4 && w.includes(n)) || (w.length >= 4 && n.includes(w))));
+  });
 }
 
 /** Why a service has nothing to look with (no credit is spent then), or null. */
@@ -341,23 +377,16 @@ function nothingToAdd(service: ContactService, c: UpworkContact): boolean {
   return Boolean(c.email && c.linkedin);
 }
 
-async function serviceStep(
-  search: Search,
-  userId: string,
-  service: ContactService,
-  owned: ResolvedKey,
-  where: { domain: string | null; company: string | null },
-) {
-  const { key } = owned;
+async function serviceStep(search: Search, userId: string, service: ContactService, where: { domain: string | null; company: string | null }) {
   const c = search.contact;
   const name = search.person?.name ?? (isFullName(c.name) ? c.name : null);
   switch (service) {
     case 'hunter': {
       if (name) {
-        const found = await attempt(search, userId, 'hunter', () => hunterEmail(key, name, where));
+        const found = await attempt(search, userId, 'hunter', (key) => hunterEmail(key, name, where));
         if (found?.email) take(search, { ...found, name }, 'Hunter');
       } else {
-        const found = await attempt(search, userId, 'hunter', () => hunterCompany(key, where));
+        const found = await attempt(search, userId, 'hunter', (key) => hunterCompany(key, where));
         const person = found ? best(found.people, search.lookup.name) : undefined;
         if (found && person) {
           if (!where.domain) c.sure = false;
@@ -367,41 +396,69 @@ async function serviceStep(
       return;
     }
     case 'tavily':
-      return tavilyStep(search, userId, key, where);
+      return tavilyStep(search, userId, where);
     case 'icypeas': {
       let who = name;
       if (!who) {
-        const people = (await attempt(search, userId, 'icypeas', () => icypeasPeople(key, where))) ?? [];
+        const people = (await attempt(search, userId, 'icypeas', (key) => icypeasPeople(key, where))) ?? [];
         const person = best(people, search.lookup.name);
         if (person && take(search, person, 'Icypeas')) who = person.name;
         if (person && !where.domain) c.sure = false;
       }
       const domainOrCompany = where.domain ?? where.company;
       if (who && domainOrCompany && !c.email) {
-        const email = await attempt(search, userId, 'icypeas', () => icypeasEmail(key, who!, domainOrCompany));
+        const email = await attempt(search, userId, 'icypeas', (key) => icypeasEmail(key, who!, domainOrCompany));
         if (email) take(search, { name: who, email }, 'Icypeas');
       }
       return;
     }
     case 'prospeo': {
       const problemsBefore = search.problems.length;
-      const person = await attempt(search, userId, 'prospeo', () =>
-        prospeoPerson(
-          key,
-          { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin: c.linkedin },
-          owned.finds,
-        ),
-      );
-      // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
+      const ask = (linkedin: string | null) =>
+        attempt(search, userId, 'prospeo', (key) =>
+          prospeoPerson(key, { name: name ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin }, search.key?.finds ?? 'email'),
+        );
       const byLinkedin = Boolean(c.linkedin);
-      const got = person && (person.phone || person.email || person.linkedin) && take(search, person, 'Prospeo', true, byLinkedin);
+      // Prospeo looks again now: its old doubt, if any, goes.
+      c.warning = null;
+      let person = await ask(c.linkedin);
+      let byName = false;
+      const at = where.company ?? where.domain;
+      // The LinkedIn unknown to Prospeo: the full name at the job's company instead (no match costs nothing).
+      if (byLinkedin && !person && search.problems.length === problemsBefore && isFullName(name) && at) {
+        const other = await ask(null);
+        if (other) {
+          person = other;
+          byName = true;
+          if (other.linkedin && c.linkedin && other.linkedin.toLowerCase() !== c.linkedin.toLowerCase() && sameName(other.name, name)) {
+            c.warning = `Prospeo does not know this LinkedIn, but found ${other.name} at ${other.employer ?? at} with another LinkedIn: ${other.linkedin}. Check which one is right.`;
+          }
+        }
+      } else if (byLinkedin && person && at && person.employers.length && !worksAt(person.employers, where)) {
+        // Found by the LinkedIn, but working somewhere else: maybe another person with the same name.
+        c.warning = `Prospeo says this LinkedIn is ${person.name} at ${person.employer ?? person.employers[0]}, not ${at}. It may be another person.`;
+      }
+      // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
+      const sameAsAsked = byLinkedin && !byName;
+      const got = person && (person.phone || person.email || person.linkedin) && take(search, person, 'Prospeo', true, sameAsAsked);
+      if (got && byName && !search.note) search.note = `Prospeo does not know this LinkedIn: found by the name at ${at}.`;
       if (!got && search.problems.length === problemsBefore) {
-        const asked = byLinkedin ? 'this LinkedIn' : [name, where.domain ?? where.company].filter(Boolean).join(' at ');
+        const asked = byName || (byLinkedin && isFullName(name) && at)
+          ? `this LinkedIn, nor for ${name} at ${at}`
+          : byLinkedin
+            ? 'this LinkedIn'
+            : [name, where.domain ?? where.company].filter(Boolean).join(' at ');
         search.note = !person
-          ? `Prospeo has no ${owned.finds === 'phone' ? 'mobile (the key is set to Phone)' : 'match'} for ${asked}.`
+          ? `Prospeo has no ${search.key?.finds === 'phone' ? 'mobile (the key is set to Phone)' : 'match'} for ${asked}.`
           : person.email || person.phone
             ? `Prospeo found ${person.name}, not this person: nothing taken.`
             : `Prospeo found ${person.name}, without an email or phone.`;
+      } else if (got && person && !person.email && person.noEmail) {
+        // The phone came without an email: say whose fault, so it is not taken for a lost one.
+        search.note =
+          person.noEmail === 'hidden'
+            ? `Prospeo has an email for ${person.name} but did not reveal it.`
+            : `Prospeo has no email for ${person.name}${person.phone ? ' (only the phone)' : ''}.`;
       }
       return;
     }
@@ -517,7 +574,7 @@ interface Target {
 /** Ends a search: what was found, and where it stands. A contact typed in meanwhile, or a newer search, wins. */
 export async function endContact(
   target: Target,
-  outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null },
+  outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null; found?: FoundDetails | null },
 ): Promise<boolean> {
   if (!target.personId) {
     const data: Prisma.UpworkJobUpdateManyMutationInput = {
@@ -537,6 +594,10 @@ export async function endContact(
     const people = peopleOf(job.people);
     const person = people.find((p) => p.id === target.personId);
     if (!person || person.contact.status !== 'finding' || person.contact.at !== target.at) return false;
+    if (outcome.found) takePerson(person, outcome.found, onlyNameAndPlace(factsOf(job), personFacts(person, job)));
+    // A service's doubt about who this is (Prospeo: "this LinkedIn is Nash Ogden at TargetBay, not Factual Minds")
+    // makes the person a weak match, and a search that no longer doubts it makes them as before.
+    if (outcome.contact) person.weak = outcome.contact.warning ?? null;
     person.contact = {
       status: outcome.status,
       message: outcome.message,
@@ -547,6 +608,32 @@ export async function endContact(
     await tx.upworkJob.update({ where: { id: target.jobId }, data: { people: peopleJson(people) } });
     return true;
   });
+}
+
+/**
+ * What an AI found in a person's own search, onto their card: the fuller name
+ * ("Syed" → "Syed R."), their title and LinkedIn. Found from a name and a place
+ * alone, or not sure ("possible"): the card says "possible", with the AI's reason,
+ * as Find people marks such a person.
+ */
+export function takePerson(person: UpworkPerson, found: FoundDetails, guess: boolean): void {
+  // Someone else's name: their details are on the contact (as before), not on this card.
+  if (found.name && !samePerson(person.name, found.name)) return;
+  let changed = false;
+  if (found.name && found.name.length > person.name.length) {
+    person.name = found.name;
+    changed = true;
+  }
+  if (found.linkedin && !person.linkedin) {
+    person.linkedin = found.linkedin;
+    changed = true;
+  }
+  person.title ??= found.title;
+  if (changed && (guess || found.match !== 'strong')) {
+    const reason = found.reason ?? 'LinkedIn profile found';
+    person.match = 'possible';
+    person.reason = guess && !reason.includes(GUESS_REASON) ? `${reason} · ${GUESS_REASON}` : reason;
+  }
 }
 
 /** The website's company details, from a person's search, onto the job's own contact (never over what is there). */
@@ -604,8 +691,9 @@ export async function startContact(userId: string, jobId: string, input: StartCo
   const personId = input.personId ?? null;
 
   if (isAiSite(service)) {
-    const key = await keyToUse(userId, 'upwork', AI_KEY_SERVICE[service], input.keyId);
-    const via = input.via ?? (key ? 'api' : 'tab');
+    // Find contact info with an AI is a method of its own: the window, unless the user put a key on it (`methods.ts`).
+    const route = await routeFor(userId, 'contactAi', { site: service, via: input.via ?? null, keyId: input.keyId ?? null });
+    const via = route?.via ?? 'tab';
     if (via === 'tab') {
       const { startTabSearch } = await import('./ai-tasks.js');
       return startTabSearch(userId, jobId, { kind: 'contact', site: service, personId, auto: input.queue === true });
@@ -615,17 +703,20 @@ export async function startContact(userId: string, jobId: string, input: StartCo
     const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
     const question = contactQuestion(factsOf(job), claimed.person ? personFacts(claimed.person, job) : null);
     const done = (async () => {
-      if (!key) {
+      const keyed = route?.key ? (route as Route & { key: ResolvedKey }) : null;
+      if (!keyed) {
         await endContact(claimed.target, { status: 'failed', message: `No ${AI_NAMES[service]} API key on My profile.`, by: byText(service, 'key') });
         return;
       }
       try {
-        // Find contact info clicked: the model and effort chosen for Find people (deep).
-        const { api } = await modelsFor(userId, service, 'deep');
-        let answer = await askWithWebSearch(service, key.key, [{ role: 'user', text: question }], 'deep', api);
-        let details = parseContactAnswer(answer);
-        if (!details) {
-          answer = await askWithWebSearch(
+        // The model and effort chosen for Find contact info.
+        const api = keyed.api;
+        // The route's key, else (no credits, too many requests, refused) its owner's next ones.
+        const details = await onRouteKeys(keyed, userId, async (key) => {
+          const answer = await askWithWebSearch(service, key.key, [{ role: 'user', text: question }], 'deep', api);
+          const details = parseContactAnswer(answer);
+          if (details) return details;
+          const again = await askWithWebSearch(
             service,
             key.key,
             [
@@ -636,15 +727,15 @@ export async function startContact(userId: string, jobId: string, input: StartCo
             'deep',
             api,
           );
-          details = parseContactAnswer(answer);
-        }
-        afterUse(key, AI_KEY_SERVICE[service], userId);
+          return parseContactAnswer(again);
+        });
+        afterUse(keyed.key, AI_KEY_SERVICE[service], userId);
         await reportWorks(userId, service);
         const status = await applyDetails(claimed.target, claimed.before, details, service, byText(service, 'api'));
         await searchEnded(userId, jobId, 'contact', status);
       } catch (error) {
+        // The key that failed last was noted by `onRouteKeys`.
         const keyFailed = error instanceof AiKeyError;
-        if (keyFailed) await keyProblem(key, error.message);
         const problem = problemOfAiError(error);
         if (problem) await reportProblem(userId, problem, service);
         const message = error instanceof AiKeyError || error instanceof AiError ? error.message : 'The search failed. Try again.';
@@ -656,7 +747,7 @@ export async function startContact(userId: string, jobId: string, input: StartCo
   }
 
   // Picked or chosen before the search is claimed: a key that cannot be used is a 400, not a failed search.
-  const owned = await keyToUse(userId, 'upwork', service, input.keyId);
+  const owned = await keysToTry(userId, 'upwork', service, input.keyId);
   const claimed = await claimContact(jobId, personId, service);
   if (!claimed) return NOTHING_RUNS;
   const done = runService(userId, claimed, service, input.again === true, owned).catch((error: unknown) =>
@@ -687,9 +778,10 @@ export async function applyDetails(
   await endContact(target, {
     status,
     // The warning about AI details is on My profile, not on each job.
-    message: changed ? null : `${AI_NAMES[site]} found nothing new.`,
+    message: changed ? null : reachable(before) ? `${AI_NAMES[site]} found nothing new.` : `${AI_NAMES[site]} found no contact details on a public page.`,
     by,
     contact,
+    found: details,
   });
   return status;
 }
@@ -699,9 +791,10 @@ async function runService(
   claimed: { target: Target; person: UpworkPerson | null; before: UpworkContact | null },
   service: ContactService,
   again: boolean,
-  owned: ResolvedKey | null,
+  keys: ResolvedKey[],
 ) {
   const { target, person, before } = claimed;
+  const owned = keys[0] ?? null;
   try {
     const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: target.jobId } });
     const lookup = lookupOf(job);
@@ -714,6 +807,8 @@ async function runService(
       problems: [],
       used: false,
       key: owned,
+      backups: keys.slice(1),
+      replaced: [],
     };
     if (person) {
       search.contact.name = person.name;
@@ -773,18 +868,22 @@ async function runService(
     } else if (!nothingToAdd(service, search.contact)) {
       if (!domain && company && service === 'tavily') {
         // The company's website, when only its name is known. Another company may have that name.
-        const results = await attempt(search, userId, 'tavily', () => webSearch(owned.key, `${company} official website`));
+        const results = await attempt(search, userId, 'tavily', (key) => webSearch(key, `${company} official website`));
         const match = results?.map((r) => domainOf(r.url)).find((d) => d && !isSharedHost(d) && domainName(d) === squashCompany(company));
         if (match) {
           domain = match;
           search.contact.sure = false;
         }
       }
-      await serviceStep(search, userId, service, owned, { domain, company });
+      await serviceStep(search, userId, service, { domain, company });
     }
-    if (search.used && owned) {
-      afterUse(owned, service, userId);
+    if (search.used && search.key) {
+      afterUse(search.key, service, userId);
       if (!search.keyFailed) await reportWorks(userId, service);
+    }
+    if (search.replaced.length && search.key && !search.keyFailed) {
+      const said = `${SERVICE_NAMES[service]} key ${search.replaced.join(", ")} failed, so key ····${search.key.last4} was used.`;
+      search.note = [search.note, said].filter(Boolean).join(' ');
     }
 
     search.contact.company = person ? null : company;
@@ -863,6 +962,8 @@ export async function savePersonContact(
       ? { ...NO_CONTACT }
       : { status: reachable(contact) ? 'found' : 'not_found', message: null, at: new Date().toISOString(), by: 'manual', info: contact };
     if (input.title) person.title = input.title;
+    // Typed in by hand: the user knows who it is.
+    person.weak = null;
     await tx.upworkJob.update({ where: { id: jobId }, data: { people: peopleJson(people) } });
   });
 }

@@ -3,7 +3,8 @@
  * part B).
  *
  * Each thing romva asks an AI is a method: the quick find after each saved
- * job, Find people, Find contact info with an AI, and the four proposal steps.
+ * job (and its backup, 2026-12-08), Find people, Find contact info with an AI,
+ * and the four proposal steps.
  * For each, the user picks the AI and how it runs: `window` (betaU asks in the
  * user's own browser, free) or `key` (an API key, paid). They also pick the
  * key, the models, and, for proposal step 1, web search.
@@ -29,7 +30,7 @@ import { keysToTry, usableKeys, withFallback, type ResolvedKey, type UsableKey }
 import { apiOf, obj, resolveModels, windowOf, type ApiEffort, type ApiPick, type WindowPick } from './ai-models.js';
 import { reportProblem } from './problems.js';
 
-export const METHODS = ['quickFind', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4'] as const;
+export const METHODS = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4'] as const;
 export type Method = (typeof METHODS)[number];
 
 export const PROPOSAL_STEPS = [1, 2, 3, 4] as const;
@@ -38,6 +39,7 @@ export const stepMethod = (step: ProposalStep): Method => `proposal${step}` as M
 
 export const METHOD_NAMES: Record<Method, string> = {
   quickFind: 'Quick find',
+  quickFindBackup: 'Quick find · backup',
   findPeople: 'Find people',
   contactAi: 'Find contact info (AI)',
   proposal1: 'Proposal 1 · Reference work',
@@ -49,6 +51,7 @@ export const METHOD_NAMES: Record<Method, string> = {
 /** How hard each method's AI works unless the user chose models: the quick find and the spam clean are light. */
 export const METHOD_LEVEL: Record<Method, SearchLevel> = {
   quickFind: 'light',
+  quickFindBackup: 'light',
   findPeople: 'deep',
   contactAi: 'deep',
   proposal1: 'deep',
@@ -74,7 +77,7 @@ export const CLEAN_MODES = ['rules', 'ai', 'with3'] as const;
 export type CleanMode = (typeof CLEAN_MODES)[number];
 
 export interface MethodSetting {
-  /** The AI; `off` only for the quick find. */
+  /** The AI; `off` only for the quick find and its backup. */
   site: AiSite | 'off';
   /** `window`: betaU asks in the user's browser (free). `key`: an API key (paid). */
   via: MethodVia;
@@ -94,8 +97,11 @@ export type Methods = Record<Method, MethodSetting>;
 const isAi = (value: unknown): value is AiSite => typeof value === 'string' && (AI_SITES as readonly string[]).includes(value);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The quick find, Find people and the contact search look on the web; the proposal steps write. */
-const isSearch = (method: Method) => method === 'quickFind' || method === 'findPeople' || method === 'contactAi';
+/** The quick find (and its backup), Find people and the contact search look on the web; the proposal steps write. */
+const isSearch = (method: Method) => method === 'quickFind' || method === 'quickFindBackup' || method === 'findPeople' || method === 'contactAi';
+
+/** The methods that may be off: the quick find, and its backup (off unless the user picks an AI). */
+const canBeOff = (method: Method) => method === 'quickFind' || method === 'quickFindBackup';
 
 /** A proposal step's models when the user chose none: some thinking to write, little to clean. */
 function proposalModels(method: Method, site: AiSite): { window: WindowPick; api: ApiPick } {
@@ -141,6 +147,10 @@ function siteOf(method: Method, row: SettingsRow | null, stored: Record<string, 
     case 'quickFind':
       if (row?.quickFind === 'off') return 'off';
       return isAi(row?.quickFind) ? row.quickFind : (saved ?? QUICK_FIND_DEFAULT);
+    case 'quickFindBackup':
+      // 2026-12-08: the AI that takes a job while the quick find's own AI is busy with another
+      // (or could not answer). Off until the user picks one.
+      return saved ?? 'off';
     case 'findPeople':
       return isAi(row?.preferredAi) ? row.preferredAi : (saved ?? FIRST_AI);
     case 'contactAi':
@@ -216,7 +226,7 @@ export async function saveMethods(userId: string, input: Partial<Record<Method, 
     const change = input[method];
     if (!change) continue;
     const site = change.site ?? now[method].site;
-    if (site === 'off' && method !== 'quickFind') throw new BadRequestError(`${METHOD_NAMES[method]} cannot be off.`);
+    if (site === 'off' && !canBeOff(method)) throw new BadRequestError(`${METHOD_NAMES[method]} cannot be off.`);
     const moved = site !== now[method].site;
     const ai = site === 'off' ? null : site;
     let via: MethodVia = ai ? (change.via ?? (moved ? 'window' : now[method].via)) : 'window';

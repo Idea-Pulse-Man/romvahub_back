@@ -107,6 +107,8 @@ export const SaveUpworkJobsSchema = z.object({
 
 /** betaU, before it saves a job: what to ask the quick-find AI about it, if anything. */
 export const QuickFindQuestionSchema = z.object({ job: UpworkJobInputSchema });
+/** betaU 2.1.0+: `backup` asks with the key on the quick find's backup (its own AI was busy with another job). */
+export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: z.boolean().optional() });
 
 export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'skipped']);
 
@@ -283,7 +285,7 @@ export const MyUpworkSchema = z.object({
 });
 // ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
 
-export const METHOD_VALUES = ['quickFind', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4'] as const;
+export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4'] as const;
 
 const methodModels = {
   window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),

@@ -299,6 +299,44 @@ describe('the quick find', () => {
       expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'api' });
     });
 
+    it('betaU 2.1.0: the quick find’s backup — off until set; another AI’s window, or a key romva asks with', async () => {
+      const question = async () => (await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200)).body;
+      const methods = (body: Record<string, unknown>) => user.agent.put('/api/upwork/me/methods').send(body);
+      expect((await user.agent.get('/api/upwork/me/methods').expect(200)).body.methods.quickFindBackup).toMatchObject({ site: 'off', via: 'window', name: 'Quick find · backup' });
+      expect((await question()).backup).toBeUndefined();
+      // Another AI's window: the same question, asked there.
+      await methods({ quickFindBackup: { site: 'chatgpt' } }).expect(200);
+      const withWindow = await question();
+      expect(withWindow).toMatchObject({ why: null, ask: { site: 'gemini' }, backup: { site: 'chatgpt', via: 'window', level: 'light' } });
+      expect(withWindow.backup.choice).toBeTypeOf('object');
+      // A key on the backup: romva asks with it (betaU's `backup`), never without it.
+      expect((await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich(), backup: true }).expect(200)).body).toEqual({ run: null, why: 'window' });
+      // The quick find's own AI in its own window is one lane: no backup.
+      await methods({ quickFindBackup: { site: 'gemini' } }).expect(200);
+      expect((await question()).backup).toBeUndefined();
+      await prisma.userServiceKey.create({ data: { userId: user.id, service: 'gemini', keyEncrypted: encryptSecret('gm-key-1234'), last4: '1234' } });
+      await keyOn(user.id, 'gemini', ['quickFindBackup']);
+      expect((await question()).backup).toEqual({ site: 'gemini', via: 'key' });
+      // The quick find itself still asks in betaU's window (the key is on the backup only).
+      expect((await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich() }).expect(200)).body).toEqual({ run: null, why: 'window' });
+      const started = (await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich(), backup: true }).expect(200)).body;
+      expect(started).toMatchObject({ why: null, run: { site: 'gemini' } });
+      let run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      for (let i = 0; i < 50 && run.status === 'running'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      }
+      expect(run).toMatchObject({ status: 'done', site: 'gemini' });
+      expect(levels).toEqual(['light']);
+      // Counted on the backup's own line (My profile → Keys).
+      expect(await prisma.upworkKeyUse.findMany({ where: { userId: user.id }, select: { method: true, runs: true } })).toEqual([{ method: 'quickFindBackup', runs: 1 }]);
+      // Off again: no backup.
+      await methods({ quickFindBackup: { site: 'off' } }).expect(200);
+      expect((await question()).backup).toBeUndefined();
+      // Only the quick find and its backup may be off.
+      await methods({ findPeople: { site: 'off' } }).expect(400);
+    });
+
     it('betaU 1.6.7: the key’s search failed: the job saved with the reason, no second search', async () => {
       await giveGeminiKey();
       providers.gemini!.ask = async () => {

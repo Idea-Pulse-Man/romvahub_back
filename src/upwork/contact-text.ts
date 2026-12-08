@@ -343,6 +343,55 @@ export function titleRank(title: string | null | undefined): number {
   return 0;
 }
 
+/** A Markdown link with a web address: "[linkedin.com](https://…)". */
+const MD_LINK = /\[([^\]]*)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)\)/g;
+
+/**
+ * An AI's sentence, at most `max` letters as shown (its links' addresses not
+ * counted). Its citations are Markdown links ("([linkedin.com](https://…))"): they
+ * are kept whole, for the card to show as links, never cut in half. One that an
+ * earlier limit cut ("([linkedin.com](https") has no address left: it goes.
+ */
+export function plainSentence(value: string, max = 300): string {
+  const s = value
+    .replace(/\s+/g, ' ')
+    .trim()
+    // A link cut off: "[text](https…" not closed before a space or the end, or "[text" at the end.
+    .replace(/\s*\(?\[[^\]]*\]\((?![^)\s]*\))[^)\s]*(?=\s|$)/g, '')
+    .replace(/\s*\(?\[[^\]]*$/, '')
+    .replace(/\(\s*\)/g, '')
+    .trim();
+  // Text and links in turn: the text is cut at a word, a link is taken whole or not at all.
+  const pieces: Array<{ text: string; link?: string }> = [];
+  let last = 0;
+  for (const m of s.matchAll(MD_LINK)) {
+    pieces.push({ text: s.slice(last, m.index) }, { text: m[1] || m[2]!, link: m[0] });
+    last = m.index + m[0].length;
+  }
+  pieces.push({ text: s.slice(last) });
+  let shown = 0;
+  let out = '';
+  for (const piece of pieces) {
+    if (shown + piece.text.length <= max) {
+      out += piece.link ?? piece.text;
+      shown += piece.text.length;
+      continue;
+    }
+    if (!piece.link) {
+      let cut = piece.text.slice(0, max - shown);
+      const space = cut.lastIndexOf(' ');
+      if (space > 0) cut = cut.slice(0, space);
+      out += cut;
+    }
+    // A bracket opened and cut: it goes with what is in it.
+    return `${out.replace(/\s*\((?![^)]*\))[^)]*$/, '').replace(/[\s,;:·(-]+$/, '')}…`;
+  }
+  return out;
+}
+
+/** The words of a sentence with links (`plainSentence`), without their addresses. */
+export const linkText = (value: string) => value.replace(MD_LINK, (_, text: string, url: string) => text || url);
+
 /** A part of a job title that names a team, not a company ("President, Board of Directors"). */
 const TEAM_PART =
   /^(?:the )?(?:board|directors|(?:[\w&]+ )?(?:department|division|committee|team)|operations|marketing|sales|engineering|product|technology|finance|hr|human resources|business development|strategy|growth|r&d)$/i;

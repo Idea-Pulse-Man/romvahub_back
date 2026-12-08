@@ -441,8 +441,15 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   take(search, { ...found, linkedin: found.linkedin ?? lead.linkedin }, 'Prospeo', true, true);
   // Not by their full name at the company's own website: a guess to check.
   if (!where.domain || !(wanted && sameName(lead.name, wanted))) c.sure = false;
+  // A possible person's email is kept, and the card says why it is only possible (user, 2026-12-08).
+  const who = `${lead.name}${lead.title ? ` (${lead.title})` : ''}`;
+  const elsewhere = exactly(lead) ? '' : ` at ${lead.employers[0] ?? 'another company'}, a company named like ${at}`;
   if (missed && !sameName(lead.name, missed)) {
-    c.warning = `Prospeo has no ${missed} at ${at}, but found ${lead.name}${lead.title ? ` (${lead.title})` : ''} there. It may be another person.`;
+    c.warning = `Possible match: Prospeo has no ${missed} at ${at}, but found ${who}${elsewhere || ' there'}, with the same first name. It may be another person.`;
+  } else if (search.person && wanted && !sameName(lead.name, wanted)) {
+    c.warning = `Possible match: Prospeo’s people search found ${who}${elsewhere || ` at ${at}`}: only the first name “${wanted.trim().split(/\s+/)[0]}” and the company fit. It may be another person.`;
+  } else if (elsewhere && search.person) {
+    c.warning = `Possible match: Prospeo found ${who}${elsewhere}. It may be another company.`;
   }
   const what = found.email || found.phone ? '' : search.key?.finds === 'phone' ? ', without a mobile' : found.noEmail === 'hidden' ? ', with an email it did not reveal' : ', without an email';
   search.note = `${missed ? `Prospeo has no match for ${missed} at ${at}. ` : ''}${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}${what}.`;
@@ -517,7 +524,17 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       }
       // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
       const sameAsAsked = byLinkedin && !byName;
-      const got = person && (person.phone || person.email || person.linkedin) && take(search, person, 'Prospeo', true, sameAsAsked);
+      // Asked by the name, Prospeo gave a similar one ("Ben Desmarez" for "Benjamin Desmarez"): kept, and said why it is only possible.
+      // Only the first or the last name the same: "John Smith" for "Jane Doe" is someone else, never taken.
+      const lastSame = (a: string, b: string) => words(a).length > 1 && words(a).at(-1) === words(b).at(-1);
+      const similar = Boolean(
+        person && !sameAsAsked && c.name && !sameName(c.name, person.name) && (sameFirstName(c.name, person.name) || lastSame(c.name, person.name)) && (person.phone || person.email),
+      );
+      if (person && similar) {
+        c.warning = `Possible match: asked for ${c.name} at ${at}, Prospeo gave ${person.name}${person.title ? ` (${person.title})` : ''}${person.employer ? ` at ${person.employer}` : ''}, a similar name. It may be another person.`;
+        c.sure = false;
+      }
+      const got = person && (person.phone || person.email || person.linkedin) && take(search, person, 'Prospeo', true, sameAsAsked || similar);
       if (got && byName && !search.note) search.note = `Prospeo does not know this LinkedIn: found by the name at ${at}.`;
       if (!got && search.problems.length === problemsBefore) {
         const asked = byName || (byLinkedin && isFullName(name) && at)

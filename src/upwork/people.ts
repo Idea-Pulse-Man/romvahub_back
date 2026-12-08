@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
-import { EMPTY_CONTACT, companyInTitle, withAll, type UpworkContact } from './contact-text.js';
+import { EMPTY_CONTACT, companyInTitle, plainSentence, withAll, type UpworkContact } from './contact-text.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 import { english } from './translate.js';
 
@@ -160,7 +160,8 @@ export function peopleOf(json: unknown): UpworkPerson[] {
         location: str(row['location']),
         linkedin: str(row['linkedin']),
         match: row['match'] === 'strong' ? 'strong' : 'possible',
-        reason: str(row['reason']) ?? '',
+        // Saved before 2026-12-08, a citation link cut in half ("([linkedin.com](https"): shown as plain words.
+        reason: plainSentence(str(row['reason']) ?? '', 600),
         weak: str(row['weak']),
         source: str(row['source']),
         foundBy: str(row['foundBy']) ?? 'AI',

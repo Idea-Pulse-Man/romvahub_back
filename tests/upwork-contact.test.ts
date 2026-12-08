@@ -3,7 +3,7 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
-import { companyByDomain, companyInTitle, goodEmail, goodPhone, linkedinUrl, ownWebsite, readPage, realCompany, splitTitle } from '../src/upwork/contact-text.js';
+import { companyByDomain, companyInTitle, goodEmail, goodPhone, linkedinUrl, linkText, ownWebsite, plainSentence, readPage, realCompany, splitTitle } from '../src/upwork/contact-text.js';
 import { icypeasWait, markdownToHtml, prospeoPace, web } from '../src/upwork/contact-sources.js';
 import { startContact, type StartContactInput } from '../src/upwork/contact.service.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
@@ -69,6 +69,23 @@ describe('reading the description', () => {
       'President, Board of Directors', 'Founder of a real estate startup', 'Owner, small business', 'Founder, Stealth Startup', 'Founder, Self-employed', null]) {
       expect(companyInTitle(title)).toBeNull();
     }
+  });
+
+  it('shows an AI’s reason as plain words: its citation links as their text, a cut one gone (2026-12-08)', () => {
+    // Isabelle Da Silva's card, saved with the link cut at 300 characters.
+    expect(plainSentence('I found no public source linking her or Weasy, a pet-products company, to the Upwork software project. ([linkedin.com](https · the job shows only a name and a place'))
+      .toBe('I found no public source linking her or Weasy, a pet-products company, to the Upwork software project. · the job shows only a name and a place');
+    // A whole link is kept, for the card to show as a link; its address is not counted in the limit.
+    const kohabit = 'Founded Kohabit. ([kohabit.ca](https://www.kohabit.ca/press?utm_source=openai))';
+    expect(plainSentence(kohabit)).toBe(kohabit);
+    expect(linkText(kohabit)).toBe('Founded Kohabit. (kohabit.ca)');
+    expect(plainSentence(`${'w'.repeat(280)} ([linkedin.com](https://www.linkedin.com/pub/dir/Isabelle/Da-Silva?utm_source=openai))`)).toContain('(https://www.linkedin.com/pub/dir/Isabelle/Da-Silva?utm_source=openai)');
+    // Cut in half before: no address left.
+    expect(plainSentence('Lists her in Winter Garden ([linkedin.com](https://www.linkedin.com/pub/dir/Isabelle/Da')).toBe('Lists her in Winter Garden');
+    // Too long: cut at a word, never inside a link (the link goes whole).
+    const long = plainSentence(`${'word '.repeat(70)}([site.com](https://site.com/a))`, 300);
+    expect(long.endsWith('word…')).toBe(true);
+    expect(long).not.toContain('site.com');
   });
 
   it('finds the sites the study log of 2026-12-07 showed it missed', () => {
@@ -529,13 +546,23 @@ describe('Find contact info', () => {
       const second = await setUp([benjamin]);
       prospeo(null, { error: false, results: [lead('p-b2', 'Benjamin Tremblay', 'Founder')] }, { 'p-b2': 'bt@kohabit.ca' });
       const other = await findFor(second.id, second.jobId, 'ben');
-      expect(other.info.warning).toBe('Prospeo has no Benjamin Desmarez at Kohabit, but found Benjamin Tremblay (Founder) there. It may be another person.');
+      expect(other.info.warning).toBe('Possible match: Prospeo has no Benjamin Desmarez at Kohabit, but found Benjamin Tremblay (Founder) there, with the same first name. It may be another person.');
+      expect(other.info.email).toBe('bt@kohabit.ca');
       expect((await view(second.id)).people[0].weak).toBe(other.info.warning);
       const third = await setUp([benjamin]);
       prospeo(null, { error: false, results: [lead('p-cto', 'Marc Roy', 'CTO')] }, { 'p-cto': 'marc@kohabit.ca' });
       const none = await findFor(third.id, third.jobId, 'ben');
       expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person']);
       expect(none.message).toContain('Prospeo’s people search at Kohabit (Founder) found 1, none named Benjamin.');
+    });
+
+    it('a similar name from Prospeo (asked by the full name): its email kept, and the card says why it is only possible', async () => {
+      const { id, jobId } = await setUp([benjamin]);
+      prospeo({ error: false, person: { full_name: 'Ben Desmarez', current_job_title: 'Founder', email: { revealed: true, email: 'ben@kohabit.ca' } }, company: { name: 'Kohabit' } }, null, {});
+      const found = await findFor(id, jobId, 'ben');
+      expect(found).toMatchObject({ status: 'found', info: { email: 'ben@kohabit.ca', sure: false } });
+      expect(found.info.warning).toBe('Possible match: asked for Benjamin Desmarez at Kohabit, Prospeo gave Ben Desmarez (Founder) at Kohabit, a similar name. It may be another person.');
+      expect((await view(id)).people[0].weak).toBe(found.info.warning);
     });
 
     it('a first name only ("Ben"): the person of that first name at the company itself, before one at "Kohabit Shoes"', async () => {
@@ -550,6 +577,7 @@ describe('Find contact info', () => {
       expect(calls.map((c) => c.path)).toEqual(['/search-person', '/enrich-person']);
       expect(calls[1]!.body).toEqual({ data: { person_id: 'p-ben' } });
       expect(found).toMatchObject({ status: 'found', info: { name: 'Benjamin Desmarez', email: 'benjamin@kohabit.ca', sure: false } });
+      expect(found.info.warning).toBe('Possible match: Prospeo’s people search found Benjamin Desmarez (Founder) at Kohabit: only the first name “Ben” and the company fit. It may be another person.');
     });
 
     it('the job’s own contact with no name: the founder or CEO at the company’s website; nobody there costs nothing', async () => {

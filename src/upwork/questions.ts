@@ -6,7 +6,7 @@
  * data, and nothing in the answer is used before it is checked here.
  */
 import { jsonIn } from '../ai/web-search/index.js';
-import { goodEmail, goodPhone, linkedinUrl, MAX_EACH } from './contact-text.js';
+import { goodEmail, goodPhone, linkedinUrl, MAX_EACH, plainSentence } from './contact-text.js';
 
 /** What a question says about the job. Never the user's own notes. */
 export interface JobFacts {
@@ -325,6 +325,8 @@ const text = (value: unknown, max: number): string | null => {
   const clean = value.replace(/\s+/g, ' ').trim();
   return clean ? clean.slice(0, max) : null;
 };
+/** An AI's "reason": plain words, its citation links as their text (`plainSentence`). */
+const sentence = (value: unknown, max: number): string | null => (typeof value === 'string' ? plainSentence(value, max) || null : null);
 const webPage = (value: unknown): string | null => {
   const url = text(value, 500);
   if (!url) return null;
@@ -447,7 +449,7 @@ export function parseLinkedinAnswer(answer: string): PeopleAnswer | null {
     const name = text(row['name'], 100);
     const linkedin = realProfile(row['linkedin']);
     // A real LinkedIn profile is reason enough when the AI gave none.
-    const given = text(row['reason'], 300);
+    const given = sentence(row['reason'], 300);
     const reason = given ?? (linkedin ? 'LinkedIn profile found' : null);
     const source = webPage(row['source']);
     const id = (linkedin ?? name ?? '').toLowerCase();
@@ -549,6 +551,6 @@ export function parseContactAnswer(answer: string): FoundDetails | null {
     morePhones: moreOf(json['more_phones'], goodPhone, true),
     pages: [...pages].slice(0, 10),
     match: String(json['match'] ?? '').toLowerCase() === 'strong' ? 'strong' : 'possible',
-    reason: text(json['reason'], 300),
+    reason: sentence(json['reason'], 300),
   };
 }

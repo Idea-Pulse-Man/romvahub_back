@@ -25,7 +25,7 @@ import { prisma } from '../prisma.js';
 import { Prisma, type UpworkProposalStep } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type Turn } from '../ai/web-search/index.js';
 import { contactView } from './contact.service.js';
-import { countRun, methodsOf, PROPOSAL_STEPS, routeFor, stepMethod, type CleanMode, type ProposalStep, type Route, type RouteInput } from './methods.js';
+import { methodsOf, onRouteKeys, PROPOSAL_STEPS, routeFor, stepMethod, type CleanMode, type ProposalStep, type Route, type RouteInput } from './methods.js';
 import { peopleOf } from './people.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
 import {
@@ -51,7 +51,7 @@ import {
   type ScreeningAnswer,
   type StepData,
 } from './proposal-text.js';
-import { afterUse, keyProblem } from './service-keys.js';
+import { afterUse } from './service-keys.js';
 import { clientCompany, findOwned, type UpworkActor } from './upwork.service.js';
 
 /** The texts kept for Undo. */
@@ -695,20 +695,23 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
 }
 
 async function runOnKey(link: LinkRow, step: ProposalStep, route: Route & { key: NonNullable<Route['key']> }, runId: string, question: string): Promise<void> {
-  const { site, key, level, api } = route;
+  const { site, level, api } = route;
   // Step 1 searches the web for reference solutions; steps 2–4 only write: no web search (cheaper, faster).
   const options = { webSearch: step === 1 };
   try {
-    await countRun(route, link.userId);
-    const first: Turn[] = [{ role: 'user', text: question }];
-    let answer = await askWithWebSearch(site, key.key, first, level, api, options);
-    let text = proposalResult(answer);
-    if (!text) {
-      const again: Turn[] = [...first, { role: 'assistant', text: answer }, { role: 'user', text: AGAIN_QUESTION }];
-      answer = await askWithWebSearch(site, key.key, again, level, api, options);
-      text = proposalResult(answer);
-    }
-    afterUse(key, AI_KEY_SERVICE[site], link.userId);
+    // The route's key, else (no credits, too many requests, refused) its owner's next ones.
+    const text = await onRouteKeys(route, link.userId, async (key) => {
+      const first: Turn[] = [{ role: 'user', text: question }];
+      let answer = await askWithWebSearch(site, key.key, first, level, api, options);
+      let text = proposalResult(answer);
+      if (!text) {
+        const again: Turn[] = [...first, { role: 'assistant', text: answer }, { role: 'user', text: AGAIN_QUESTION }];
+        answer = await askWithWebSearch(site, key.key, again, level, api, options);
+        text = proposalResult(answer);
+      }
+      return text;
+    });
+    afterUse(route.key, AI_KEY_SERVICE[site], link.userId);
     await reportWorks(link.userId, site);
     if (!text) {
       await endStep(link.id, step, runId, { failed: `${AI_NAMES[site]} gave no proposal text. Try again.` });
@@ -716,8 +719,8 @@ async function runOnKey(link: LinkRow, step: ProposalStep, route: Route & { key:
     }
     if (await endStep(link.id, step, runId, { text, site, via: 'api', model: api.model })) await continueRunAll(link.id, { wait: true });
   } catch (error) {
+    // The key that failed last was noted by `onRouteKeys`.
     const keyFailed = error instanceof AiKeyError;
-    if (keyFailed) await keyProblem(key, error.message);
     const problem = problemOfAiError(error);
     if (problem) await reportProblem(link.userId, problem, site);
     if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, jobUserId: link.id, step }, 'A proposal step failed');

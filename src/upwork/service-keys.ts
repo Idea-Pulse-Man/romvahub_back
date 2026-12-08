@@ -10,13 +10,28 @@
  * the plan's amount, when they renew — read when it is saved, on Refresh and
  * after each use. A key the service refuses is not saved; one it cannot check
  * now is saved as "not checked yet".
+ *
+ * A user may save several keys of one service. The first in their order is
+ * the default; the others take over one by one when it fails
+ * (`keys/key-access.ts`: `withFallback`). Who else uses them and (Prospeo)
+ * what a search finds are set for the service, so every key of it is alike.
  */
 import { decryptSecret, encryptSecret } from '../crypto/secret-box.js';
 import { BadRequestError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { AI_KEY_SERVICE, AiKeyError, checkAiKey, type AiKeyService, type AiSite } from '../ai/web-search/index.js';
-import { effectiveShare, keyFinds, loadPerson, markUsed, shareChoices, type KeyFinds, type KeyPerson, type ShareWith } from '../keys/key-access.js';
+import {
+  KEY_ORDER,
+  effectiveShare,
+  keyFinds,
+  loadPerson,
+  markUsed,
+  shareChoices,
+  type KeyFinds,
+  type KeyPerson,
+  type ShareWith,
+} from '../keys/key-access.js';
 
 export const CONTACT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas'] as const;
 export type ContactService = (typeof CONTACT_SERVICES)[number];
@@ -180,6 +195,11 @@ export interface KeyView {
   /** Who used it last (the owner shows as themselves), and when. */
   lastUsedBy: string | null;
   lastUsedAt: string | null;
+  /**
+   * The service's other saved keys, in the owner's order: each takes over
+   * when the one before it fails. Only on the service's first (default) key.
+   */
+  backups?: KeyView[];
 }
 
 export const isLow = (row: Pick<KeyRow, 'remaining' | 'limit' | 'unit'>) =>
@@ -235,20 +255,33 @@ async function viewOne(userId: string, service: KeyService, row: KeyRow | null):
   return view(service, row, owner, row.lastUsedById ? names.get(row.lastUsedById) : null);
 }
 
+/** One entry per service: its default key (or none saved), with the other keys as `backups`. */
 export async function keysView(userId: string): Promise<KeyView[]> {
-  const rows = await prisma.userServiceKey.findMany({ where: { userId } });
+  const rows = await prisma.userServiceKey.findMany({ where: { userId }, orderBy: KEY_ORDER });
   const [owner, names] = await Promise.all([loadPerson(userId), usersOf(rows)]);
+  const one = (service: KeyService, row: KeyRow | undefined) => view(service, row, owner, row?.lastUsedById ? names.get(row.lastUsedById) : null);
   return KEY_SERVICES.map((service) => {
-    const row = rows.find((r) => r.service === service);
-    return view(service, row, owner, row?.lastUsedById ? names.get(row.lastUsedById) : null);
+    const [first, ...rest] = rows.filter((r) => r.service === service);
+    return { ...one(service, first), backups: rest.map((row) => one(service, row)) };
   });
+}
+
+/** The user's key of `service`: `keyId`, else their default one. Null: none saved (or not theirs). */
+async function rowOf(userId: string, service: KeyService, keyId?: string | null): Promise<KeyRow | null> {
+  return prisma.userServiceKey.findFirst({ where: { userId, service, ...(keyId ? { id: keyId } : {}) }, orderBy: KEY_ORDER });
+}
+
+async function mustRow(userId: string, service: KeyService, keyId?: string | null): Promise<KeyRow> {
+  const row = await rowOf(userId, service, keyId);
+  if (!row) throw new BadRequestError(keyId ? `No such ${SERVICE_NAMES[service]} key is saved.` : `No ${SERVICE_NAMES[service]} key is saved.`);
+  return row;
 }
 
 /** Called after each account read (Telegram's "credits low"); set by `telegram/upwork-alerts.ts`. */
 export const keyHooks: { creditsRead?: (row: KeyRow) => Promise<void> } = {};
 
-async function stored(userId: string, service: KeyService, data: Partial<KeyRow>) {
-  const row = await prisma.userServiceKey.update({ where: { userId_service: { userId, service } }, data });
+async function stored(id: string, data: Partial<KeyRow>) {
+  const row = await prisma.userServiceKey.update({ where: { id }, data });
   if (keyHooks.creditsRead) {
     await keyHooks.creditsRead(row).catch((error: unknown) =>
       logger.warn({ why: error instanceof Error ? error.message : String(error) }, 'Credits alert failed'),
@@ -274,18 +307,26 @@ async function checkShare(userId: string, shareWith: ShareWith): Promise<void> {
 }
 
 /**
- * Saves (or replaces) a key, after asking its service. Refused: not saved, and the service's reason.
- * `shareWith`: who else uses it (left out: unchanged, or "Only me" for a new key).
+ * Saves a key after asking its service. Refused: not saved, and the service's reason.
+ * `keyId`: replaces that key. `add`: one more key of the service (at the end of
+ * the order). Neither: replaces the default key, or saves the first one.
+ * `shareWith`: who else uses the service's keys (left out: unchanged; a new
+ * service's key is "Only me", one more key is shared like the others).
  */
 export async function saveKey(
   userId: string,
   service: KeyService,
-  input: { key: string; accountEmail?: string | null; shareWith?: ShareWith | null },
+  input: { key: string; accountEmail?: string | null; shareWith?: ShareWith | null; keyId?: string | null; add?: boolean | null },
 ): Promise<KeyView> {
   if (input.shareWith) await checkShare(userId, input.shareWith);
   const key = cleanKey(input.key);
   const accountEmail = service === 'icypeas' ? input.accountEmail?.trim().toLowerCase() || null : null;
   if (service === 'icypeas' && !accountEmail) throw new BadRequestError('Icypeas also needs the email of its account.');
+  const all = await prisma.userServiceKey.findMany({ where: { userId, service }, orderBy: KEY_ORDER });
+  const previous = input.keyId ? await mustRow(userId, service, input.keyId) : input.add ? null : (all[0] ?? null);
+  if (all.some((row) => row.id !== previous?.id && decryptSecret(row.keyEncrypted) === key)) {
+    throw new BadRequestError(`This ${SERVICE_NAMES[service]} key is saved already.`);
+  }
   let account: Account | null = null;
   let problem: string | null = null;
   try {
@@ -294,7 +335,6 @@ export async function saveKey(
     if (error instanceof KeyRefused) throw new BadRequestError(error.message);
     problem = `Not checked yet: ${error instanceof Error ? error.message : 'the service could not be reached.'}`;
   }
-  const previous = await prisma.userServiceKey.findUnique({ where: { userId_service: { userId, service } } });
   const data = {
     keyEncrypted: encryptSecret(key),
     last4: key.slice(-4),
@@ -308,49 +348,75 @@ export async function saveKey(
     // A new key: its credits are new too.
     lowSentAt: previous && previous.keyEncrypted && decryptSecret(previous.keyEncrypted) === key ? previous.lowSentAt : null,
   };
-  const share = input.shareWith ? { shareWith: input.shareWith } : {};
-  await prisma.userServiceKey.upsert({
-    where: { userId_service: { userId, service } },
-    create: { userId, service, ...data, ...share },
-    update: { ...data, ...share },
-  });
-  const row = await stored(userId, service, {});
-  logger.info({ userId, service, checked: Boolean(account) }, 'A service key was saved');
+  let id: string;
+  if (previous) {
+    id = previous.id;
+    await prisma.userServiceKey.update({ where: { id }, data });
+  } else {
+    // One more key is shared and finds like the service's others; it goes last.
+    const first = all[0];
+    const created = await prisma.userServiceKey.create({
+      data: {
+        userId,
+        service,
+        ...data,
+        shareWith: first?.shareWith ?? 'me',
+        finds: first?.finds ?? 'email',
+        monthlyCap: first?.monthlyCap ?? null,
+        position: all.length ? Math.max(...all.map((row) => row.position)) + 1 : 0,
+      },
+    });
+    id = created.id;
+  }
+  if (input.shareWith) await prisma.userServiceKey.updateMany({ where: { userId, service }, data: { shareWith: input.shareWith } });
+  const row = await stored(id, {});
+  logger.info({ userId, service, checked: Boolean(account), keys: previous ? all.length : all.length + 1 }, 'A service key was saved');
   return viewOne(userId, service, row);
 }
 
-/** Changes who else uses a saved key. */
+/** Changes who else uses the service's keys (all of them, so any can take over). */
 export async function shareKey(userId: string, service: KeyService, shareWith: ShareWith): Promise<KeyView> {
   await checkShare(userId, shareWith);
   const { count } = await prisma.userServiceKey.updateMany({ where: { userId, service }, data: { shareWith } });
   if (count === 0) throw new BadRequestError(`No ${SERVICE_NAMES[service]} key is saved.`);
-  return viewOne(userId, service, await prisma.userServiceKey.findUnique({ where: { userId_service: { userId, service } } }));
+  return viewOne(userId, service, await rowOf(userId, service));
 }
 
-/** Prospeo: what a search with this key asks for. */
+/** Prospeo: what a search with the service's keys asks for (every key alike). */
 export async function setFinds(userId: string, service: KeyService, finds: KeyFinds): Promise<KeyView> {
   if (service !== 'prospeo') throw new BadRequestError('Only a Prospeo key finds the email or the phone.');
   const { count } = await prisma.userServiceKey.updateMany({ where: { userId, service }, data: { finds } });
   if (count === 0) throw new BadRequestError(`No ${SERVICE_NAMES[service]} key is saved.`);
-  return viewOne(userId, service, await prisma.userServiceKey.findUnique({ where: { userId_service: { userId, service } } }));
+  return viewOne(userId, service, await rowOf(userId, service));
 }
 
-export async function removeKey(userId: string, service: KeyService): Promise<void> {
-  await prisma.userServiceKey.deleteMany({ where: { userId, service } });
+/** Makes one key the service's default (first in the order); the others keep their order after it. */
+export async function makeDefault(userId: string, service: KeyService, keyId: string): Promise<KeyView> {
+  const chosen = await mustRow(userId, service, keyId);
+  const all = await prisma.userServiceKey.findMany({ where: { userId, service }, orderBy: KEY_ORDER, select: { id: true } });
+  const order = [chosen.id, ...all.map((row) => row.id).filter((id) => id !== chosen.id)];
+  await prisma.$transaction(order.map((id, position) => prisma.userServiceKey.update({ where: { id }, data: { position } })));
+  return viewOne(userId, service, await rowOf(userId, service));
 }
 
-/** Reads the account again (Refresh, and after a use). */
-export async function refreshKey(userId: string, service: KeyService): Promise<KeyView> {
-  const row = await prisma.userServiceKey.findUnique({ where: { userId_service: { userId, service } } });
-  const key = decryptSecret(row?.keyEncrypted);
-  if (!row || !key) throw new BadRequestError(`No ${SERVICE_NAMES[service]} key is saved.`);
+/** Removes one key (`keyId`), else the default one. The next key becomes the default. */
+export async function removeKey(userId: string, service: KeyService, keyId?: string | null): Promise<void> {
+  const row = await rowOf(userId, service, keyId);
+  if (row) await prisma.userServiceKey.delete({ where: { id: row.id } });
+}
+
+/** Reads the account of one key (`keyId`, else the default) again (Refresh, and after a use). */
+export async function refreshKey(userId: string, service: KeyService, keyId?: string | null): Promise<KeyView> {
+  const row = await mustRow(userId, service, keyId);
+  const key = decryptSecret(row.keyEncrypted);
+  if (!key) throw new BadRequestError(`No ${SERVICE_NAMES[service]} key is saved.`);
   try {
     const account = await readAccount(service, key, row.accountEmail);
     const limit = service === 'icypeas' ? Math.max(row.limit ?? 0, account.remaining ?? 0) || null : account.limit;
-    return viewOne(userId, service, await stored(userId, service, { ...account, limit, checkedAt: new Date(), problem: null }));
+    return viewOne(userId, service, await stored(row.id, { ...account, limit, checkedAt: new Date(), problem: null }));
   } catch (error) {
     const problem = error instanceof KeyRefused ? error.message : `Not checked: ${error instanceof Error ? error.message : 'unknown'}`;
-    return viewOne(userId, service, await stored(userId, service, { problem }));
+    return viewOne(userId, service, await stored(row.id, { problem }));
   }
 }
 
@@ -366,7 +432,7 @@ export interface UsedKey {
  */
 export function afterUse(key: UsedKey, service: KeyService, byUserId: string): void {
   void markUsed(key.id, byUserId)
-    .then(() => refreshKey(key.ownerId, service))
+    .then(() => refreshKey(key.ownerId, service, key.id))
     .catch((error: unknown) =>
       logger.warn({ service, why: error instanceof Error ? error.message : String(error) }, 'Credits could not be read after a search'),
     );

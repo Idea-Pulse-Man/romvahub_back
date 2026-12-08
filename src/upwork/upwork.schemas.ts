@@ -325,7 +325,7 @@ export const PortfolioSchema = z.object({
     .max(50, 'At most 50 projects.'),
 });
 
-export const KeyCapSchema = z.object({ monthlyCap: z.number().int().min(1).max(1_000_000).nullable() });
+export const KeyCapSchema = z.object({ monthlyCap: z.number().int().min(1).max(1_000_000).nullable(), keyId: z.uuid().nullish() });
 
 export const ProposalStepParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), step: z.coerce.number().int().min(1).max(4) });
 /** One run's choice from the ▾ menu: another AI, the window, or a key. Left out: the step's own (My profile). */
@@ -345,7 +345,12 @@ export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) })
 export const SaveKeySchema = z.object({
   key: z.string().trim().min(8, 'This key is too short.').max(500),
   accountEmail: z.email().max(200).nullish(),
+  /** Replaces this key; `add`: one more key of the service. Neither: the default key. */
+  keyId: z.uuid().nullish(),
+  add: z.boolean().nullish(),
 });
+/** Which of the service's keys; left out: the default one. */
+export const KeyIdQuery = z.object({ keyId: z.uuid('Not a valid key id.').optional() });
 
 export const DeleteUpworkJobsSchema = z.object({
   ids: z.array(z.uuid()).min(1).max(500),

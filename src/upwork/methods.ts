@@ -24,8 +24,8 @@ import { BadRequestError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import { AI_KEY_SERVICE, AI_NAMES, AI_SITES, WEB_SEARCH_MODELS, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
-import { keyToUse, usableKeys, type ResolvedKey, type UsableKey } from '../keys/key-access.js';
+import { AI_KEY_SERVICE, AI_NAMES, AI_SITES, AiError, AiKeyError, WEB_SEARCH_MODELS, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
+import { keysToTry, usableKeys, withFallback, type ResolvedKey, type UsableKey } from '../keys/key-access.js';
 import { apiOf, obj, resolveModels, windowOf, type ApiEffort, type ApiPick, type WindowPick } from './ai-models.js';
 import { reportProblem } from './problems.js';
 
@@ -262,12 +262,27 @@ export async function saveMethods(userId: string, input: Partial<Record<Method, 
 
 // ------------------------------------------------------------------ which key, and the monthly cap
 
-/** The key a user means by "my key" for one AI: the one they picked for that AI, else their own. Never an admin's key nobody picked. */
-async function ownKey(userId: string, service: string): Promise<ResolvedKey | null> {
+/**
+ * The keys a user means by "my key" for one AI: the owner they picked for
+ * that AI, else their own — the owner's keys in order, the default first.
+ * Never an admin's key nobody picked.
+ */
+async function ownKeys(userId: string, service: string): Promise<ResolvedKey[]> {
   const usable = await usableKeys(userId, 'upwork', service);
   const choice = await prisma.userKeyChoice.findUnique({ where: { userId_service: { userId, service } }, select: { keyId: true } });
-  const pick = (choice?.keyId ? usable.find((key) => key.id === choice.keyId) : undefined) ?? usable.find((key) => key.kind === 'own');
-  return pick ? keyToUse(userId, 'upwork', service, pick.id) : null;
+  const chosen = choice?.keyId ? usable.find((key) => key.id === choice.keyId) : undefined;
+  const pick = chosen ?? usable.find((key) => key.kind === 'own');
+  if (!pick) return [];
+  // The owner's default first (not the very key the choice was saved with).
+  const first = usable.find((key) => key.ownerId === pick.ownerId && key.kind === pick.kind) ?? pick;
+  return keysToTry(userId, 'upwork', service, first.id);
+}
+
+/** The keys after the first that are not at their monthly cap: the backups of a run. */
+async function backupsOf(keys: ResolvedKey[]): Promise<ResolvedKey[]> {
+  const out: ResolvedKey[] = [];
+  for (const key of keys.slice(1)) if (!(await capOf(key.id)).reached) out.push(key);
+  return out;
 }
 
 /** "2026-12": the month a run counts in (UTC). */
@@ -301,6 +316,8 @@ export interface Route {
   via: 'tab' | 'api';
   /** With `api`: the key (null: none, and the caller says so). */
   key: ResolvedKey | null;
+  /** With `api`: the same owner's next keys of the AI, each used when the one before fails (`withFallback`). */
+  backups: ResolvedKey[];
   level: SearchLevel;
   window: WindowPick;
   api: ApiPick;
@@ -339,26 +356,38 @@ export async function routeFor(userId: string, method: Method, given: RouteInput
     fellBack: null,
   };
   const service = AI_KEY_SERVICE[site];
-  if (given.via === 'tab') return { ...base, via: 'tab', key: null };
+  if (given.via === 'tab') return { ...base, via: 'tab', key: null, backups: [] };
   if (given.via === 'api' || given.keyId) {
     // Picked for this one run: that key, else the user's own. A key at its cap is not used.
-    const key = given.keyId ? await keyToUse(userId, 'upwork', service, given.keyId) : await ownKey(userId, service);
+    const keys = given.keyId ? await keysToTry(userId, 'upwork', service, given.keyId) : await ownKeys(userId, service);
+    const key = keys[0] ?? null;
     if (key) {
       const cap = await capOf(key.id);
       if (cap.reached) throw new BadRequestError(`This ${AI_NAMES[site]} key has used its ${cap.cap} runs for this month. Use the window, or raise its cap on My profile → Keys.`);
     }
-    return { ...base, via: 'api', key };
+    return { ...base, via: 'api', key, backups: await backupsOf(keys) };
   }
-  if (!same || setting.via !== 'key') return { ...base, via: 'tab', key: null };
-  const key = setting.keyId ? await keyToUse(userId, 'upwork', service, setting.keyId).catch(() => null) : await ownKey(userId, service);
-  if (!key) return { ...base, via: 'tab', key: null, fellBack: 'gone' };
-  const cap = await capOf(key.id);
-  if (cap.reached) {
+  if (!same || setting.via !== 'key') return { ...base, via: 'tab', key: null, backups: [] };
+  const keys = setting.keyId ? await keysToTry(userId, 'upwork', service, setting.keyId).catch(() => []) : await ownKeys(userId, service);
+  // The first key not at its cap: the method's own, else the next of the same owner.
+  let start = -1;
+  let capped: KeyCap | null = null;
+  for (let i = 0; i < keys.length; i += 1) {
+    const cap = await capOf(keys[i]!.id);
+    if (!cap.reached) {
+      start = i;
+      break;
+    }
+    capped ??= cap;
+  }
+  if (keys.length === 0) return { ...base, via: 'tab', key: null, backups: [], fellBack: 'gone' };
+  if (start < 0) {
     // Once per month and key (the problems alert), then the window until the month ends.
-    await reportProblem(userId, 'key cap', capText(site, cap.cap ?? 0));
-    return { ...base, via: 'tab', key: null, fellBack: 'cap' };
+    await reportProblem(userId, 'key cap', capText(site, capped?.cap ?? 0));
+    return { ...base, via: 'tab', key: null, backups: [], fellBack: 'cap' };
   }
-  return { ...base, via: 'api', key };
+  const rest = keys.slice(start);
+  return { ...base, via: 'api', key: rest[0]!, backups: await backupsOf(rest) };
 }
 
 /** DeepSeek's window has a Search switch: a proposal step searches only when the method says so. */
@@ -372,6 +401,32 @@ export async function windowChoice(userId: string, method: Method, site: AiSite)
   const setting = resolveMethods(row)[method];
   const window = site === setting.site ? setting.window : baseModels(method, site, row?.aiModels ?? null).window;
   return { window: windowFor(method, site, window, setting.webSearch), webSearch: setting.webSearch };
+}
+
+/** An AI's API failure that another key may not have: the key refused, no credits, too many requests. */
+export function aiKeyProblem(error: unknown): string | null {
+  if (error instanceof AiKeyError) return error.message;
+  if (error instanceof AiError && error.limited) return error.message;
+  return null;
+}
+
+/**
+ * Runs `work` on the route's key and, while a key fails (`aiKeyProblem`), on
+ * its backups in turn: each run is counted on the key it ran on, and
+ * `route.key` is always the key in use (the one that answered, or failed last).
+ */
+export async function onRouteKeys<T>(route: Route & { key: ResolvedKey }, userId: string, work: (key: ResolvedKey) => Promise<T>): Promise<T> {
+  const keys = [route.key, ...route.backups];
+  const { result } = await withFallback(
+    keys,
+    async (key) => {
+      route.key = key;
+      await countRun(route, userId);
+      return work(key);
+    },
+    aiKeyProblem,
+  );
+  return result;
 }
 
 /** One run on a key: counted for its month (My profile → Keys, and the cap). Never fails the run. */
@@ -464,8 +519,8 @@ export async function keyUsesView(userId: string) {
   };
 }
 
-/** The owner sets (or, null, removes) the monthly cap of their own key. */
-export async function setMonthlyCap(userId: string, service: string, monthlyCap: number | null): Promise<void> {
-  const { count } = await prisma.userServiceKey.updateMany({ where: { userId, service }, data: { monthlyCap } });
+/** The owner sets (or, null, removes) the monthly cap of their own key (`keyId`; left out: every key of the service). */
+export async function setMonthlyCap(userId: string, service: string, monthlyCap: number | null, keyId?: string | null): Promise<void> {
+  const { count } = await prisma.userServiceKey.updateMany({ where: { userId, service, ...(keyId ? { id: keyId } : {}) }, data: { monthlyCap } });
   if (count === 0) throw new BadRequestError('No such key is saved.');
 }

@@ -14,7 +14,12 @@
  *   turned on `canControlKeys` for them. The Super Admin always may.
  * - **The user's choice.** For each service the user picks the key used:
  *   their own, one provided by an admin, or (an admin) a user's. Without a
- *   choice: their own, else the newest provided one.
+ *   choice: their own, else a provided one.
+ * - **Several keys.** An owner may save several keys of one service, in an
+ *   order (`position`): the first is the default. A search runs on the
+ *   default key of the owner picked and, when that key fails (too many
+ *   requests, no credits, refused), on the owner's next one (`withFallback`);
+ *   the failed key moves to the end, so the next one is the default now.
  *
  * The key itself never leaves the server: callers get it only through
  * `keyToUse`, which hands it to a search or a generation.
@@ -151,6 +156,8 @@ export interface UsableKey {
   problem: string | null;
   /** Prospeo: email or phone (`KEY_FINDS`). */
   finds: KeyFinds;
+  /** The owner's order of their keys of this service: the lowest is their default. */
+  position: number;
 }
 
 const KIND_ORDER: Record<UsableKind, number> = { own: 0, provided: 1, user: 2 };
@@ -166,6 +173,7 @@ type KeyRow = {
   problem: string | null;
   shareWith: string;
   finds: string;
+  position: number;
   updatedAt: Date;
 };
 
@@ -180,14 +188,18 @@ const keySelect = {
   problem: true,
   shareWith: true,
   finds: true,
+  position: true,
   updatedAt: true,
 } as const;
+
+/** An owner's keys of one service in their order: the default first. */
+export const KEY_ORDER = [{ position: 'asc' as const }, { createdAt: 'asc' as const }];
 
 /**
  * The keys `actorId` may use for work in `area` (one service, or all): their
  * own, those an admin shares with the area, and (an admin with the switch, or
  * the Super Admin) the keys of the users they control. Own first, then the
- * provided ones (newest first), then users' keys.
+ * provided ones, then users' keys; each owner's keys in the owner's order.
  */
 export async function usableKeys(actorId: string, area: Area, service?: string): Promise<UsableKey[]> {
   const actor = await loadPerson(actorId);
@@ -195,7 +207,7 @@ export async function usableKeys(actorId: string, area: Area, service?: string):
   if (!actor || !actor.active || actor[area] === 'none') return [];
   const where = service ? { service } : {};
 
-  const own = await prisma.userServiceKey.findMany({ where: { ...where, userId: actorId }, select: keySelect });
+  const own = await prisma.userServiceKey.findMany({ where: { ...where, userId: actorId }, select: keySelect, orderBy: KEY_ORDER });
   const mayControl = actor.superAdmin || (actor.canControlKeys && actor[area] === 'admin');
   const others: KeyRow[] = await prisma.userServiceKey.findMany({
     where: {
@@ -204,7 +216,7 @@ export async function usableKeys(actorId: string, area: Area, service?: string):
       ...(mayControl ? {} : { shareWith: { in: [area, 'all'] } }),
     },
     select: keySelect,
-    orderBy: { updatedAt: 'desc' },
+    orderBy: KEY_ORDER,
   });
   const owners = await loadPeople([actorId, ...others.map((row) => row.userId)]);
 
@@ -231,6 +243,7 @@ function entry(row: KeyRow, kind: UsableKind, owner: KeyPerson): UsableKey {
     unit: row.unit,
     problem: row.problem,
     finds: keyFinds(row.finds),
+    position: row.position,
   };
 }
 
@@ -241,36 +254,99 @@ export interface ResolvedKey {
   ownerId: string;
   kind: UsableKind;
   key: string;
+  last4: string;
   accountEmail: string | null;
   /** Prospeo: what a search asks for. */
   finds: KeyFinds;
 }
 
 /**
- * The key a search or a generation by `actorId` uses: `keyId` when one was
- * picked for this one time (it must be usable, or 400), else the user's
- * choice for the service, else their own, else the newest provided one.
- * A user's key (an admin's control) is used only when picked or chosen.
- * Null: no key at all.
+ * The keys a search or a generation by `actorId` tries, in order: `keyId`
+ * when one was picked for this one time (it must be usable, or 400), else
+ * the user's choice for the service, else their own, else a provided one —
+ * then the other keys of that same owner, in the owner's order (the default
+ * first). A user's key (an admin's control) is used only when picked or
+ * chosen. Empty: no key at all.
  */
-export async function keyToUse(actorId: string, area: Area, service: string, keyId?: string | null): Promise<ResolvedKey | null> {
+export async function keysToTry(actorId: string, area: Area, service: string, keyId?: string | null): Promise<ResolvedKey[]> {
   const usable = await usableKeys(actorId, area, service);
-  let pick: UsableKey | undefined;
+  let start: UsableKey | undefined;
   if (keyId) {
-    pick = usable.find((key) => key.id === keyId);
-    if (!pick) throw new BadRequestError('That key cannot be used here.');
+    start = usable.find((key) => key.id === keyId);
+    if (!start) throw new BadRequestError('That key cannot be used here.');
   } else {
     const choice = await prisma.userKeyChoice.findUnique({ where: { userId_service: { userId: actorId, service } } });
-    pick =
+    start =
       (choice?.keyId ? usable.find((key) => key.id === choice.keyId) : undefined) ??
       usable.find((key) => key.kind === 'own') ??
       usable.find((key) => key.kind === 'provided');
   }
-  if (!pick) return null;
-  const row = await prisma.userServiceKey.findUnique({ where: { id: pick.id }, select: { keyEncrypted: true, accountEmail: true, finds: true } });
-  const key = decryptSecret(row?.keyEncrypted);
-  if (!row || !key) return null;
-  return { id: pick.id, ownerId: pick.ownerId, kind: pick.kind, key, accountEmail: row.accountEmail, finds: keyFinds(row.finds) };
+  if (!start) return [];
+  // A choice means its owner's keys (the default first); a key picked for one run goes first.
+  const group = usable.filter((key) => key.ownerId === start.ownerId && key.kind === start.kind);
+  const ordered = keyId ? [start, ...group.filter((key) => key.id !== start.id)] : group;
+  const rows = await prisma.userServiceKey.findMany({
+    where: { id: { in: ordered.map((key) => key.id) } },
+    select: { id: true, keyEncrypted: true, accountEmail: true, finds: true },
+  });
+  const out: ResolvedKey[] = [];
+  for (const pick of ordered) {
+    const row = rows.find((r) => r.id === pick.id);
+    const key = decryptSecret(row?.keyEncrypted);
+    if (!row || !key) continue;
+    out.push({ id: pick.id, ownerId: pick.ownerId, kind: pick.kind, key, last4: pick.last4, accountEmail: row.accountEmail, finds: keyFinds(row.finds) });
+  }
+  return out;
+}
+
+/** The first key `keysToTry` gives (the one a search starts with). Null: no key at all. */
+export async function keyToUse(actorId: string, area: Area, service: string, keyId?: string | null): Promise<ResolvedKey | null> {
+  return (await keysToTry(actorId, area, service, keyId))[0] ?? null;
+}
+
+/**
+ * A key failed (too many requests, no credits, refused): the problem is noted
+ * on it, and it moves to the end of its owner's order, so their next key of
+ * the service is the default now. Alone, it stays where it is.
+ */
+export async function keyFailedOver(keyId: string, problem: string): Promise<void> {
+  const row = await prisma.userServiceKey.findUnique({ where: { id: keyId }, select: { userId: true, service: true, position: true } });
+  if (!row) return;
+  const last = await prisma.userServiceKey.aggregate({ where: { userId: row.userId, service: row.service }, _max: { position: true } });
+  const end = last._max.position ?? row.position;
+  const alone = (await prisma.userServiceKey.count({ where: { userId: row.userId, service: row.service } })) < 2;
+  await prisma.userServiceKey.update({ where: { id: keyId }, data: { problem, ...(alone ? {} : { position: end + 1 }) } });
+}
+
+/**
+ * Runs `work` on the first key and, while it fails with a key problem
+ * (`problemOf` gives its words; null: not the key's fault, so no other key
+ * is tried), on the next one. Every key that failed is noted (its owner's
+ * page says why) and, when another one took over, moves to the end of its
+ * owner's order. The last failure is thrown as it was.
+ */
+export async function withFallback<T>(
+  keys: ResolvedKey[],
+  work: (key: ResolvedKey) => Promise<T>,
+  problemOf: (error: unknown) => string | null,
+): Promise<{ result: T; key: ResolvedKey; failed: ResolvedKey[] }> {
+  const failed: ResolvedKey[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    try {
+      return { result: await work(key), key, failed };
+    } catch (error) {
+      const problem = problemOf(error);
+      if (problem === null) throw error;
+      failed.push(key);
+      if (i === keys.length - 1) {
+        await prisma.userServiceKey.updateMany({ where: { id: key.id }, data: { problem } });
+        throw error;
+      }
+      await keyFailedOver(key.id, problem);
+    }
+  }
+  throw new BadRequestError('No key to use.');
 }
 
 /** Whether `actorId` has any key for `service` in `area` (own, provided or chosen). */

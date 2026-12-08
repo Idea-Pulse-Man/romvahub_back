@@ -445,7 +445,7 @@ model UpworkStudyCase {
   @@map("upwork_study_cases")
 }
 
-/// One user's own key for a contact service or an AI (Upwork → My profile),
+/// One of a user's keys for a contact service or an AI (Upwork → My profile; several per service),
 /// encrypted (`crypto/secret-box.ts`). Never sent back: only its last 4
 /// characters and what its account says (credits left, when they renew).
 model UserServiceKey {
@@ -482,12 +482,16 @@ model UserServiceKey {
   /// Upwork: at most this many runs a month (every user of the key together); then the methods
   /// on it use the free window until the month ends. Null: no cap. Set by the key's owner.
   monthlyCap   Int?
+  /// The owner's order of their keys of one service (several may be saved): the lowest is the
+  /// default, used first; on "too many requests", "no credits" or a refused key a search goes on
+  /// with the next one, and the failed key moves to the end (`keys/key-access.ts`).
+  position     Int       @default(0)
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   choices      UserKeyChoice[]
   uses         UpworkKeyUse[]
 
-  @@unique([userId, service])
+  @@index([userId, service, position])
   @@index([shareWith])
   @@map("user_service_keys")
 }

@@ -248,6 +248,37 @@ describe('Find contact info', () => {
     expect(contact.info).toMatchObject({ name: 'Jane Doe', linkedin: 'https://www.linkedin.com/in/janedoe', email: 'jane@appsbuiltwithai.com', sources: ['Icypeas'] });
   });
 
+  it('goes on with the next key of the service when one is out of credits or busy (several keys, 2026-12-07)', async () => {
+    const a = await giveKey(user.id, 'prospeo', 'prospeo-key-AAAA');
+    const b = await prisma.userServiceKey.create({ data: { userId: user.id, service: 'prospeo', keyEncrypted: encryptSecret('prospeo-key-BBBB'), last4: 'BBBB', position: 1 } });
+    const c = await prisma.userServiceKey.create({ data: { userId: user.id, service: 'prospeo', keyEncrypted: encryptSecret('prospeo-key-CCCC'), last4: 'CCCC', position: 2 } });
+    const id = await addJob();
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Jane Doe' }).expect(200);
+    const tried: string[] = [];
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) => {
+      const url = new URL(input);
+      if (url.pathname !== '/enrich-person') return new Response('{}', { status: url.hostname === 'api.prospeo.io' ? 200 : 404 });
+      const key = (init.headers as Record<string, string>)['X-KEY']!;
+      tried.push(key.slice(-4));
+      if (key.endsWith('AAAA')) return new Response('{}', { status: 429 });
+      if (key.endsWith('BBBB')) return new Response(JSON.stringify({ error: true, error_code: 'INSUFFICIENT_CREDITS' }), { status: 400 });
+      return new Response(JSON.stringify({ error: false, person: { full_name: 'Jane Doe', email: { revealed: true, email: 'jane@appsbuiltwithai.com' } } }));
+    });
+    const contact = await find(id, { service: 'prospeo' });
+    expect(tried).toEqual(['AAAA', 'BBBB', 'CCCC']);
+    expect(contact).toMatchObject({ status: 'found', info: { email: 'jane@appsbuiltwithai.com' } });
+    expect(contact.message).toContain('Prospeo key ····AAAA, ····BBBB failed, so key ····CCCC was used.');
+    // The key that worked is the default now; the failed ones follow, each with its reason.
+    const keys = await prisma.userServiceKey.findMany({ where: { userId: user.id, service: 'prospeo' }, orderBy: { position: 'asc' } });
+    expect(keys.map((k) => k.id)).toEqual([c.id, a.id, b.id]);
+    expect(keys.map((k) => k.problem)).toEqual([null, 'Prospeo: too many requests, or no credits left.', 'Prospeo has no credits left.']);
+
+    // The next search starts with it.
+    tried.length = 0;
+    await find(id, { service: 'prospeo', again: true });
+    expect(tried).toEqual(['CCCC']);
+  });
+
   it('does not take another person’s number, and notes a refused key on My profile', async () => {
     await giveKey(user.id, 'prospeo');
     const id = await addJob();

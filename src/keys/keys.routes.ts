@@ -26,19 +26,23 @@ import {
  *
  *   GET    /api/me/keys                     own keys (last 4, credits, share, last use), the keys
  *                                           usable per area, the picks, the share choices, the Remote AI
- *   PUT    /api/me/keys/:service            { key, accountEmail?, shareWith? } saved after its service accepts it
- *   PATCH  /api/me/keys/:service            { shareWith?, finds? } who else uses it (an admin of the area);
- *                                           Prospeo: what a search asks for (email or phone)
- *   DELETE /api/me/keys/:service
- *   POST   /api/me/keys/:service/refresh    reads its credits again
+ *   PUT    /api/me/keys/:service            { key, accountEmail?, shareWith?, keyId?, add? } saved after its
+ *                                           service accepts it: replaces `keyId` (else the default key), or
+ *                                           with `add` is one more key of the service (several may be saved)
+ *   PATCH  /api/me/keys/:service            { shareWith?, finds?, defaultKeyId? } who else uses the service's keys
+ *                                           (an admin of the area); Prospeo: what a search asks for (email or
+ *                                           phone); the key used first (the others take over when it fails)
+ *   DELETE /api/me/keys/:service?keyId=     that key, else the default one
+ *   POST   /api/me/keys/:service/refresh?keyId=  reads its credits again
  *   PUT    /api/me/key-choices/:service     { keyId | null } the key used for this service
  *   PUT    /api/me/remote-ai                { ai | null } the AI of romva's Resumes for this user
  *   GET    /api/me/usable-keys?area=&service=  the keys a search may pick (own, provided, users')
  *
  *   GET    /api/admin/keys                  the users this admin controls, with their keys
- *   PUT    /api/admin/keys/:userId/:service { key, accountEmail? }
- *   DELETE /api/admin/keys/:userId/:service
- *   POST   /api/admin/keys/:userId/:service/refresh
+ *   PUT    /api/admin/keys/:userId/:service { key, accountEmail?, keyId?, add? }
+ *   PATCH  /api/admin/keys/:userId/:service { defaultKeyId }
+ *   DELETE /api/admin/keys/:userId/:service?keyId=
+ *   POST   /api/admin/keys/:userId/:service/refresh?keyId=
  *
  * The website's sign-in only: a Profile token (altv, betaR) or an Upwork token
  * (betaU) is refused. A key is never in an answer: only its last 4 characters.
@@ -61,10 +65,14 @@ const SaveKeyBody = z.object({
   key: z.string().trim().min(8, 'This key is too short.').max(500),
   accountEmail: z.email().max(200).nullish(),
   shareWith: z.enum(SHARE_WITH).nullish(),
+  keyId: z.uuid().nullish(),
+  add: z.boolean().nullish(),
 });
 const ShareBody = z
-  .object({ shareWith: z.enum(SHARE_WITH).optional(), finds: z.enum(KEY_FINDS).optional() })
-  .refine((body) => body.shareWith || body.finds, 'Nothing to change.');
+  .object({ shareWith: z.enum(SHARE_WITH).optional(), finds: z.enum(KEY_FINDS).optional(), defaultKeyId: z.uuid().optional() })
+  .refine((body) => body.shareWith || body.finds || body.defaultKeyId, 'Nothing to change.');
+/** Which of the service's keys (several may be saved); left out: the default one. */
+export const KeyIdQuery = z.object({ keyId: z.uuid('Not a valid key id.').optional() });
 const ChoiceBody = z.object({ keyId: z.uuid().nullable() });
 const RemoteAiBody = z.object({ ai: z.enum(AI_PROVIDERS).nullable() });
 const UsableQuery = z.object({ area: z.enum(['remote', 'upwork']), service: z.enum(KEY_SERVICE_VALUES).optional() });
@@ -104,18 +112,19 @@ meKeysRouter.patch('/keys/:service', validate({ params: ServiceParams, body: Sha
   const userId = currentUserId(req);
   let view = valid.body.shareWith ? await keys.shareKey(userId, valid.params.service, valid.body.shareWith) : null;
   if (valid.body.finds) view = await keys.setFinds(userId, valid.params.service, valid.body.finds);
+  if (valid.body.defaultKeyId) view = await keys.makeDefault(userId, valid.params.service, valid.body.defaultKeyId);
   res.json(view);
 });
 
-meKeysRouter.delete('/keys/:service', validate({ params: ServiceParams }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<unknown, { service: Service }>;
-  await keys.removeKey(currentUserId(req), valid.params.service);
+meKeysRouter.delete('/keys/:service', validate({ params: ServiceParams, query: KeyIdQuery }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { service: Service }, z.infer<typeof KeyIdQuery>>;
+  await keys.removeKey(currentUserId(req), valid.params.service, valid.query.keyId);
   res.status(204).end();
 });
 
-meKeysRouter.post('/keys/:service/refresh', validate({ params: ServiceParams }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<unknown, { service: Service }>;
-  res.json(await keys.refreshKey(currentUserId(req), valid.params.service));
+meKeysRouter.post('/keys/:service/refresh', validate({ params: ServiceParams, query: KeyIdQuery }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { service: Service }, z.infer<typeof KeyIdQuery>>;
+  res.json(await keys.refreshKey(currentUserId(req), valid.params.service, valid.query.keyId));
 });
 
 meKeysRouter.put('/key-choices/:service', validate({ params: ServiceParams, body: ChoiceBody }), async (req, res) => {
@@ -158,7 +167,10 @@ const UserServiceParams = z.object({ userId: z.uuid('Not a valid user id.'), ser
 const AdminSaveBody = z.object({
   key: z.string().trim().min(8, 'This key is too short.').max(500),
   accountEmail: z.email().max(200).nullish(),
+  keyId: z.uuid().nullish(),
+  add: z.boolean().nullish(),
 });
+const AdminDefaultBody = z.object({ defaultKeyId: z.uuid() });
 
 adminKeysRouter.get('/', async (req, res) => {
   const actor = await keysAdmin(req);
@@ -183,18 +195,25 @@ adminKeysRouter.put('/:userId/:service', validate({ params: UserServiceParams, b
   const { valid } = req as ValidatedRequest<z.infer<typeof AdminSaveBody>, { userId: string; service: Service }>;
   const target = await controlled(await keysAdmin(req), valid.params.userId);
   // The owner's share stays theirs to choose: an admin saves the key, not who it is shared with.
-  res.json(await keys.saveKey(target.id, valid.params.service, { key: valid.body.key, accountEmail: valid.body.accountEmail }));
+  const { key, accountEmail, keyId, add } = valid.body;
+  res.json(await keys.saveKey(target.id, valid.params.service, { key, accountEmail, keyId, add }));
 });
 
-adminKeysRouter.delete('/:userId/:service', validate({ params: UserServiceParams }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<unknown, { userId: string; service: Service }>;
+adminKeysRouter.patch('/:userId/:service', validate({ params: UserServiceParams, body: AdminDefaultBody }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof AdminDefaultBody>, { userId: string; service: Service }>;
   const target = await controlled(await keysAdmin(req), valid.params.userId);
-  await keys.removeKey(target.id, valid.params.service);
+  res.json(await keys.makeDefault(target.id, valid.params.service, valid.body.defaultKeyId));
+});
+
+adminKeysRouter.delete('/:userId/:service', validate({ params: UserServiceParams, query: KeyIdQuery }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { userId: string; service: Service }, z.infer<typeof KeyIdQuery>>;
+  const target = await controlled(await keysAdmin(req), valid.params.userId);
+  await keys.removeKey(target.id, valid.params.service, valid.query.keyId);
   res.status(204).end();
 });
 
-adminKeysRouter.post('/:userId/:service/refresh', validate({ params: UserServiceParams }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<unknown, { userId: string; service: Service }>;
+adminKeysRouter.post('/:userId/:service/refresh', validate({ params: UserServiceParams, query: KeyIdQuery }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { userId: string; service: Service }, z.infer<typeof KeyIdQuery>>;
   const target = await controlled(await keysAdmin(req), valid.params.userId);
-  res.json(await keys.refreshKey(target.id, valid.params.service));
+  res.json(await keys.refreshKey(target.id, valid.params.service, valid.query.keyId));
 });

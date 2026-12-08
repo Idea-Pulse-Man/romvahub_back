@@ -52,9 +52,9 @@ import {
   type PersonRole,
   type QuickFindContext,
 } from './questions.js';
-import { afterUse, keyProblem } from './service-keys.js';
+import { afterUse } from './service-keys.js';
 import { recordStudy } from './study.js';
-import { countRun, routeFor, type Route } from './methods.js';
+import { onRouteKeys, routeFor, type Route } from './methods.js';
 import type { WindowPick } from './ai-models.js';
 import { jobHooks, type SavedExtra } from './upwork.service.js';
 import type { UpworkJobInput } from './upwork.schemas.js';
@@ -348,25 +348,28 @@ export interface StartLinkedinInput {
  * Throws AiKeyError / AiError as the AI's API does.
  */
 async function askApi(userId: string, route: Route & { key: NonNullable<Route['key']> }, question: string): Promise<{ answer: string; found: PeopleAnswer | null }> {
-  const { site: ai, key, level, api } = route;
-  await countRun(route, userId);
-  let answer = await askWithWebSearch(ai, key.key, [{ role: 'user', text: question }], level, api);
-  let found = parseLinkedinAnswer(answer);
-  if (!found) {
-    answer = await askWithWebSearch(
-      ai,
-      key.key,
-      [
-        { role: 'user', text: question },
-        { role: 'assistant', text: answer },
-        { role: 'user', text: FIX_QUESTION },
-      ],
-      level,
-      api,
-    );
-    found = parseLinkedinAnswer(answer);
-  }
-  afterUse(key, AI_KEY_SERVICE[ai], userId);
+  const { site: ai, level, api } = route;
+  // The route's key, else (no credits, too many requests, refused) its owner's next ones.
+  const { answer, found } = await onRouteKeys(route, userId, async (key) => {
+    let answer = await askWithWebSearch(ai, key.key, [{ role: 'user', text: question }], level, api);
+    let found = parseLinkedinAnswer(answer);
+    if (!found) {
+      answer = await askWithWebSearch(
+        ai,
+        key.key,
+        [
+          { role: 'user', text: question },
+          { role: 'assistant', text: answer },
+          { role: 'user', text: FIX_QUESTION },
+        ],
+        level,
+        api,
+      );
+      found = parseLinkedinAnswer(answer);
+    }
+    return { answer, found };
+  });
+  afterUse(route.key, AI_KEY_SERVICE[ai], userId);
   await reportWorks(userId, ai);
   return { answer, found };
 }
@@ -411,14 +414,13 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
       await endLinkedin(target, { status: 'failed', message: `No ${AI_NAMES[ai]} API key on My profile.`, by: byText(ai, 'key') });
       return;
     }
-    const key = route.key;
     try {
       const { found } = await askApi(userId, route, question);
       const status = await applyPeople(target, found, ai, byText(ai, 'api'), userId);
       if (!input.auto) await searchEnded(userId, jobId, 'linkedin', status);
     } catch (error) {
+      // The key that failed last (`onRouteKeys` noted it).
       const keyFailed = error instanceof AiKeyError;
-      if (keyFailed) await keyProblem(key, error.message);
       const problem = problemOfAiError(error);
       if (problem) await reportProblem(userId, problem, ai);
       if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, jobId }, 'Find people failed');
@@ -568,7 +570,6 @@ export async function startQuickFindRun(
     try {
       run.answer = (await askApi(userId, plan.route, plan.question)).answer;
     } catch (error) {
-      if (error instanceof AiKeyError) await keyProblem(plan.route.key, error.message);
       const problem = problemOfAiError(error);
       if (problem) await reportProblem(userId, problem, site);
       const known = error instanceof AiKeyError || error instanceof AiError;

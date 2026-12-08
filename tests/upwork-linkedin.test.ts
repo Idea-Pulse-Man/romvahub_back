@@ -233,6 +233,39 @@ describe('Find LinkedIn', () => {
     expect(me.body.keys.find((k: { service: string }) => k.service === 'openai').problem).toBe('The OpenAI API account has no credit left.');
   });
 
+  it('goes on with the next key when one has no credit or too many requests, and that key is the default after', async () => {
+    const first = await giveKey(user.id);
+    const second = await prisma.userServiceKey.create({
+      data: { userId: user.id, service: 'openai', keyEncrypted: encryptSecret('sk-test-5678'), last4: '5678', position: 1 },
+    });
+    const tried: string[] = [];
+    providers.chatgpt = {
+      ask: async (key) => {
+        tried.push(key.slice(-4));
+        if (key.endsWith('1234')) throw new AiKeyError('The OpenAI API account has no credit left.', 'credits');
+        return answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]);
+      },
+      check: async () => ({}),
+    };
+    const id = await save(user);
+    const seen = await find(id);
+    expect(seen.linkedin).toMatchObject({ status: 'found' });
+    expect(tried).toEqual(['1234', '5678']);
+    // The failed key went to the end: the next search starts with the one that worked.
+    const keys = await prisma.userServiceKey.findMany({ where: { userId: user.id, service: 'openai' }, orderBy: { position: 'asc' } });
+    expect(keys.map((k) => k.id)).toEqual([second.id, first.id]);
+    expect(keys[1]!.problem).toBe('The OpenAI API account has no credit left.');
+    const me = await user.agent.get('/api/upwork/me').expect(200);
+    const openai = me.body.keys.find((k: { service: string }) => k.service === 'openai');
+    expect(openai).toMatchObject({ id: second.id, last4: '5678' });
+    expect(openai.backups).toEqual([expect.objectContaining({ id: first.id, last4: '1234', problem: 'The OpenAI API account has no credit left.' })]);
+
+    // Every key failing: the last one's reason, and each noted.
+    providers.chatgpt = { ask: async () => { throw new AiKeyError('Too many requests to OpenAI now.', 'limited'); }, check: async () => ({}) };
+    const failed = await find(id, { again: true });
+    expect(failed.linkedin).toMatchObject({ status: 'failed', message: 'Too many requests to OpenAI now.' });
+  });
+
   it('uses the people found for another job of the same client, with no AI asked', async () => {
     await giveKey(user.id);
     replies.push(answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]));

@@ -14,6 +14,7 @@ import {
   FindLinkedinSchema,
   GenerateStepSchema,
   KeyCapSchema,
+  KeyIdQuery,
   KeyParamsSchema,
   MethodsSchema,
   PortfolioSchema,
@@ -96,9 +97,9 @@ import type { PortfolioItem } from './proposal-text.js';
  *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
  *   GET    /me             My profile: preferred AI, default service, keys (last 4 characters and credits)
  *   PUT    /me             { preferredAi?, defaultService?, quickFind?, contactScope? }
- *   PUT    /me/keys/:service         { key, accountEmail? } saved after its service accepts it
- *   DELETE /me/keys/:service
- *   POST   /me/keys/:service/refresh reads its credits again
+ *   PUT    /me/keys/:service         { key, accountEmail?, keyId?, add? } saved after its service accepts it
+ *   DELETE /me/keys/:service?keyId=  that key, else the default one
+ *   POST   /me/keys/:service/refresh?keyId= reads its credits again
  *   GET    /contact-services  which contact services this user has a key for
  *   GET    /me/telegram    My profile → Telegram: the user's own bot, chat and alerts (all on at first)
  *   PUT    /me/telegram/bot { token }   DELETE /me/telegram/bot   POST /me/telegram/connect
@@ -354,7 +355,6 @@ upworkRouter.get('/me', async (req, res) => {
 
 /** The models a key for one AI can use (its own list), else the defaults: My profile → AI per method. `?keyId=`: that key. */
 const AiSiteParams = z.object({ site: z.enum(AI_SITES) });
-const KeyIdQuery = z.object({ keyId: z.uuid().optional() });
 upworkRouter.get('/me/ai-models/:site', validate({ params: AiSiteParams, query: KeyIdQuery }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, z.infer<typeof AiSiteParams>, z.infer<typeof KeyIdQuery>>;
   const { site } = valid.params;
@@ -395,8 +395,8 @@ upworkRouter.get('/me/key-uses', async (req, res) => {
 });
 
 upworkRouter.put('/me/keys/:service/cap', validate({ params: KeyParamsSchema, body: KeyCapSchema }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<{ monthlyCap: number | null }, { service: keys.KeyService }>;
-  await setMonthlyCap(actor(req).id, valid.params.service, valid.body.monthlyCap);
+  const { valid } = req as ValidatedRequest<{ monthlyCap: number | null; keyId?: string | null }, { service: keys.KeyService }>;
+  await setMonthlyCap(actor(req).id, valid.params.service, valid.body.monthlyCap, valid.body.keyId);
   res.json(await keyUsesView(actor(req).id));
 });
 
@@ -410,15 +410,15 @@ upworkRouter.put('/me/keys/:service', validate({ params: KeyParamsSchema, body: 
   res.json(await keys.saveKey(actor(req).id, valid.params.service, valid.body));
 });
 
-upworkRouter.delete('/me/keys/:service', validate({ params: KeyParamsSchema }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<unknown, { service: keys.KeyService }>;
-  await keys.removeKey(actor(req).id, valid.params.service);
+upworkRouter.delete('/me/keys/:service', validate({ params: KeyParamsSchema, query: KeyIdQuery }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { service: keys.KeyService }, { keyId?: string }>;
+  await keys.removeKey(actor(req).id, valid.params.service, valid.query.keyId);
   res.status(204).end();
 });
 
-upworkRouter.post('/me/keys/:service/refresh', validate({ params: KeyParamsSchema }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<unknown, { service: keys.KeyService }>;
-  res.json(await keys.refreshKey(actor(req).id, valid.params.service));
+upworkRouter.post('/me/keys/:service/refresh', validate({ params: KeyParamsSchema, query: KeyIdQuery }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { service: keys.KeyService }, { keyId?: string }>;
+  res.json(await keys.refreshKey(actor(req).id, valid.params.service, valid.query.keyId));
 });
 
 const BotTokenSchema = z.object({ token: z.string().trim().min(20, 'This is not a bot token.').max(200) });

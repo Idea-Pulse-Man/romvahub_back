@@ -403,6 +403,14 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   // A card is one person: only they will do. The job's own contact: the poster, else the top.
   const wanted = search.person?.name ?? c.name ?? search.lookup.name;
   const onlyWanted = Boolean(search.person) || Boolean(c.name);
+  // Prospeo's search shows small companies' people with an initial ("Robin S."): it fits "Robin Sisk".
+  const fits = (x: string, y: string | null | undefined) => {
+    if (!y) return false;
+    if (sameName(x, y)) return true;
+    const [a, b] = [words(x), words(y)];
+    const [la, lb] = [a.at(-1) ?? '', b.at(-1) ?? ''];
+    return a.length > 1 && b.length > 1 && a[0] === b[0] && (la.length === 1 || lb.length === 1) && la[0] === lb[0];
+  };
   const leads = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, where, role));
   if (!leads) return;
   const roleWord = squash(role?.split(/\s*(?:[,&/]|\band\b)\s*/i)[0]);
@@ -410,7 +418,7 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   const exactly = (lead: ProspeoLead) =>
     lead.employers.some((e) => (where.company && squashCompany(e) === squashCompany(where.company)) || (where.domain && domainOf(e) && domainName(domainOf(e)!) === domainName(where.domain)));
   const score = (lead: ProspeoLead) =>
-    (wanted && sameName(lead.name, wanted) ? 20 : sameFirstName(lead.name, wanted) ? 10 : 0) +
+    (fits(lead.name, wanted) ? 20 : sameFirstName(lead.name, wanted) ? 10 : 0) +
     (exactly(lead) ? 8 : 0) +
     (roleWord && squash(lead.title).includes(roleWord) ? 5 : 0) +
     titleRank(lead.title);
@@ -440,22 +448,30 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
     prospeoPerson(key, { name: lead.name, domain: where.domain, company: where.company, linkedin: null, personId: lead.id }, search.key?.finds ?? 'email'),
   );
   if (search.problems.length > problemsBefore) return;
-  const found: FoundPerson & ProspeoExtra = person ?? { name: lead.name, title: lead.title, email: null, phone: null, linkedin: lead.linkedin, employer: null, employers: lead.employers };
+  // Listed in the search, but nothing behind it (a small company's "Robin S." at Wow House Studio, 2026-12-08): nothing taken, said plainly.
+  if (!person) {
+    const thin = /\s\p{L}\.$/u.test(lead.name) ? ` (Prospeo shows only “${lead.name}”)` : '';
+    const keep = search.key?.finds === 'phone' ? ' with a mobile' : '';
+    search.note = `${missedText ? `${missedText} ` : ''}${asked} lists ${lead.name}${lead.title ? `, ${lead.title}` : ''}, but Prospeo has no contact details${keep} for them${thin}.${lead.linkedin && !c.linkedin ? ` Their LinkedIn: ${lead.linkedin}` : ''}`;
+    if (lead.linkedin && !c.linkedin) take(search, { name: c.name ?? lead.name, linkedin: lead.linkedin }, 'Prospeo', true, true);
+    return;
+  }
+  const found: FoundPerson & ProspeoExtra = person;
   // The fuller name ("Ben" → "Benjamin Desmarez") and their LinkedIn: found by the role at the company.
   if (!c.name || (sameFirstName(c.name, found.name) && found.name.length > c.name.length)) c.name = found.name;
   c.title ??= found.title ?? lead.title;
   take(search, { ...found, linkedin: found.linkedin ?? lead.linkedin }, 'Prospeo', true, true);
   // Not by their full name at the company's own website: a guess to check.
   const sure = ownLinkedin(lead);
-  if (!sure && (!where.domain || !(wanted && sameName(lead.name, wanted)))) c.sure = false;
+  if (!sure && (!where.domain || !fits(lead.name, wanted))) c.sure = false;
   // A possible person's email is kept, and the card says why it is only possible (user, 2026-12-08).
   const who = `${lead.name}${lead.title ? ` (${lead.title})` : ''}`;
   const elsewhere = exactly(lead) ? '' : ` at ${lead.employers[0] ?? 'another company'}, a company named like ${at}`;
-  if (sure) {
-    // Their own LinkedIn: no doubt, only a new name, if any.
-  } else if (missed?.name && !sameName(lead.name, missed.name)) {
+  if (sure || !(found.email || found.phone)) {
+    // Their own LinkedIn: no doubt, only a new name, if any. Nothing taken: nothing to doubt.
+  } else if (missed?.name && !fits(lead.name, missed.name)) {
     c.warning = `Possible match: Prospeo has no ${missed.name} at ${at}, but found ${who}${elsewhere || ' there'}, with the same first name. It may be another person.`;
-  } else if (search.person && wanted && !sameName(lead.name, wanted)) {
+  } else if (search.person && wanted && !fits(lead.name, wanted)) {
     c.warning = `Possible match: Prospeo’s people search found ${who}${elsewhere || ` at ${at}`}: only the first name “${wanted.trim().split(/\s+/)[0]}” and the company fit. It may be another person.`;
   } else if (elsewhere && search.person) {
     c.warning = `Possible match: Prospeo found ${who}${elsewhere}. It may be another company.`;

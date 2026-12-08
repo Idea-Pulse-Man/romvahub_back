@@ -576,6 +576,23 @@ describe('Find contact info', () => {
       expect((await view(id)).people[0].weak).toBeNull();
     });
 
+    it('a small company’s people listed only as "Robin S." with nothing behind them (real Prospeo answer, 2026-12-08): said plainly, no weak match', async () => {
+      const robin = { ...benjamin, id: 'robin', name: 'Robin Sisk', title: 'COO at Wow House Studio', company: 'Wow House Studio', linkedin: 'https://www.linkedin.com/in/robinsisk', match: 'strong' };
+      const { id, jobId } = await setUp([robin], { clientCompany: 'Wow House Studio' });
+      const gated = (pid: string, first: string, last: string) => ({
+        person: { person_id: pid, first_name: first, last_name: last, full_name: `${first} ${last}`, linkedin_url: null, current_job_title: null, job_history: [], gated: true, email: { status: 'UNAVAILABLE', revealed: null, email: null } },
+        company: { name: 'Wow House Studio', domain: 'wowhouse.studio', website: 'https://wowhouse.studio' },
+      });
+      prospeo(null, { error: false, results: [gated('p-r', 'Robin', 'S.'), gated('p-j', 'Jonah', 'N.')] }, {});
+      const contact = await findFor(id, jobId, 'robin');
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/enrich-person']);
+      expect(calls[3]!.body).toEqual({ data: { person_id: 'p-r' } });
+      // Her LinkedIn was known already: no email added.
+      expect(contact.info.email).toBeNull();
+      expect(contact.message).toContain('lists Robin S., but Prospeo has no contact details for them (Prospeo shows only “Robin S.”).');
+      expect((await view(id)).people[0].weak).toBeNull();
+    });
+
     it('a similar name from Prospeo (asked by the full name): its email kept, and the card says why it is only possible', async () => {
       const { id, jobId } = await setUp([benjamin]);
       prospeo({ error: false, person: { full_name: 'Ben Desmarez', current_job_title: 'Founder', email: { revealed: true, email: 'ben@kohabit.ca' } }, company: { name: 'Kohabit' } }, null, {});

@@ -349,6 +349,9 @@ export const SaveKeySchema = z.object({
   keyId: z.uuid().nullish(),
   add: z.boolean().nullish(),
 });
+/** Stops a running search: Find people, or the job's (no `personId`) or a person's contact info. */
+export const StopSearchSchema = z.object({ kind: z.enum(['linkedin', 'contact']), personId: z.string().min(1).max(100).nullish() });
+
 /** Which of the service's keys; left out: the default one. */
 export const KeyIdQuery = z.object({ keyId: z.uuid('Not a valid key id.').optional() });
 

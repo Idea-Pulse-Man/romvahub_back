@@ -15,6 +15,7 @@ import {
   GenerateStepSchema,
   KeyCapSchema,
   KeyIdQuery,
+  StopSearchSchema,
   KeyParamsSchema,
   MethodsSchema,
   PortfolioSchema,
@@ -90,6 +91,7 @@ import type { PortfolioItem } from './proposal-text.js';
  *   POST   /jobs/:id/linkedin/find  { ai?, via?, again? } Find LinkedIn, in the background (`task`: for betaU)
  *   POST   /jobs/:id/contact/find   { service?, personId?, via?, again? } Find contact info, in the background
  *   POST   /jobs/:id/contact/find-all  { service?, via?, keyId? } every person's contact info (none yet: the company's)
+ *   POST   /jobs/:id/search/stop    { kind: linkedin | contact, personId? } stops a running search (what was found stays)
  *   PUT    /jobs/:id/contact  the job's contact typed in by hand (all empty: removed)
  *   PATCH  /jobs/:id/people/:personId          { right } "Right person"
  *   PUT    /jobs/:id/client-person    { name } shows and contacts another of the client's people
@@ -234,6 +236,11 @@ upworkRouter.post(
     res.status(202).json(job);
   },
 );
+
+upworkRouter.post('/jobs/:id/search/stop', validate({ params: UpworkJobIdParamsSchema, body: StopSearchSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ kind: 'linkedin' | 'contact'; personId?: string | null }, { id: string }>;
+  res.json(await upwork.stopJobSearch(actor(req), valid.params.id, valid.body));
+});
 
 upworkRouter.post(
   '/jobs/:id/linkedin/find',

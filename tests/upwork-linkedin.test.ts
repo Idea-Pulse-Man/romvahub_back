@@ -326,6 +326,43 @@ describe('an AI in a new tab (betaU)', () => {
     await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: '{}' }).expect(409);
   });
 
+  it('stops a running search: the window’s answer is refused after, and what was found before stays', async () => {
+    const admin = await upworkUser('ADMIN');
+    const user = await upworkUser();
+    const bearer = { Authorization: `Bearer ${await tokenFor(admin, user)}` };
+    const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job()] }).expect(200)).body.jobs[0].id as string;
+
+    // Find people in a window, stopped: nothing found before, so "failed: Stopped.", and no task for betaU.
+    const people = await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ ai: 'gemini' }).expect(202);
+    const stopped = await user.agent.post(`/api/upwork/jobs/${id}/search/stop`).send({ kind: 'linkedin' }).expect(200);
+    expect(stopped.body.linkedin).toMatchObject({ status: 'failed', message: 'Stopped.' });
+    expect((await request().get('/api/upwork/ai-tasks/next').set(bearer).expect(200)).body.task).toBeNull();
+    await request().post(`/api/upwork/ai-tasks/${people.body.task.id}/answer`).set(bearer).send({ answer: answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe')]) }).expect(409);
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.people).toEqual([]);
+
+    // A person's contact info, with an email found before: stopped, the email stays and it says "found".
+    const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+    await prisma.upworkJob.update({
+      where: { id: jobId },
+      data: {
+        people: [
+          {
+            id: 'sam', name: 'Sam Leon', title: 'Founder', company: null, linkedin: null, match: 'possible', foundBy: 'Gemini', right: false,
+            contact: { status: 'found', message: null, at: new Date().toISOString(), by: 'gemini:tab', info: { name: 'Sam Leon', email: 'hello@millennialcpa.tax', sources: ['Gemini'] } },
+          },
+        ],
+      },
+    });
+    const finding = await user.agent.post(`/api/upwork/jobs/${id}/contact/find`).send({ service: 'chatgpt', personId: 'sam' }).expect(202);
+    expect(finding.body.people[0].contact).toMatchObject({ status: 'finding', service: 'chatgpt', via: 'tab' });
+    const after = await user.agent.post(`/api/upwork/jobs/${id}/search/stop`).send({ kind: 'contact', personId: 'sam' }).expect(200);
+    expect(after.body.people[0].contact).toMatchObject({ status: 'found', message: 'Stopped.', info: { email: 'hello@millennialcpa.tax' } });
+    await request().post(`/api/upwork/ai-tasks/${finding.body.task.id}/answer`).set(bearer).send({ answer: '{}' }).expect(409);
+    // Nothing running: nothing to stop.
+    await user.agent.post(`/api/upwork/jobs/${id}/search/stop`).send({ kind: 'contact', personId: 'sam' }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${id}/search/stop`).send({ kind: 'contact', personId: 'nobody' }).expect(404);
+  });
+
   it('says why the tab could not ask, and gives the search up when betaU never takes it', async () => {
     const user = await upworkUser();
     const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job()] }).expect(200)).body.jobs[0].id as string;

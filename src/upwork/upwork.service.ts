@@ -657,6 +657,14 @@ export async function findJobContactAll(actor: UpworkActor, id: string, input: F
   return started(actor, id, await startContactAll(actor.id, link.jobId, input));
 }
 
+/** Stops a running Find people, or the job's or a person's Find contact info (`ai-tasks.ts`). */
+export async function stopJobSearch(actor: UpworkActor, id: string, input: { kind: 'linkedin' | 'contact'; personId?: string | null }) {
+  const link = await findOwned(actor, id);
+  const { stopSearch } = await import('./ai-tasks.js');
+  await stopSearch(link.jobId, input.kind, input.personId ?? null);
+  return getJob(actor, id);
+}
+
 /** Starts Find LinkedIn with the user's AI. */
 export async function findJobLinkedin(actor: UpworkActor, id: string, input: FindLinkedinInput) {
   const link = await findOwned(actor, id);

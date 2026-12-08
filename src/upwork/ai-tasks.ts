@@ -22,10 +22,10 @@ import { randomUUID } from 'node:crypto';
 import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { AI_NAMES, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
-import { applyDetails, claimContact, endContact, factsOf, personFacts, savedContact, searchEnded, type Started } from './contact.service.js';
+import { applyDetails, claimContact, endContact, factsOf, personFacts, reachable, savedContact, searchEnded, type Started } from './contact.service.js';
 import { stepMethod, windowChoice, type Method, type ProposalStep } from './methods.js';
 import { applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
-import { byText, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
+import { byText, parseBy, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
 import { problemOfReason, reportProblem, reportWorks } from './problems.js';
 import { AGAIN_QUESTION } from './proposal-text.js';
 import { contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, retryQuestion, type QuickFindContext } from './questions.js';
@@ -231,6 +231,43 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
   await reportWorks(userId, site);
   if (!task.auto) await searchEnded(userId, task.jobId, task.kind === 'linkedin' ? 'linkedin' : 'contact', status);
   return { done: true, status };
+}
+
+/** The words a stopped search shows. */
+export const STOPPED = 'Stopped.';
+
+/**
+ * The user stops a running search: Find people (`linkedin`), or the job's or
+ * one person's contact info (`contact`). It ends at once; what was found
+ * before stays ("found" when there is some, else "failed: Stopped."). A
+ * search in betaU's window is closed, so its answer is refused when it comes
+ * (and a waiting one is never handed out); one on an API key runs on, but
+ * what it brings is not taken. False: nothing was running.
+ */
+export async function stopSearch(jobId: string, kind: 'linkedin' | 'contact', personId: string | null): Promise<boolean> {
+  const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
+  const person = personId ? peopleOf(job.people).find((p) => p.id === personId) : null;
+  if (personId && !person) throw new NotFoundError('No such person on this job.');
+  const now =
+    kind === 'linkedin'
+      ? { status: job.linkedinStatus, at: job.linkedinAt?.toISOString() ?? null, by: job.linkedinBy }
+      : person
+        ? { status: person.contact.status, at: person.contact.at, by: person.contact.by }
+        : { status: job.contactStatus, at: job.contactAt?.toISOString() ?? null, by: job.contactBy };
+  if (now.status !== 'finding' || !now.at) return false;
+
+  const taskId = parseBy(now.by)?.taskId;
+  if (taskId) {
+    const task = await prisma.upworkAiTask.findUnique({ where: { id: taskId } });
+    if (task && task.status !== 'done' && task.status !== 'failed') await close(task, 'failed', STOPPED);
+  }
+  const by = now.by ?? 'stopped';
+  if (kind === 'linkedin') {
+    const found = peopleOf(job.people).some((p) => p.foundBy !== 'Job page');
+    return endLinkedin({ jobId, at: now.at }, { status: found ? 'found' : 'failed', message: STOPPED, by });
+  }
+  const before = person ? person.contact.info : savedContact(job.contact);
+  return endContact({ jobId, personId, at: now.at }, { status: reachable(before) ? 'found' : 'failed', message: STOPPED, by });
 }
 
 /** One line for the page, without links or codes. */

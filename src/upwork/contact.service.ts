@@ -460,7 +460,7 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   } else if (elsewhere && search.person) {
     c.warning = `Possible match: Prospeo found ${who}${elsewhere}. It may be another company.`;
   }
-  const what = found.email || found.phone ? '' : search.key?.finds === 'phone' ? ', without a mobile' : found.noEmail === 'hidden' ? ', with an email it did not reveal' : ', without an email';
+  const what = found.email || found.phone ? '' : search.key?.finds === 'phone' ? ', without a mobile' : found.noEmail === 'hidden' ? ', with an email it did not reveal' : `, without an email${found.emailSaid ? ` (Prospeo: ${found.emailSaid})` : ''}`;
   const again = sure && wanted && !sameName(lead.name, wanted) ? ` (the same LinkedIn; the name is ${lead.name} now)` : sure ? ' (the same LinkedIn)' : '';
   search.note = `${missedText ? `${missedText} ` : ''}${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}${again}${what}.`;
 }
@@ -556,13 +556,13 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
           ? `Prospeo has no ${search.key?.finds === 'phone' ? 'mobile (the key is set to Phone)' : 'match'} for ${asked}.`
           : person.email || person.phone
             ? `Prospeo found ${person.name}, not this person: nothing taken.`
-            : `Prospeo found ${person.name}, without an email or phone.`;
+            : `Prospeo found ${person.name}, without an email or phone.${person.emailSaid ? ` Its answer: ${person.emailSaid}.` : ''}`;
       } else if (got && person && !person.email && person.noEmail) {
         // The phone came without an email: say whose fault, so it is not taken for a lost one.
         search.note =
           person.noEmail === 'hidden'
             ? `Prospeo has an email for ${person.name} but did not reveal it.`
-            : `Prospeo has no email for ${person.name}${person.phone ? ' (only the phone)' : ''}.`;
+            : `Prospeo has no email for ${person.name}${person.phone ? ' (only the phone)' : ''}.${person.emailSaid ? ` Its answer: ${person.emailSaid}.` : ''}`;
       }
       return;
     }

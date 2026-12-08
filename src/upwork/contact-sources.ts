@@ -8,6 +8,7 @@
  */
 import { fetchJobPage } from '../jobs/fetch-page.js';
 import { readViaReader } from '../jobs/reader.js';
+import { logger } from '../logger.js';
 import { goodEmail, goodPhone, linkedinUrl, readPage, titleRank, type PageFacts } from './contact-text.js';
 
 const TIMEOUT_MS = 15_000;
@@ -256,6 +257,8 @@ async function prospeoCall(key: string, url: string, init: RequestInit) {
 export interface ProspeoExtra {
   /** No email: Prospeo has none, or has one it did not reveal. */
   noEmail?: 'none' | 'hidden';
+  /** No email: what Prospeo said of it ("UNAVAILABLE", "VERIFIED, not revealed", "no email in its answer"), shown with "no email". */
+  emailSaid?: string;
   /** Where the person works now, as Prospeo says (the first is shown). */
   employer: string | null;
   /** Every current company name and website Prospeo gives, to compare with the job's company. */
@@ -306,17 +309,40 @@ export async function prospeoPerson(
   const name = str(person['full_name']) ?? ([str(person['first_name']), str(person['last_name'])].filter(Boolean).join(' ') || null);
   if (!name) return null;
   const mobile = obj(person['mobile']);
-  const email = obj(person['email']);
+  // The email is an object ({status, revealed, email}); a plain address is taken too.
+  const rawEmail = person['email'];
+  const email = typeof rawEmail === 'string' ? { email: rawEmail, revealed: true } : obj(rawEmail);
   const linkedin = str(person['linkedin_url']);
-  // What is not revealed comes with stars in it ("+1 415-3**-****").
+  // What is not revealed comes with stars in it ("+1 415-3**-****"). Only `revealed: false` hides one that has none.
   const shown = (part: Json, key: string) => {
     const value = str(part[key]);
-    return part['revealed'] === true && value && !value.includes('*') ? value : null;
+    return part['revealed'] !== false && value && value.includes('@') === (key === 'email') && !value.includes('*') ? value : null;
   };
   const phone = shown(mobile, 'mobile_international') ?? shown(mobile, 'mobile');
   const address = shown(email, 'email');
   // No email: Prospeo has none (UNAVAILABLE), or has one it did not reveal (VERIFIED, hidden or with stars).
-  const noEmail = address ? undefined : str(email['status'])?.toUpperCase() === 'VERIFIED' ? ('hidden' as const) : ('none' as const);
+  const status = str(email['status'])?.toUpperCase() ?? null;
+  const noEmail = address ? undefined : status === 'VERIFIED' ? ('hidden' as const) : ('none' as const);
+  const emailSaid = address
+    ? undefined
+    : rawEmail === undefined || rawEmail === null
+      ? 'no email in its answer'
+      : `email status ${status ?? 'not given'}${email['revealed'] === false ? ', not revealed' : ''}`;
+  // What Prospeo's answer held (never the address): to tell its data gap from a misread answer.
+  logger.info(
+    {
+      by: who.personId ? 'person_id' : who.linkedin ? 'linkedin' : 'name',
+      personKeys: Object.keys(person),
+      emailType: rawEmail === null ? 'null' : typeof rawEmail,
+      emailKeys: Object.keys(email),
+      status,
+      revealed: email['revealed'] ?? null,
+      hasAddress: Boolean(str(email['email'])),
+      found: Boolean(address),
+      free: body['free_enrichment'] ?? null,
+    },
+    'Prospeo: the email in its answer',
+  );
   // The current company (null: no current job), and every current job's company.
   const company = obj(body['company']);
   const current = list(person['job_history'])
@@ -324,7 +350,7 @@ export async function prospeoPerson(
     .map((job) => str(job['company_name']));
   const employers = [...new Set([str(company['name']), ...current, str(company['domain']), str(company['website'])].filter((v): v is string => Boolean(v)))];
   return {
-    ...(noEmail ? { noEmail } : {}),
+    ...(noEmail ? { noEmail, emailSaid } : {}),
     employer: str(company['name']) ?? current.find(Boolean) ?? null,
     employers,
     name,

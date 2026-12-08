@@ -616,6 +616,24 @@ describe('Find contact info', () => {
     });
   });
 
+  it('reads Prospeo’s email in any shape it comes, and says what Prospeo answered when there is none (2026-12-08)', async () => {
+    await giveKey(user.id, 'prospeo');
+    const id = await addJob();
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Jerome Licata', linkedin: 'https://www.linkedin.com/in/jeromelicata' }).expect(200);
+    const answer = (email: unknown) => {
+      answers['api.prospeo.io/enrich-person'] = { body: { error: false, person: { full_name: 'Jerome Licata', linkedin_url: 'https://www.linkedin.com/in/jeromelicata', email } } };
+    };
+    // A plain address, and one without "revealed": taken.
+    answer('jerome@appsbuiltwithai.com');
+    expect((await find(id, { service: 'prospeo', again: true })).info.email).toBe('jerome@appsbuiltwithai.com');
+    answer({ status: 'VERIFIED', email: 'jl@appsbuiltwithai.com' });
+    expect((await find(id, { service: 'prospeo', again: true })).info.emails).toContain('jl@appsbuiltwithai.com');
+    // None: Prospeo's own word is said.
+    answer({ status: 'UNAVAILABLE', revealed: false });
+    const none = await find(id, { service: 'prospeo', again: true });
+    expect(none.message).toContain('Prospeo has no email for Jerome Licata. Its answer: email status UNAVAILABLE, not revealed.');
+  });
+
   it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile; keeps every email and phone', async () => {
     const key = await giveKey(user.id, 'prospeo');
     const id = await addJob();
@@ -669,6 +687,7 @@ describe('Find contact info', () => {
     expect(second.info.email).toBe('jd@appsbuiltwithai.com');
     // The phone came without an email: the card says Prospeo had none, so it is not taken for one lost here.
     expect(second.message).toContain('Prospeo has no email for Jane Doe (only the phone).');
+    expect(second.message).toContain('Its answer: no email in its answer.');
 
     prospeo({ mobile: { revealed: true, mobile_international: '+1 404-555-0199' }, email: { status: 'VERIFIED', revealed: false } });
     const hidden = await find(id, { service: 'prospeo', again: true });

@@ -302,6 +302,9 @@ model UpworkJobUser {
   proposalNote   String?
   /// Run all is on: each step that is empty or out of date runs after the one before ends.
   proposalRunAll Boolean @default(false)
+  /// "Use value" on step 1 (2026-12-08): step 2 gets the links of the works ticked there, only the links.
+  /// Off (not clicked): step 2 gets nothing from step 1.
+  proposalUseLinks Boolean @default(false)
   proposalSteps  UpworkProposalStep[]
 
   /// When this user saved it.

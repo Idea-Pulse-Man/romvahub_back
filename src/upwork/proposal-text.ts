@@ -99,7 +99,7 @@ export interface StepData {
   reviews?: string | null;
   person?: ProposalPerson | null;
   note?: string | null;
-  /** Step 2: the step-1 solutions the user ticked (from the web: ideas, not the user's work). */
+  /** Step 2: the links of the step-1 solutions the user ticked, only when "Use value" is on (from the web: ideas, not the user's work). */
   reference?: string | null;
   /** Steps 3 and 4: the text to work on (step 2's, step 3's). */
   before?: string | null;
@@ -236,7 +236,7 @@ export const REFERENCE_FORMAT =
   'then a line "Why: …". One item per product, nothing between the items.';
 
 /** Step 2 reads the ticked solutions as ideas: they are other people's work. */
-export const REFERENCE_NOTE = 'Other people’s work, found on the web, for ideas only: never say or suggest I built them.';
+export const REFERENCE_NOTE = 'Links to other people’s live products, found on the web, for ideas only: never say or suggest I built them.';
 
 /** How many solutions step 2 may get: the user ticks one or two (the best match is ticked at first). */
 export const PICKS_MAX = 2;
@@ -255,7 +255,8 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
       data.client ? clientBlock(data.client) : null,
       data.person ? personBlock(data.person) : null,
       data.reviews?.trim() ? `### What the client's past freelancers said\n${cut(data.reviews, 4000)}` : null,
-      `### Reference solutions from the web (step 1)\n${REFERENCE_NOTE}\n${cut(data.reference, 6000) || '(none)'}`,
+      // Only when the user clicked "Use value" on card 1 (2026-12-08); else step 2 gets nothing from step 1.
+      data.reference?.trim() ? `### Reference links from the web (step 1)\n${REFERENCE_NOTE}\n${cut(data.reference, 6000)}` : null,
       data.note?.trim() ? `### My note for this proposal\n${cut(data.note, 1000)}` : null,
       data.questions?.length ? `### The job's screening questions\n${data.questions.map((q, i) => `Q${i + 1}: ${cut(q, 1000)}`).join('\n')}` : null,
     );
@@ -298,12 +299,15 @@ const LABELED = /^[ \t]*(?:[-*•][ \t]*)?[*_]*([A-Za-z][A-Za-z .&'/-]{0,30}?)[*
 
 const cleanUrl = (url: string) => url.replace(/[.,;:]+$/, '');
 
-function linksOf(lines: string[]): ReferenceItem['links'] {
+/** The links in `lines`, each with the label before it; the lines before `labelFrom` have none (an item's title line). */
+function linksOf(lines: string[], labelFrom = 1): ReferenceItem['links'] {
   const out: ReferenceItem['links'] = [];
   lines.forEach((line, i) => {
     const urls = [...line.matchAll(URL)].map((m) => cleanUrl(m[0]));
     if (!urls.length) return;
-    const label = i > 0 ? LABELED.exec(line)?.[1]?.trim() : undefined;
+    const found = i >= labelFrom ? LABELED.exec(line)?.[1]?.trim() : undefined;
+    // No colon before the link: "https" (or "see https") is no label.
+    const label = found && !/(?:^|\s)https?$/i.test(found) ? found : undefined;
     for (const url of urls) if (!out.some((link) => link.url === url)) out.push({ label: label || 'Link', url });
   });
   return out;
@@ -339,15 +343,26 @@ export function pickedNumbers(items: ReferenceItem[], picks: number[] | null): n
   return items.length ? [items[0]!.n] : [];
 }
 
-/** What step 2 gets from step 1: the solutions ticked (the first when `picks` is null), else the whole text when it is not a list. */
-export function pickedReference(text: string | null | undefined, picks: number[] | null): string | null {
+/**
+ * "Use value" (2026-12-08): what step 2 gets from step 1, only the links: those
+ * of the solutions ticked (the first when `picks` is null), else, when the text
+ * is not a list (typed by hand), every link in it.
+ */
+export function referenceLinks(text: string | null | undefined, picks: number[] | null): ReferenceItem['links'] {
   const items = referenceItems(text);
-  if (!items.length) return text ?? null;
-  const chosen = pickedNumbers(items, picks);
-  return items
-    .filter((item) => chosen.includes(item.n))
-    .map((item) => item.text)
-    .join('\n\n');
+  let links: ReferenceItem['links'];
+  if (items.length) {
+    const chosen = pickedNumbers(items, picks);
+    links = items.filter((item) => chosen.includes(item.n)).flatMap((item) => item.links);
+  } else {
+    links = linksOf(String(text ?? '').replace(/\r\n?/g, '\n').split('\n'), 0);
+  }
+  return links.filter((link, i) => links.findIndex((other) => other.url === link.url) === i);
+}
+
+/** The links as step 2's question has them, one a line: "Google Play: https://…" (null: none). */
+export function referenceLinksText(links: ReferenceItem['links']): string | null {
+  return links.length ? links.map((link) => (link.label === 'Link' ? link.url : `${link.label}: ${link.url}`)).join('\n') : null;
 }
 
 /** Asked once more when an answer had nothing in it. */

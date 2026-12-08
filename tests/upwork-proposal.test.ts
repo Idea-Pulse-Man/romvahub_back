@@ -10,7 +10,7 @@ import { providers, type ApiChoice, type AskOptions, type Turn } from '../src/ai
 import { capOf, routeFor } from '../src/upwork/methods.js';
 import { problemHooks } from '../src/upwork/problems.js';
 import { personOf } from '../src/upwork/proposal.service.js';
-import { pickedReference, proposalCheck, proposalQuestion, proposalResult, referenceItems, rulesClean, splitProposal } from '../src/upwork/proposal-text.js';
+import { proposalCheck, proposalQuestion, proposalResult, referenceItems, referenceLinks, referenceLinksText, rulesClean, splitProposal } from '../src/upwork/proposal-text.js';
 
 const FIVE_WORKS = [
   'Here are the closest:',
@@ -68,10 +68,36 @@ describe('step 1: five works to tick', () => {
     ]);
     expect(items[0]!.text).toBe('1. **Sales dashboard** — https://github.com/me/dash\n   Fits: a React dashboard for a sales team.');
     expect(items[2]!.links).toEqual([{ label: 'Link', url: 'https://example.com/crm' }]);
-    expect(pickedReference(FIVE_WORKS, null)).toBe(items[0]!.text);
-    expect(pickedReference(FIVE_WORKS, [2, 4])).toBe('2. Shop admin — https://example.com/shop.\n   Fits: charts and tables.\n\n4. Invoice app — https://example.com/invoice');
-    expect(pickedReference('None of my projects fits.', [1])).toBe('None of my projects fits.');
     expect(referenceItems('None fits.')).toEqual([]);
+  });
+});
+
+describe('step 1: Use value gives step 2 only the links', () => {
+  it('the ticked works’ links (the first when none is ticked), each with its label', () => {
+    expect(referenceLinks(FIVE_WORKS, null)).toEqual([{ label: 'Link', url: 'https://github.com/me/dash' }]);
+    expect(referenceLinks(FIVE_WORKS, [2, 4])).toEqual([
+      { label: 'Link', url: 'https://example.com/shop' },
+      { label: 'Link', url: 'https://example.com/invoice' },
+    ]);
+    expect(referenceLinksText(referenceLinks(LIVE_APPS, [1, 2]))).toBe(
+      [
+        'Website: https://www.arkdating.app/',
+        'Google Play: https://play.google.com/store/apps/details?id=app.ark.dating',
+        'Apple App Store: https://apps.apple.com/us/app/ark-christian-dating-app/id1671028117',
+        'Website: https://www.be-salt.com/',
+        'Google Play: https://play.google.com/store/apps/details?id=com.besalt.app',
+      ].join('\n'),
+    );
+  });
+
+  it('a text that is no list (typed by hand): every link in it; none: nothing', () => {
+    const typed = 'Like these:\nhttps://ref.example/app\nStore: https://play.google.com/x\nAgain https://ref.example/app';
+    expect(referenceLinks(typed, null)).toEqual([
+      { label: 'Link', url: 'https://ref.example/app' },
+      { label: 'Store', url: 'https://play.google.com/x' },
+    ]);
+    expect(referenceLinks('None of my projects fits.', [1])).toEqual([]);
+    expect(referenceLinksText([])).toBeNull();
   });
 });
 import { createUser, keyOn, request, type TestUser } from './helpers.js';
@@ -357,10 +383,17 @@ describe('the Proposal tab', () => {
     expect(asked[0]!.turns[0]!.text).not.toContain('portfolio');
 
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/note`).send({ note: 'Say I can start Monday.' }).expect(200);
+    // Use value on card 1: step 2 gets step 1's links, only the links.
+    const used = await user.agent.put(`/api/upwork/jobs/${id}/proposal/use-links`).send({ use: true }).expect(200);
+    expect(used.body.useLinks).toBe(true);
+    expect(used.body.steps[0].valueLinks).toEqual([{ label: 'Link', url: 'https://github.com/me/dash' }]);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
     const question2 = asked[1]!.turns[0]!.text;
-    expect(question2).toContain('### Reference solutions from the web (step 1)\nOther people’s work, found on the web, for ideas only: never say or suggest I built them.\n1. Sales dashboard');
+    expect(question2).toContain(
+      '### Reference links from the web (step 1)\nLinks to other people’s live products, found on the web, for ideas only: never say or suggest I built them.\nhttps://github.com/me/dash',
+    );
+    expect(question2).not.toContain('1. Sales dashboard');
     expect(question2).toContain('### My note for this proposal\nSay I can start Monday.');
     expect(question2).not.toContain('### Who I write to');
     expect(asked[1]!.options).toEqual({ webSearch: false });
@@ -376,11 +409,12 @@ describe('the Proposal tab', () => {
     expect(seen.steps[3].check.issues.map((i: { kind: string }) => i.kind)).toContain('contact');
     expect(seen.steps.every((s: { outOfDate: boolean }) => !s.outOfDate)).toBe(true);
 
-    // Step 1 again: the steps after it are out of date, and kept.
+    // Step 1 again, with other links: the steps after it are out of date, and kept.
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
     await settle(id);
     seen = await proposalOf(id);
     expect(seen.steps.map((s: { outOfDate: boolean }) => s.outOfDate)).toEqual([false, true, false, false]);
+    expect(seen.steps[1].staleWhy).toEqual(['step 1’s links changed (Use value or the ticks)']);
     expect(seen.steps[1].text).toBeTruthy();
 
     // Runs are counted per method.
@@ -425,7 +459,8 @@ describe('the Proposal tab', () => {
     const token = (await admin.agent.post('/api/upwork/tokens').send({ userId: user.id }).expect(201)).body.token as string;
     const bearer = { Authorization: `Bearer ${token}` };
     const id = await save();
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'My references, typed' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'My references, typed:\nhttps://ref.example/app\nIt has a nice onboarding.' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/use-links`).send({ use: true }).expect(200);
 
     const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     const task = started.body.task as { id: string; site: string };
@@ -436,7 +471,9 @@ describe('the Proposal tab', () => {
 
     const read = await request().get(`/api/upwork/ai-tasks/${task.id}`).set(bearer).expect(200);
     expect(read.body).toMatchObject({ kind: 'proposal', step: 2, webSearch: false, choice: { model: 'GPT-6.2 Sol', effort: 'medium' } });
-    expect(read.body.question).toContain('My references, typed');
+    // A typed step 1 that is no list: its links, only the links.
+    expect(read.body.question).toContain('step 1)\nLinks to other people’s live products, found on the web, for ideas only: never say or suggest I built them.\nhttps://ref.example/app');
+    expect(read.body.question).not.toContain('nice onboarding');
     expect((await proposalOf(id)).steps[1].status).toBe('working');
 
     const again = await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: '===BEGIN===\n===END===' }).expect(200);
@@ -498,11 +535,22 @@ describe('the Proposal tab', () => {
     expect(seen.steps[0].items).toHaveLength(5);
     expect(seen.steps[0].picked).toEqual([1]);
     expect(seen.steps[1].items).toBeUndefined();
+    expect(seen.useLinks).toBe(false);
 
+    // Use value not clicked: step 2 gets nothing from step 1.
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[1]!.turns[0]!.text).toContain('1. **Sales dashboard**');
-    expect(asked[1]!.turns[0]!.text).not.toContain('Invoice app');
+    expect(asked[1]!.turns[0]!.text).not.toContain('### Reference links');
+    expect(asked[1]!.turns[0]!.text).not.toContain('github.com/me/dash');
+
+    // Use value: step 2 made without it is out of date; then it gets the ticked work's links, only the links.
+    const used = await user.agent.put(`/api/upwork/jobs/${id}/proposal/use-links`).send({ use: true }).expect(200);
+    expect(used.body.steps[1]).toMatchObject({ outOfDate: true, staleWhy: ['step 1’s links changed (Use value or the ticks)'] });
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
+    await settle(id);
+    expect(asked[2]!.turns[0]!.text).toContain('\nhttps://github.com/me/dash');
+    expect(asked[2]!.turns[0]!.text).not.toContain('**Sales dashboard**');
+    expect(asked[2]!.turns[0]!.text).not.toContain('example.com/invoice');
 
     // Ticking changes step 1 for the steps after it.
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [] }).expect(400);
@@ -510,16 +558,21 @@ describe('the Proposal tab', () => {
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [1, 2, 3] }).expect(400);
     const ticked = await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [3, 1] }).expect(200);
     expect(ticked.body.steps[0]).toMatchObject({ picked: [1, 3], undo: 0 });
+    expect(ticked.body.steps[0].valueLinks.map((link: { url: string }) => link.url)).toEqual(['https://github.com/me/dash', 'https://example.com/crm']);
     expect(ticked.body.steps[1].outOfDate).toBe(true);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
-    const question = asked[2]!.turns[0]!.text;
-    expect(question).toContain('1. **Sales dashboard**');
-    expect(question).toContain('3) CRM sync');
-    expect(question).not.toContain('Shop admin');
-    expect(question).not.toContain('Invoice app');
+    const question = asked[3]!.turns[0]!.text;
+    expect(question).toContain('\nhttps://github.com/me/dash\nhttps://example.com/crm');
+    expect(question).not.toContain('CRM sync');
+    expect(question).not.toContain('example.com/shop');
+    expect(question).not.toContain('example.com/invoice');
     seen = await proposalOf(id);
     expect(seen.steps[1].outOfDate).toBe(false);
+
+    // Use value off again: nothing from step 1, and step 2 is out of date.
+    const off = await user.agent.put(`/api/upwork/jobs/${id}/proposal/use-links`).send({ use: false }).expect(200);
+    expect(off.body).toMatchObject({ useLinks: false, steps: expect.arrayContaining([expect.objectContaining({ step: 2, outOfDate: true })]) });
 
     // A new step 1: the best match is ticked again.
     replies.push(`===BEGIN===\n${FIVE_WORKS}\n===END===`);
@@ -571,7 +624,8 @@ describe('the Proposal tab', () => {
     expect(seen.finalWarnings).toEqual([]);
     // Undo brings back the old text and what it was made from: out of date again.
     const undone = await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/undo`).send({}).expect(200);
-    expect(undone.body.steps[1].staleWhy).toEqual(expect.arrayContaining(['step 1 changed', 'your note changed']));
+    // Step 2 knows what it got from step 1 (nothing: Use value is off), so a new step 1 alone does not count.
+    expect(undone.body.steps[1].staleWhy).toEqual(['your note changed']);
   });
 
   it('step 4 by romva’s rules by default: free, at once, no AI; Run all ends with it', async () => {

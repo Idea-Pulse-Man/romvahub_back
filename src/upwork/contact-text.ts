@@ -343,6 +343,41 @@ export function titleRank(title: string | null | undefined): number {
   return 0;
 }
 
+/** A part of a job title that names a team, not a company ("President, Board of Directors"). */
+const TEAM_PART =
+  /^(?:the )?(?:board|directors|(?:[\w&]+ )?(?:department|division|committee|team)|operations|marketing|sales|engineering|product|technology|finance|hr|human resources|business development|strategy|growth|r&d)$/i;
+/** A description of a company, not its name ("Founder of a real estate startup"). */
+const DESCRIBED = /^(?:a|an|my|our|his|her|their|several|multiple|various|two|three|many)\s/i;
+
+/**
+ * A job title split into the role and the company it names: "Founder, Kohabit",
+ * "Co-founder & CEO at Kohabit", "CEO @ Kohabit (Montreal)", "Founder - Kohabit Inc."
+ * → the role "Founder" (…) and the company "Kohabit". Only a role that is asked for
+ * (`titleRank`) comes before the company; "Head of Product" and "VP of Sales" name none.
+ * Null when the title names no company (an AI or a page writes the company there,
+ * with the company field empty).
+ */
+export function splitTitle(title: string | null | undefined): { role: string; company: string } | null {
+  const parts = (title ?? '')
+    .split(/\s*,\s*|\s+(?:at|of)\s+|\s*@\s*|\s+[—–-]\s+|\s*[|()]\s*/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const roles: string[] = [];
+  for (const part of parts) {
+    if (titleRank(part) > 0) {
+      roles.push(part);
+      continue;
+    }
+    if (!roles.length || TEAM_PART.test(part) || DESCRIBED.test(part) || part.length > 60 || part.split(/\s+/).length > 6) return null;
+    const company = realCompany(part);
+    return company ? { role: roles.join(', '), company } : null;
+  }
+  return null;
+}
+
+/** The company a job title names ("Founder, Kohabit" → "Kohabit"), or null. */
+export const companyInTitle = (title: string | null | undefined) => splitTitle(title)?.company ?? null;
+
 const looksLikeName = (text: string) =>
   /^\p{Lu}[\p{L}'’.-]*(\s+\p{Lu}[\p{L}'’.-]*){1,3}$/u.test(text) &&
   text.length <= 50 &&

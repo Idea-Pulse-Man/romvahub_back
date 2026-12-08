@@ -8,7 +8,7 @@
  */
 import { fetchJobPage } from '../jobs/fetch-page.js';
 import { readViaReader } from '../jobs/reader.js';
-import { goodEmail, goodPhone, linkedinUrl, readPage, type PageFacts } from './contact-text.js';
+import { goodEmail, goodPhone, linkedinUrl, readPage, titleRank, type PageFacts } from './contact-text.js';
 
 const TIMEOUT_MS = 15_000;
 /** Pages of the client's website read for one search, the first page included. */
@@ -279,12 +279,16 @@ export async function prospeoPerson(
     domain: string | null;
     company: string | null;
     linkedin: string | null;
+    /** One Prospeo's people search found (`prospeoSearch`): all it needs. */
+    personId?: string | null;
   },
   finds: 'email' | 'phone' = 'email',
 ): Promise<(FoundPerson & ProspeoExtra) | null> {
-  const data = who.linkedin
-    ? { linkedin_url: who.linkedin }
-    : { full_name: who.name, ...(who.domain ? { company_website: who.domain } : who.company ? { company_name: who.company } : {}) };
+  const data = who.personId
+    ? { person_id: who.personId }
+    : who.linkedin
+      ? { linkedin_url: who.linkedin }
+      : { full_name: who.name, ...(who.domain ? { company_website: who.domain } : who.company ? { company_name: who.company } : {}) };
   const { body } = await prospeoCall(
     key,
     'https://api.prospeo.io/enrich-person',
@@ -329,6 +333,61 @@ export async function prospeoPerson(
     email: address ? goodEmail(address) : null,
     linkedin: linkedin ? linkedinUrl(linkedin, 'in') : null,
   };
+}
+
+/** One person Prospeo's people search found: no email or phone yet (`prospeoPerson` with the id gives them). */
+export interface ProspeoLead {
+  id: string;
+  name: string;
+  title: string | null;
+  linkedin: string | null;
+  /** The current company's name and websites, to compare with the job's company. */
+  employers: string[];
+}
+
+/**
+ * Prospeo's people search at a company (its website, else its name), for a
+ * person with no LinkedIn and no full name: "Founder, Kohabit". `role` asked
+ * for: those whose job title has it ("Head of Product"); a founder's or a chief's
+ * role, or none: Prospeo's founders, owners and chiefs. 1 credit for a page of up
+ * to 25 found, nothing when nobody is; the same page again within 30 days is free.
+ */
+export async function prospeoSearch(key: string, where: { domain: string | null; company: string | null }, role: string | null): Promise<ProspeoLead[]> {
+  const company = where.domain ? { websites: { include: [where.domain] } } : { names: { include: [where.company ?? ''] } };
+  const people =
+    role && titleRank(role) < 2
+      ? { person_job_title: { include: [role.slice(0, 100)], match_mode: 'CONTAINS' } }
+      : { person_seniority: { include: ['Founder/Owner', 'C-Suite'] } };
+  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-person', post({ 'X-KEY': key }, { page: 1, filters: { company, ...people } }));
+  if (body['error'] === true) {
+    const code = str(body['error_code']);
+    if (code === 'NO_RESULTS') return [];
+    if (code === 'INSUFFICIENT_CREDITS') throw new SourceError('Prospeo has no credits left.', true);
+    if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
+    if (code === 'PLAN_REQUIRED') throw new SourceError('Prospeo’s people search needs a higher Prospeo plan for this.');
+    const why = str(body['filter_error'], 300);
+    throw new SourceError(`Prospeo could not search the company’s people${code ? ` (${code}${why ? `: ${why}` : ''})` : ''}.`);
+  }
+  return list(body['results']).flatMap((row): ProspeoLead[] => {
+    const person = obj(row['person']);
+    const company = obj(row['company']);
+    const id = str(person['person_id']);
+    const name = str(person['full_name']) ?? [str(person['first_name']), str(person['last_name'])].filter(Boolean).join(' ');
+    if (!id || !name) return [];
+    const current = list(person['job_history'])
+      .filter((job) => job['current'] === true)
+      .map((job) => str(job['company_name']));
+    const linkedin = str(person['linkedin_url']);
+    return [
+      {
+        id,
+        name,
+        title: str(person['current_job_title'], 100),
+        linkedin: linkedin ? linkedinUrl(linkedin, 'in') : null,
+        employers: [...new Set([str(company['name']), ...current, str(company['domain']), str(company['website'])].filter((v): v is string => Boolean(v)))],
+      },
+    ];
+  });
 }
 
 // ------------------------------------------------------------------ Icypeas

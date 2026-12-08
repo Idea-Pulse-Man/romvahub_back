@@ -42,6 +42,7 @@ import {
   ownWebsite,
   realCompany,
   samePhone,
+  splitTitle,
   squash,
   squashCompany,
   titleRank,
@@ -55,9 +56,12 @@ import {
   icypeasEmail,
   icypeasPeople,
   prospeoPerson,
+  prospeoSearch,
   readWebsite,
   webSearch,
   type FoundPerson,
+  type ProspeoExtra,
+  type ProspeoLead,
 } from './contact-sources.js';
 import { clientKey } from './client-key.js';
 import {
@@ -130,6 +134,13 @@ export const isFullName = (name: string | null): name is string => words(name).l
 export const sameName = (a: string, b: string) => {
   const [x, y] = [words(a), words(b)];
   return x.length > 0 && y.length > 0 && x[0] === y[0] && x.at(-1) === y.at(-1);
+};
+
+/** The same first name, or the short form of it ("Ben", "Benjamin"). */
+export const sameFirstName = (a: string | null | undefined, b: string | null | undefined) => {
+  const [x, y] = [words(a ?? null)[0], words(b ?? null)[0]];
+  if (!x || !y) return false;
+  return x === y || (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x)));
 };
 
 /** What is looked for: the website and company, typed in or read from the description. */
@@ -356,11 +367,9 @@ function missing(service: ContactService, search: Search, where: { domain: strin
   const c = search.contact;
   const name = search.person?.name ?? c.name ?? search.lookup.name;
   if (service === 'prospeo') {
-    // Their LinkedIn is all Prospeo needs.
+    // Their LinkedIn is all Prospeo needs; else the full name, or the role ("Founder"), at the company.
     if (c.linkedin) return null;
-    if (!isFullName(name)) return 'Prospeo needs a person’s full name. Find LinkedIn first, or use Icypeas or Hunter.';
-    if (!where.domain && !where.company && !c.linkedin) return 'Prospeo needs the person’s company or LinkedIn.';
-    return null;
+    return where.domain || where.company ? null : 'Prospeo needs the person’s LinkedIn, or the company or its website.';
   }
   if (service === 'tavily') return where.company || isFullName(name) ? null : 'Tavily needs the client’s company or a full name.';
   return where.domain || where.company ? null : `${SERVICE_NAMES[service]} needs the client’s company or website. Add it with the pencil.`;
@@ -375,6 +384,68 @@ function nothingToAdd(service: ContactService, c: UpworkContact): boolean {
   if (service === 'tavily') return Boolean(c.linkedin);
   if (service === 'prospeo') return false;
   return Boolean(c.email && c.linkedin);
+}
+
+/**
+ * Prospeo's people search at the company: for a person with no LinkedIn and no full name
+ * ("Ben", "Founder, Kohabit"), for the job's own contact, or (`missed`) for a full name Prospeo
+ * did not know there. A person's card takes only someone with their first name; the job's own
+ * contact the poster by name, else whoever is nearest the top. Then the one picked is looked up
+ * by Prospeo's id for their email (or phone). 1 credit for the search when it finds anyone.
+ */
+async function prospeoAtCompany(search: Search, userId: string, where: { domain: string | null; company: string | null }, missed: string | null) {
+  const c = search.contact;
+  // Prospeo looks again now: its old doubt, if any, goes.
+  c.warning = null;
+  const at = where.company ?? where.domain ?? '';
+  const title = search.person?.title ?? c.title;
+  const role = splitTitle(title)?.role ?? (titleRank(title) > 0 ? title : null);
+  // A card is one person: only they will do. The job's own contact: the poster, else the top.
+  const wanted = search.person?.name ?? c.name ?? search.lookup.name;
+  const onlyWanted = Boolean(search.person) || Boolean(c.name);
+  const leads = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, where, role));
+  if (!leads) return;
+  const roleWord = squash(role?.split(/\s*(?:[,&/]|\band\b)\s*/i)[0]);
+  // The company itself before one whose name only has it in it ("Kohabit", not "Kohabit Shoes").
+  const exactly = (lead: ProspeoLead) =>
+    lead.employers.some((e) => (where.company && squashCompany(e) === squashCompany(where.company)) || (where.domain && domainOf(e) && domainName(domainOf(e)!) === domainName(where.domain)));
+  const score = (lead: ProspeoLead) =>
+    (wanted && sameName(lead.name, wanted) ? 20 : sameFirstName(lead.name, wanted) ? 10 : 0) +
+    (exactly(lead) ? 8 : 0) +
+    (roleWord && squash(lead.title).includes(roleWord) ? 5 : 0) +
+    titleRank(lead.title);
+  const here = leads.filter((lead) => !lead.employers.length || worksAt(lead.employers, where));
+  const lead = here
+    .filter((l) => (onlyWanted ? sameFirstName(l.name, wanted) : score(l) >= 1))
+    .sort((a, b) => score(b) - score(a))[0];
+  const asked = `Prospeo’s people search at ${at}${role ? ` (${role})` : ''}`;
+  if (!lead) {
+    const first = (wanted ?? '').trim().split(/\s+/)[0] || null;
+    search.note = [
+      missed ? `Prospeo has no match for ${missed} at ${at}.` : null,
+      here.length === 0 ? `${asked} found nobody.` : `${asked} found ${here.length}, none ${onlyWanted && first ? `named ${first}` : 'at the top'}.`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return;
+  }
+  const problemsBefore = search.problems.length;
+  const person = await attempt(search, userId, 'prospeo', (key) =>
+    prospeoPerson(key, { name: lead.name, domain: where.domain, company: where.company, linkedin: null, personId: lead.id }, search.key?.finds ?? 'email'),
+  );
+  if (search.problems.length > problemsBefore) return;
+  const found: FoundPerson & ProspeoExtra = person ?? { name: lead.name, title: lead.title, email: null, phone: null, linkedin: lead.linkedin, employer: null, employers: lead.employers };
+  // The fuller name ("Ben" → "Benjamin Desmarez") and their LinkedIn: found by the role at the company.
+  if (!c.name || (sameFirstName(c.name, found.name) && found.name.length > c.name.length)) c.name = found.name;
+  c.title ??= found.title ?? lead.title;
+  take(search, { ...found, linkedin: found.linkedin ?? lead.linkedin }, 'Prospeo', true, true);
+  // Not by their full name at the company's own website: a guess to check.
+  if (!where.domain || !(wanted && sameName(lead.name, wanted))) c.sure = false;
+  if (missed && !sameName(lead.name, missed)) {
+    c.warning = `Prospeo has no ${missed} at ${at}, but found ${lead.name}${lead.title ? ` (${lead.title})` : ''} there. It may be another person.`;
+  }
+  const what = found.email || found.phone ? '' : search.key?.finds === 'phone' ? ', without a mobile' : found.noEmail === 'hidden' ? ', with an email it did not reveal' : ', without an email';
+  search.note = `${missed ? `Prospeo has no match for ${missed} at ${at}. ` : ''}${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}${what}.`;
 }
 
 async function serviceStep(search: Search, userId: string, service: ContactService, where: { domain: string | null; company: string | null }) {
@@ -413,6 +484,8 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       return;
     }
     case 'prospeo': {
+      // No LinkedIn and no full name ("Ben", or the job's own contact): Prospeo's people search at the company.
+      if (!c.linkedin && !isFullName(name)) return prospeoAtCompany(search, userId, where, null);
       const problemsBefore = search.problems.length;
       const ask = (linkedin: string | null) =>
         attempt(search, userId, 'prospeo', (key) =>
@@ -437,6 +510,10 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       } else if (byLinkedin && person && at && person.employers.length && !worksAt(person.employers, where)) {
         // Found by the LinkedIn, but working somewhere else: maybe another person with the same name.
         c.warning = `Prospeo says this LinkedIn is ${person.name} at ${person.employer ?? person.employers[0]}, not ${at}. It may be another person.`;
+      }
+      // The full name unknown to Prospeo at the company (no LinkedIn): its people search there, by the role ("Founder").
+      if (!byLinkedin && !person && search.problems.length === problemsBefore && at && isFullName(name)) {
+        return prospeoAtCompany(search, userId, where, name);
       }
       // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
       const sameAsAsked = byLinkedin && !byName;

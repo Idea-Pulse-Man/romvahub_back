@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
-import { EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
+import { EMPTY_CONTACT, companyInTitle, withAll, type UpworkContact } from './contact-text.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 import { english } from './translate.js';
 
@@ -155,7 +155,8 @@ export function peopleOf(json: unknown): UpworkPerson[] {
         name,
         title: str(row['title']),
         role: (PERSON_ROLES as readonly string[]).includes(str(row['role']) ?? '') ? (str(row['role']) as PersonRole) : null,
-        company: str(row['company']),
+        // An AI may write the company into the title only ("Founder, Kohabit"): taken from there.
+        company: str(row['company']) ?? companyInTitle(str(row['title'])),
         location: str(row['location']),
         linkedin: str(row['linkedin']),
         match: row['match'] === 'strong' ? 'strong' : 'possible',

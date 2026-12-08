@@ -3,7 +3,7 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
-import { companyByDomain, goodEmail, goodPhone, linkedinUrl, ownWebsite, readPage, realCompany } from '../src/upwork/contact-text.js';
+import { companyByDomain, companyInTitle, goodEmail, goodPhone, linkedinUrl, ownWebsite, readPage, realCompany, splitTitle } from '../src/upwork/contact-text.js';
 import { icypeasWait, markdownToHtml, prospeoPace, web } from '../src/upwork/contact-sources.js';
 import { startContact, type StartContactInput } from '../src/upwork/contact.service.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
@@ -55,6 +55,20 @@ describe('reading the description', () => {
     expect(realCompany('BrightLeaf', 'BrightLeaf — Shopify store fixes')).toBe('BrightLeaf');
     expect(realCompany('Sterling Consulting Group', 'Website for Sterling Consulting Group')).toBe('Sterling Consulting Group');
     expect(realCompany('Individual Labs')).toBe('Individual Labs');
+  });
+
+  it('reads the company out of a job title: "Founder, Kohabit" (2026-12-08)', () => {
+    expect(splitTitle('Founder, Kohabit')).toEqual({ role: 'Founder', company: 'Kohabit' });
+    expect(splitTitle('Co-founder & CEO at Kohabit')).toEqual({ role: 'Co-founder & CEO', company: 'Kohabit' });
+    expect(splitTitle('Founder, CEO @ Kohabit Inc. (Montreal)')).toEqual({ role: 'Founder, CEO', company: 'Kohabit Inc.' });
+    expect(companyInTitle('Owner - Brightleaf Studio')).toBe('Brightleaf Studio');
+    expect(companyInTitle('Founder of Kohabit, a condo management platform')).toBe('Kohabit');
+    expect(companyInTitle('CEO | Acme')).toBe('Acme');
+    // No company in it.
+    for (const title of ['Founder', 'Founder & CEO', 'Founder, CEO', 'Job poster', 'Head of Product', 'VP of Sales', 'Director of Operations',
+      'President, Board of Directors', 'Founder of a real estate startup', 'Owner, small business', 'Founder, Stealth Startup', 'Founder, Self-employed', null]) {
+      expect(companyInTitle(title)).toBeNull();
+    }
   });
 
   it('finds the sites the study log of 2026-12-07 showed it missed', () => {
@@ -238,7 +252,7 @@ describe('Find contact info', () => {
   it('spends nothing when the service has nothing to look with', async () => {
     await giveKey(user.id, 'prospeo');
     const contact = await find(await addJob({ description: 'Fix my app.', clientName: 'Allan' }), { service: 'prospeo' });
-    expect(contact).toMatchObject({ status: 'need_info', message: 'Prospeo needs a person’s full name. Find LinkedIn first, or use Icypeas or Hunter.' });
+    expect(contact).toMatchObject({ status: 'need_info', message: 'Prospeo needs the person’s LinkedIn, or the company or its website.' });
     expect(asked).toEqual([]);
   });
 
@@ -442,6 +456,116 @@ describe('Find contact info', () => {
     expect((await findKeith()).info.warning).toBeNull();
     // No doubt any more: no longer a weak match.
     expect((await view(id)).people[0].weak).toBeNull();
+  });
+
+  describe('Prospeo with the role and the company: "Founder, Kohabit" (2026-12-08)', () => {
+    /** The card the quick find made: the company only in the title, the job without one. */
+    const benjamin = {
+      id: 'ben', name: 'Benjamin Desmarez', title: 'Founder, Kohabit', role: 'poster', company: null, location: 'Montreal, Canada', linkedin: null,
+      match: 'possible', reason: 'Desmarez founded Kohabit in Montreal', source: null, foundBy: 'Job page', right: false,
+      addedAt: new Date().toISOString(), contact: { status: 'none', message: null, at: null, by: null, info: null },
+    };
+    const lead = (id: string, name: string, title: string, company = 'Kohabit', linkedin: string | null = null) => ({
+      person: { person_id: id, full_name: name, current_job_title: title, linkedin_url: linkedin, email: { status: 'VERIFIED', revealed: false } },
+      company: { name: company, domain: `${company.toLowerCase()}.ca`, website: `https://${company.toLowerCase()}.ca` },
+    });
+    let calls: Array<{ path: string; body: Record<string, unknown> }>;
+    /** Prospeo: enrich by the name, by the id (each id its email), and the people search. */
+    const prospeo = (byName: unknown, search: unknown, emails: Record<string, string>) =>
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        const path = new URL(input).pathname;
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (path === '/account-information') return new Response('{}', { status: 200 });
+        calls.push({ path, body });
+        const no = (code: string) => new Response(JSON.stringify({ error: true, error_code: code }), { status: 400 });
+        if (path === '/search-person') return search ? new Response(JSON.stringify(search), { status: 200 }) : no('NO_RESULTS');
+        const data = (body['data'] ?? {}) as Record<string, string>;
+        if (data['person_id']) {
+          const email = emails[data['person_id']];
+          const found = ((search as { results?: Array<{ person: { person_id: string } }> } | null)?.results ?? []).find((r) => r.person.person_id === data['person_id']);
+          return email && found
+            ? new Response(JSON.stringify({ error: false, person: { ...found.person, email: { revealed: true, email } } }), { status: 200 })
+            : no('NO_MATCH');
+        }
+        return byName ? new Response(JSON.stringify(byName), { status: 200 }) : no('NO_MATCH');
+      });
+    const setUp = async (people: unknown[], job: Record<string, unknown> = {}) => {
+      if (!(await prisma.userServiceKey.count({ where: { userId: user.id, service: 'prospeo' } }))) await giveKey(user.id, 'prospeo');
+      const id = await addJob({ description: 'Condo app design.', clientName: 'Benjamin', clientCity: 'Montreal', clientCountry: 'Canada', ...job });
+      const jobId = await jobOf(id);
+      await prisma.upworkJob.update({ where: { id: jobId }, data: { people: people as never } });
+      return { id, jobId };
+    };
+    const findFor = async (id: string, jobId: string, personId: string | null) => {
+      calls = [];
+      await (await startContact(user.id, jobId, { service: 'prospeo', personId, again: true })).done;
+      const job = await view(id);
+      return personId ? job.people.find((p: { id: string }) => p.id === personId).contact : job.contact;
+    };
+
+    it('takes the company from the title, and asks Prospeo for the full name there', async () => {
+      const { id, jobId } = await setUp([benjamin]);
+      expect((await view(id)).people[0].company).toBe('Kohabit');
+      prospeo({ error: false, person: { full_name: 'Benjamin Desmarez', email: { revealed: true, email: 'ben@kohabit.ca' } }, company: { name: 'Kohabit', domain: 'kohabit.ca' } }, null, {});
+      const found = await findFor(id, jobId, 'ben');
+      expect(calls).toEqual([{ path: '/enrich-person', body: { data: { full_name: 'Benjamin Desmarez', company_name: 'Kohabit' } } }]);
+      expect(found).toMatchObject({ status: 'found', info: { email: 'ben@kohabit.ca', sources: ['Prospeo'] } });
+    });
+
+    it('the full name unknown there: its people search by the role, then the email by Prospeo’s id', async () => {
+      const { id, jobId } = await setUp([benjamin]);
+      prospeo(null, { error: false, results: [lead('p-cto', 'Marc Roy', 'CTO'), lead('p-ben', 'Benjamin Desmarez', 'Co-Founder & CEO', 'Kohabit', 'https://www.linkedin.com/in/bdesmarez')] }, { 'p-ben': 'benjamin@kohabit.ca' });
+      const found = await findFor(id, jobId, 'ben');
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/enrich-person']);
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } }, person_seniority: { include: ['Founder/Owner', 'C-Suite'] } } });
+      expect(calls[2]!.body).toEqual({ data: { person_id: 'p-ben' } });
+      expect(found).toMatchObject({
+        status: 'found',
+        info: { name: 'Benjamin Desmarez', email: 'benjamin@kohabit.ca', linkedin: 'https://www.linkedin.com/in/bdesmarez', sources: ['Prospeo'], sure: false, warning: null },
+      });
+      expect(found.message).toContain('Prospeo has no match for Benjamin Desmarez at Kohabit. Prospeo’s people search at Kohabit (Founder) found Benjamin Desmarez, Co-Founder & CEO.');
+
+      // Another last name with the first name: taken with a warning (a weak match); nobody of that name: nothing taken.
+      const second = await setUp([benjamin]);
+      prospeo(null, { error: false, results: [lead('p-b2', 'Benjamin Tremblay', 'Founder')] }, { 'p-b2': 'bt@kohabit.ca' });
+      const other = await findFor(second.id, second.jobId, 'ben');
+      expect(other.info.warning).toBe('Prospeo has no Benjamin Desmarez at Kohabit, but found Benjamin Tremblay (Founder) there. It may be another person.');
+      expect((await view(second.id)).people[0].weak).toBe(other.info.warning);
+      const third = await setUp([benjamin]);
+      prospeo(null, { error: false, results: [lead('p-cto', 'Marc Roy', 'CTO')] }, { 'p-cto': 'marc@kohabit.ca' });
+      const none = await findFor(third.id, third.jobId, 'ben');
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person']);
+      expect(none.message).toContain('Prospeo’s people search at Kohabit (Founder) found 1, none named Benjamin.');
+    });
+
+    it('a first name only ("Ben"): the person of that first name at the company itself, before one at "Kohabit Shoes"', async () => {
+      const ben = { ...benjamin, id: 'b', name: 'Ben', title: null, match: 'strong' };
+      const { id, jobId } = await setUp([ben], { clientCompany: 'Kohabit' });
+      prospeo(
+        null,
+        { error: false, results: [lead('p-x', 'Ben Other', 'Founder', 'Kohabit Shoes'), lead('p-ceo', 'Alice Martin', 'CEO'), lead('p-ben', 'Benjamin Desmarez', 'Founder')] },
+        { 'p-ben': 'benjamin@kohabit.ca', 'p-x': 'ben@shoes.com' },
+      );
+      const found = await findFor(id, jobId, 'b');
+      expect(calls.map((c) => c.path)).toEqual(['/search-person', '/enrich-person']);
+      expect(calls[1]!.body).toEqual({ data: { person_id: 'p-ben' } });
+      expect(found).toMatchObject({ status: 'found', info: { name: 'Benjamin Desmarez', email: 'benjamin@kohabit.ca', sure: false } });
+    });
+
+    it('the job’s own contact with no name: the founder or CEO at the company’s website; nobody there costs nothing', async () => {
+      const { id, jobId } = await setUp([], { clientName: null, description: 'About us: https://kohabit.ca/' });
+      prospeo(null, { error: false, results: [lead('p-cto', 'Marc Roy', 'CTO'), lead('p-ceo', 'Alice Martin', 'Founder & CEO')] }, { 'p-ceo': 'alice@kohabit.ca' });
+      const found = await findFor(id, jobId, null);
+      expect(calls[0]!.body).toMatchObject({ filters: { company: { websites: { include: ['kohabit.ca'] } } } });
+      expect(found).toMatchObject({ status: 'found', info: { name: 'Alice Martin', title: 'Founder & CEO', email: 'alice@kohabit.ca' } });
+
+      const empty = await setUp([], { clientName: null, clientCompany: 'Kohabit', description: 'Condo app.' });
+      prospeo(null, null, {});
+      const none = await findFor(empty.id, empty.jobId, null);
+      expect(calls.map((c) => c.path)).toEqual(['/search-person']);
+      expect(none).toMatchObject({ status: 'not_found' });
+      expect(none.message).toContain('Prospeo’s people search at Kohabit found nobody.');
+    });
   });
 
   it('asks Prospeo for the email only, or (the key set to phone) only a person with a mobile; keeps every email and phone', async () => {

@@ -489,24 +489,41 @@ describe('Find contact info', () => {
     expect(byName.message).toContain('Prospeo does not know this LinkedIn: found by the name at Sterling Consulting Group.');
     expect(byName.info.warning).toContain('with another LinkedIn: https://www.linkedin.com/in/keith-bailey-scg');
 
-    // Found by the LinkedIn, working somewhere else: warned, and not asked again.
-    prospeo(
-      {
-        error: false,
-        person: {
-          full_name: 'Keith Bailey',
-          email: { revealed: true, email: 'keith@keithbaileycommunications.com' },
-          job_history: [{ company_name: 'Keith Bailey Communications', current: true }, { company_name: 'Decker Communications', current: false }],
-        },
-        company: { name: 'Keith Bailey Communications', domain: 'keithbaileycommunications.com' },
+    // Found by the LinkedIn, working somewhere else: still them (Prospeo's company may be an old one, user 2026-12-09).
+    // Said in the message, no warning, no weak match, and not asked again.
+    const atOther = {
+      error: false,
+      person: {
+        full_name: 'Keith Bailey',
+        email: { revealed: true, email: 'keith@keithbaileycommunications.com' },
+        job_history: [{ company_name: 'Keith Bailey Communications', current: true }, { company_name: 'Decker Communications', current: false }],
       },
-      null,
-    );
+      company: { name: 'Keith Bailey Communications', domain: 'keithbaileycommunications.com' },
+    };
+    prospeo(atOther, null);
     const other = await findKeith();
     expect(bodies).toHaveLength(1);
-    expect(other.info.warning).toBe('Prospeo says this LinkedIn is Keith Bailey at Keith Bailey Communications, not Sterling Consulting Group. It may be another person.');
-    // The person is a weak match now: a proposal gets only the company (proposal.service personOf).
-    expect((await view(id)).people[0].weak).toBe(other.info.warning);
+    expect(other).toMatchObject({ status: 'found', info: { email: 'keith@keithbaileycommunications.com', warning: null } });
+    expect(other.message).toContain(
+      'Prospeo’s record of this LinkedIn has Keith Bailey at Keith Bailey Communications, not Sterling Consulting Group: Prospeo’s company may be an old one. The email is at keithbaileycommunications.com.',
+    );
+    expect((await view(id)).people[0].weak).toBeNull();
+
+    // That record without an email (real card, 2026-12-09: Andre Alexopoulos, SMSGlobal / BIQc): the LinkedIn's full
+    // name at the job's company, and its email taken from there.
+    prospeo(
+      { ...atOther, person: { ...atOther.person, email: { status: 'UNAVAILABLE', revealed: false }, mobile: { revealed: true, mobile_international: '+1 404 555 0101' } } },
+      {
+        error: false,
+        person: { full_name: 'Keith Bailey', linkedin_url: 'https://www.linkedin.com/in/keithfbailey', email: { revealed: true, email: 'keith@sterlingcg.com' } },
+        company: { name: 'Sterling Consulting Group', domain: 'sterlingcg.com' },
+      },
+    );
+    const there = await findKeith();
+    expect(bodies[1]).toEqual({ full_name: 'Keith Bailey', company_name: 'Sterling Consulting Group' });
+    expect(there).toMatchObject({ status: 'found', info: { email: 'keith@sterlingcg.com', phone: '+1 404 555 0101', warning: null } });
+    expect(there.message).toContain('not Sterling Consulting Group: Prospeo’s company may be an old one.');
+    expect(there.message).toContain('By the name, Prospeo found Keith Bailey at Sterling Consulting Group: the email is from there.');
 
     // The same company: no warning (the old one goes).
     prospeo(

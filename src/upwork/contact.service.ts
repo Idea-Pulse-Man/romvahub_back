@@ -1217,10 +1217,11 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
             c.warning = `Prospeo does not know this LinkedIn, but found ${other.name} at ${other.employer ?? at} with another LinkedIn: ${other.linkedin}. Check which one is right.`;
           }
         }
-      } else if (byLinkedin && person && at && person.employers.length && !worksAt(person.employers, where)) {
-        // Found by the LinkedIn, but working somewhere else: maybe another person with the same name.
-        c.warning = `Prospeo says this LinkedIn is ${person.name} at ${person.employer ?? person.employers[0]}, not ${at}. It may be another person.`;
       }
+      // Found by the LinkedIn, at another company: still them. Prospeo's company is often an old one (user, 2026-12-09:
+      // "the person info of prospeo is not current status, so company is different is okay"): said, not a warning.
+      const oldEmployer =
+        byLinkedin && !byName && person && at && person.employers.length && !worksAt(person.employers, where) ? (person.employer ?? person.employers[0]!) : null;
       // Found by the LinkedIn with nothing tying it to the job (no company known, or none in common): under another
       // surname, or in another country than the client and the card, it may be someone else's LinkedIn (real job,
       // 2026-12-09: "Isabelle Da Silva" of Winter Garden; the LinkedIn an AI gave is Prospeo's "Isabelle Fps" of Rio
@@ -1281,11 +1282,32 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
             ? `Prospeo has an email for ${person.name} but did not reveal it.`
             : `Prospeo has no email for ${person.name}${person.phone ? ' (only the phone)' : ''}.${person.emailSaid ? ` Its answer: ${person.emailSaid}.` : ''}`;
       }
+      if (got && person && oldEmployer) {
+        const host = person.email && !worksAt([emailHost ?? ''], where) ? ` The email is at ${emailHost}.` : '';
+        const said = `Prospeo’s record of this LinkedIn has ${person.name} at ${oldEmployer}, not ${at}: Prospeo’s company may be an old one.${host}`;
+        search.note = [search.note, said].filter(Boolean).join(' ');
+      }
       // Them, but this record of Prospeo's has no email (or mobile): their other records, by the full name, near this one.
-      const lacking = person && !(finds === 'phone' ? person.phone : person.email);
+      let lacking = person && !(finds === 'phone' ? person.phone : person.email);
       const them = person && !someoneElse && !similar && (sameAsAsked || (who !== null && sameName(person.name, who)));
       // A LinkedIn that may be someone else's: the card's own name, near the client only (not that record's place).
       const themName = doubt ? (wholeName(who) ? who : null) : person && wholeName(person.name) ? person.name : wholeName(who) ? who : null;
+      // Their LinkedIn's record is at another company, without an email: the LinkedIn's full name at the job's company
+      // (a possible email there; real card, 2026-12-09: Andre Alexopoulos, at SMSGlobal for Prospeo, CEO of BIQc on
+      // Upwork). One enrich; a miss costs no credit.
+      if (person && lacking && them && themName && oldEmployer && search.problems.length === problemsBefore) {
+        const there = await attempt(search, userId, 'prospeo', (key) =>
+          prospeoPerson(key, { name: themName, domain: where.domain, company: where.company, linkedin: null }, finds),
+        );
+        const value = there && (finds === 'phone' ? there.phone : there.email);
+        if (there && value && sameName(there.name, themName) && !(there.prospeoId && there.prospeoId === person.prospeoId)) {
+          take(search, { name: c.name ?? there.name, title: null, email: there.email, phone: there.phone, linkedin: c.linkedin ? null : there.linkedin }, 'Prospeo', true, true);
+          if (!where.domain) c.sure = false;
+          const own = there.linkedin && c.linkedin && bareUrl(there.linkedin) !== bareUrl(c.linkedin) ? ` (Prospeo lists them there with another LinkedIn: ${there.linkedin})` : '';
+          search.note = [search.note, `By the name, Prospeo found ${there.name} at ${there.employer ?? at}${own}: the ${finds === 'phone' ? 'mobile' : 'email'} is from there.`].join(' ');
+          lacking = false;
+        }
+      }
       if (person && lacking && them && themName && search.problems.length === problemsBefore) {
         const record = person.employer ? ` at ${person.employer}` : '';
         const what = finds === 'phone' ? 'mobile' : 'email';

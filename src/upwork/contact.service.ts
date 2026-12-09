@@ -1282,10 +1282,11 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
             ? `Prospeo has an email for ${person.name} but did not reveal it.`
             : `Prospeo has no email for ${person.name}${person.phone ? ' (only the phone)' : ''}.${person.emailSaid ? ` Its answer: ${person.emailSaid}.` : ''}`;
       }
+      // Said on the card as its warning (user, 2026-12-09: "warning is okay, but you must show the warning info"),
+      // with everything found shown under it. A doubt about the LinkedIn itself (name, country) goes first.
       if (got && person && oldEmployer) {
         const host = person.email && !worksAt([emailHost ?? ''], where) ? ` The email is at ${emailHost}.` : '';
-        const said = `Prospeo’s record of this LinkedIn has ${person.name} at ${oldEmployer}, not ${at}: Prospeo’s company may be an old one.${host}`;
-        search.note = [search.note, said].filter(Boolean).join(' ');
+        c.warning ??= `Prospeo’s record of this LinkedIn has ${person.name} at ${oldEmployer}, not ${at}: Prospeo’s company may be an old one.${host}`;
       }
       // Them, but this record of Prospeo's has no email (or mobile): their other records, by the full name, near this one.
       let lacking = person && !(finds === 'phone' ? person.phone : person.email);

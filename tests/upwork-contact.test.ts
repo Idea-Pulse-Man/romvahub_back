@@ -490,7 +490,7 @@ describe('Find contact info', () => {
     expect(byName.info.warning).toContain('with another LinkedIn: https://www.linkedin.com/in/keith-bailey-scg');
 
     // Found by the LinkedIn, working somewhere else: still them (Prospeo's company may be an old one, user 2026-12-09).
-    // Said in the message, no warning, no weak match, and not asked again.
+    // Taken and shown, with the card's warning saying so; not asked again.
     const atOther = {
       error: false,
       person: {
@@ -503,11 +503,15 @@ describe('Find contact info', () => {
     prospeo(atOther, null);
     const other = await findKeith();
     expect(bodies).toHaveLength(1);
-    expect(other).toMatchObject({ status: 'found', info: { email: 'keith@keithbaileycommunications.com', warning: null } });
-    expect(other.message).toContain(
-      'Prospeo’s record of this LinkedIn has Keith Bailey at Keith Bailey Communications, not Sterling Consulting Group: Prospeo’s company may be an old one. The email is at keithbaileycommunications.com.',
-    );
-    expect((await view(id)).people[0].weak).toBeNull();
+    expect(other).toMatchObject({
+      status: 'found',
+      info: {
+        email: 'keith@keithbaileycommunications.com',
+        warning:
+          'Prospeo’s record of this LinkedIn has Keith Bailey at Keith Bailey Communications, not Sterling Consulting Group: Prospeo’s company may be an old one. The email is at keithbaileycommunications.com.',
+      },
+    });
+    expect((await view(id)).people[0].weak).toBe(other.info.warning);
 
     // That record without an email (real card, 2026-12-09: Andre Alexopoulos, SMSGlobal / BIQc): the LinkedIn's full
     // name at the job's company, and its email taken from there.
@@ -521,8 +525,10 @@ describe('Find contact info', () => {
     );
     const there = await findKeith();
     expect(bodies[1]).toEqual({ full_name: 'Keith Bailey', company_name: 'Sterling Consulting Group' });
-    expect(there).toMatchObject({ status: 'found', info: { email: 'keith@sterlingcg.com', phone: '+1 404 555 0101', warning: null } });
-    expect(there.message).toContain('not Sterling Consulting Group: Prospeo’s company may be an old one.');
+    expect(there).toMatchObject({ status: 'found', info: { email: 'keith@sterlingcg.com', phone: '+1 404 555 0101' } });
+    expect(there.info.warning).toBe(
+      'Prospeo’s record of this LinkedIn has Keith Bailey at Keith Bailey Communications, not Sterling Consulting Group: Prospeo’s company may be an old one.',
+    );
     expect(there.message).toContain('By the name, Prospeo found Keith Bailey at Sterling Consulting Group: the email is from there.');
 
     // The same company: no warning (the old one goes).

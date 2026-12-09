@@ -1171,12 +1171,26 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
         const person = best(people, search.lookup.name);
         if (person && take(search, person, 'Icypeas')) who = person.name;
         if (person && !where.domain) c.sure = false;
+        if (!who && search.problems.length === 0) {
+          search.note = `Icypeas needs the person’s full name: its people search at ${where.domain ?? where.company} found nobody at the top.`;
+          return;
+        }
       }
-      const domainOrCompany = where.domain ?? where.company;
-      if (who && domainOrCompany && !c.email) {
-        const email = await attempt(search, userId, 'icypeas', (key) => icypeasEmail(key, who!, domainOrCompany));
-        if (email) take(search, { name: who, email }, 'Icypeas');
+      if (!who || c.email) return;
+      // The website first, then the company's name (a miss costs nothing). Always said (real card, 2026-12-09:
+      // "Found · Icypeas" with nothing under it on Jacob Marcatos' card).
+      const asks = [...new Set([where.domain, where.company].filter((v): v is string => Boolean(v)))];
+      const missed: string[] = [];
+      for (const at of asks) {
+        const found = await attempt(search, userId, 'icypeas', (key) => icypeasEmail(key, who!, at));
+        if (!found) return;
+        if (found.email && take(search, { name: who, email: found.email }, 'Icypeas')) {
+          search.note = `Icypeas found ${found.email} for ${who} at ${at}.${missed.length ? ` (Nothing at ${missed.join(', ')}.)` : ''}`;
+          return;
+        }
+        missed.push(`${at} (${found.said})`);
       }
+      search.note = `Icypeas has no email for ${who}: asked at ${missed.join(', then ')}.`;
       return;
     }
     case 'prospeo': {

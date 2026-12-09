@@ -617,8 +617,11 @@ export async function icypeasPeople(key: string, where: { domain: string | null;
     .filter((person): person is FoundPerson => person !== null);
 }
 
-/** One person's email: 1 credit when found. Icypeas answers later: its result is read every few seconds. */
-export async function icypeasEmail(key: string, name: string, domainOrCompany: string): Promise<string | null> {
+/**
+ * One person's email: 1 credit when found. Icypeas answers later: its result is read every few seconds.
+ * `said`: Icypeas' own answer in words when there is no email ("NOT_FOUND"), for the card.
+ */
+export async function icypeasEmail(key: string, name: string, domainOrCompany: string): Promise<{ email: string | null; said: string }> {
   const [first = '', ...rest] = name.trim().split(/\s+/);
   const { body } = await call(
     'Icypeas',
@@ -635,9 +638,13 @@ export async function icypeasEmail(key: string, name: string, domainOrCompany: s
     const item = list(read.body['items'])[0];
     const status = str(item?.['status']);
     if (!status || ['NONE', 'SCHEDULED', 'IN_PROGRESS'].includes(status)) continue;
-    const found = list(obj(item?.['results'])['emails']).find((row) => !['undeliverable', 'not_found'].includes(str(row['certainty']) ?? ''));
+    const rows = list(obj(item?.['results'])['emails']);
+    const found = rows.find((row) => !['undeliverable', 'not_found'].includes(str(row['certainty']) ?? ''));
     const email = str(found?.['email']);
-    return email ? goodEmail(email) : null;
+    const good = email ? goodEmail(email) : null;
+    // Only undeliverable ones: said, never given as the email.
+    const bad = rows.map((row) => str(row['certainty'])).filter(Boolean);
+    return { email: good, said: good ? '' : `status ${status}${bad.length ? `, emails ${[...new Set(bad)].join('/')}` : ''}` };
   }
   throw new SourceError('Icypeas took too long. Try again in a minute.');
 }

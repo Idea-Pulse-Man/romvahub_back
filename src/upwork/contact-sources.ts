@@ -10,7 +10,7 @@ import { fetchJobPage } from '../jobs/fetch-page.js';
 import { readViaReader } from '../jobs/reader.js';
 import { logger } from '../logger.js';
 import { signalhireHook } from './signalhire-callback.js';
-import { goodEmail, goodPhone, linkedinUrl, readPage, titleRank, type PageFacts } from './contact-text.js';
+import { goodEmail, goodPhone, linkedinUrl, readPage, rootDomain, titleRank, type PageFacts } from './contact-text.js';
 
 const TIMEOUT_MS = 15_000;
 /** Pages of the client's website read for one search, the first page included. */
@@ -305,7 +305,7 @@ export async function prospeoPerson(
     ? { person_id: who.personId }
     : who.linkedin
       ? { linkedin_url: who.linkedin }
-      : { full_name: who.name, ...(who.domain ? { company_website: who.domain } : who.company ? { company_name: who.company } : {}) };
+      : { full_name: who.name, ...(who.domain ? { company_website: rootDomain(who.domain) } : who.company ? { company_name: who.company } : {}) };
   const { body } = await prospeoCall(
     key,
     'https://api.prospeo.io/enrich-person',
@@ -445,7 +445,7 @@ export interface ProspeoCompany {
  * 2026-12-08). 1 credit when it finds any.
  */
 export async function prospeoCompanies(key: string, at: { domain: string | null; company: string | null }): Promise<ProspeoCompany[]> {
-  const company = at.domain ? { websites: { include: [at.domain] } } : { names: { include: [at.company ?? ''] } };
+  const company = at.domain ? { websites: { include: [rootDomain(at.domain)] } } : { names: { include: [at.company ?? ''] } };
   const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-company', post({ 'X-KEY': key }, { page: 1, filters: { company } }));
   if (body['error'] === true) {
     const code = str(body['error_code']);
@@ -498,11 +498,35 @@ export async function prospeoPlaces(key: string, text: string): Promise<ProspeoP
  */
 export async function prospeoSearch(key: string, ask: ProspeoAsk): Promise<{ leads: ProspeoLead[]; total: number }> {
   const filters: Json = {};
-  if (ask.at) filters['company'] = ask.at.domain ? { websites: { include: [ask.at.domain] } } : { names: { include: [ask.at.company ?? ''] } };
+  if (ask.at) filters['company'] = ask.at.domain ? { websites: { include: [rootDomain(ask.at.domain)] } } : { names: { include: [ask.at.company ?? ''] } };
   if (ask.names?.length) filters['person_name'] = { include: ask.names.map((name) => name.slice(0, 100)) };
   else if (ask.role === 'top' || (ask.role && titleRank(ask.role) >= 2)) filters['person_seniority'] = { include: ['Founder/Owner', 'C-Suite'] };
   else if (ask.role) filters['person_job_title'] = { include: [ask.role.slice(0, 100)], match_mode: 'CONTAINS' };
   if (ask.places?.length) filters['person_location_search'] = { include: ask.places.slice(0, 20) };
+  // The same question again soon (another card of the same company, the same card again): the answer it gave.
+  const asked = JSON.stringify(filters);
+  const kept = SEARCHED.get(asked);
+  if (kept && kept.fetch === globalThis.fetch && Date.now() - kept.at < SEARCH_KEPT_MS) return kept.answer;
+  const answer = await prospeoSearchOnce(key, filters);
+  for (const [k, v] of SEARCHED) if (Date.now() - v.at >= SEARCH_KEPT_MS || SEARCHED.size >= 500) SEARCHED.delete(k);
+  SEARCHED.set(asked, { at: Date.now(), answer, fetch: globalThis.fetch });
+  return answer;
+}
+
+/**
+ * Prospeo's people searches lately, by their filters. Every search counts in the free plan's 50 a day, one that
+ * finds nobody too, and a job's cards ask the same of their company: three cards at Qualitas Software asked
+ * its website and its name three times each (real run, 2026-12-09).
+ */
+// `fetch`: an answer from another fetch is not used (a test's fake Prospeo answers differently).
+const SEARCHED = new Map<string, { at: number; answer: { leads: ProspeoLead[]; total: number }; fetch: typeof fetch }>();
+const SEARCH_KEPT_MS = 30 * 60_000;
+/** Tests: each starts with none kept. */
+export function forgetProspeoSearches() {
+  SEARCHED.clear();
+}
+
+async function prospeoSearchOnce(key: string, filters: Json): Promise<{ leads: ProspeoLead[]; total: number }> {
   const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-person', post({ 'X-KEY': key }, { page: 1, filters }));
   if (body['error'] === true) {
     const code = str(body['error_code']);

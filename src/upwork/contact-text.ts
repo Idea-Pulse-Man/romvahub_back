@@ -172,6 +172,16 @@ export function domainName(domain: string): string {
   return squash(parts.at(-second) ?? parts[0]);
 }
 
+/**
+ * The site itself, without a subdomain: "apps.4catslab.com" → "4catslab.com", "shop.acme.co.uk" → "acme.co.uk".
+ * Prospeo refuses a subdomain (INVALID_FILTERS "Subdomains are not supported", real answer 2026-12-09).
+ */
+export function rootDomain(domain: string): string {
+  const parts = domain.toLowerCase().split('.');
+  const keep = parts.length > 2 && /^(co|com|org|net|gov|ac|edu)$/.test(parts.at(-2) ?? '') && (parts.at(-1)?.length ?? 0) === 2 ? 3 : 2;
+  return parts.slice(-keep).join('.');
+}
+
 /** Places many people share, never one client's own website. */
 const SHARED_HOSTS =
   /(^|\.)(upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|bitbucket|figma|notion|dropbox|apple|microsoft|live|office|sharepoint|medium|reddit|wikipedia|amazon|amazonaws|ebay|etsy|airtable|calendly|typeform|trello|slack|discord|telegram|t|whatsapp|wa|bit|tinyurl|drive|gmail|yahoo|outlook|hotmail|icloud|proton|protonmail|aol|fiverr|freelancer|behance|dribbble|pinterest|vimeo|crunchbase|glassdoor|indeed|stackoverflow|npmjs|vercel|netlify|herokuapp|webflow|wixsite|myshopify|wordpress|blogspot|canva|miro|openai|anthropic|chatgpt|claude)\.(com|org|net|io|co|be|gl|me|ly|app|ai|so|us|do|gg|site|dev)$/i;

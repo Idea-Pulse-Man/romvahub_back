@@ -1122,26 +1122,70 @@ describe('Find contact info', () => {
       expect(found.message).toContain('Prospeo’s people search at PowerHouse found nobody.');
     });
 
-    it('the same name at the client’s company under another website ending: taken before any place, and said why (Jenny Niemela, real job, 2026-12-09)', async () => {
+    const jennies: Row[] = [
+      { id: 'cc', name: 'Jenny Niemela', title: 'Founder', company: 'Creative CareTech', site: 'yescreativechange.com', city: 'St Paul', state: 'Minnesota' },
+      { id: 'dc', name: 'Jenny Niemela', title: 'Safety Leader', company: 'Niemela Design & Construction', site: 'niemeladc.com', city: 'Cokato Township', state: 'Minnesota' },
+      { id: 'au', name: 'Jenny Niemela', title: 'Registered Nurse', company: 'Health Australia', site: 'svha.org.au', city: 'Sydney', state: 'New South Wales', country: 'Australia' },
+    ];
+
+    it('the same name at the client’s website under another ending: theirs, taken before any place, and said where (Jenny Niemela, real job, 2026-12-09)', async () => {
       const { id, jobId } = await setUp([card('jn', 'Jenny Niemela', 'Yes Creative Change')], {
         clientName: 'Jenny', clientCompany: 'Yes Creative Change', clientCity: 'White Bear Lake', clientCountry: 'United States', description: 'About us: https://yescreativechange.org/',
       });
-      people(
-        [
-          { id: 'cc', name: 'Jenny Niemela', title: 'Founder', company: 'Creative CareTech', site: 'yescreativechange.com', city: 'St Paul', state: 'Minnesota' },
-          { id: 'dc', name: 'Jenny Niemela', title: 'Safety Leader', company: 'Niemela Design & Construction', site: 'niemeladc.com', city: 'Cokato Township', state: 'Minnesota' },
-          { id: 'au', name: 'Jenny Niemela', title: 'Registered Nurse', company: 'Health Australia', site: 'svha.org.au', city: 'Sydney', state: 'New South Wales', country: 'Australia' },
-        ],
-        { cc: 'jenny@yescreativechange.com', dc: 'jenny@niemeladc.com' },
-      );
+      people(jennies, { cc: 'jenny@yescreativechange.com', dc: 'jenny@niemeladc.com' });
       const found = await findFor(id, jobId, 'jn');
       expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person', '/enrich-person']);
       expect(calls[4]!.body).toEqual({ data: { person_id: 'cc' } });
-      expect(found.info).toMatchObject({ email: 'jenny@yescreativechange.com', sure: false });
-      expect(found.info.warning).toBe(
-        'Possible match: Prospeo has nobody named Jenny Niemela at Yes Creative Change. Prospeo has Jenny Niemela (Founder, Creative CareTech) with an email: the same name, at yescreativechange.com, like the client’s yescreativechange.org, in St Paul, Minnesota, United States. It may be another person.',
+      expect(found.info).toMatchObject({ email: 'jenny@yescreativechange.com', sure: true, warning: null });
+      expect(found.message).toContain(
+        'By the name alone, Prospeo found Jenny Niemela (Founder, Creative CareTech) at yescreativechange.com, the website of Yes Creative Change, in St Paul, Minnesota, United States.',
       );
-      expect(found.message).toContain('By the name alone, Prospeo found Jenny Niemela (Founder, Creative CareTech) at yescreativechange.com, in St Paul, Minnesota, United States.');
+    });
+
+    it('no website on Upwork: a site that spells the company’s name is the company itself (Jenny Niemela, real answer, 2026-12-09)', async () => {
+      const { id, jobId } = await setUp([card('jn', 'Jenny Niemela', 'Yes Creative Change')], {
+        clientName: 'Jenny', clientCompany: 'Yes Creative Change', clientCity: 'White Bear Lake', clientCountry: 'United States',
+      });
+      people(jennies, { cc: 'jenny@yescreativechange.com', dc: 'jenny@niemeladc.com' });
+      const found = await findFor(id, jobId, 'jn');
+      expect(found.info).toMatchObject({ email: 'jenny@yescreativechange.com', sure: true, warning: null });
+      expect(found.message).toContain('at yescreativechange.com, the website of Yes Creative Change');
+    });
+
+    it('a site that only shares words with the company’s name is not the company: nothing taken by it', async () => {
+      const { id, jobId } = await setUp([card('jn', 'Jenny Niemela', 'Yes Creative Change')], {
+        clientName: 'Jenny', clientCompany: 'Yes Creative Change', clientCity: 'White Bear Lake', clientCountry: 'United States',
+      });
+      people([{ ...jennies[0]!, company: 'Creative Change Group', site: 'creativechangegroup.com' }, jennies[2]!], { cc: 'jenny@creativechangegroup.com' });
+      const found = await findFor(id, jobId, 'jn');
+      expect(found.info.email).toBeNull();
+      expect(found.message).not.toContain('the website of');
+    });
+
+    it('a website with a subdomain is asked as the site itself: Prospeo refuses subdomains (Four Cats Lab, real job, 2026-12-09)', async () => {
+      const { id, jobId } = await setUp([card('bk', 'Boris Karulin', 'Four Cats Lab Pty Ltd')], {
+        clientCompany: 'Four Cats Lab Pty Ltd', clientCity: 'Melbourne', clientCountry: 'Australia', description: 'About us: https://apps.4catslab.com/',
+      });
+      people([], {});
+      await findFor(id, jobId, 'bk');
+      expect(calls[0]!.body).toMatchObject({ data: { full_name: 'Boris Karulin', company_website: '4catslab.com' } });
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { websites: { include: ['4catslab.com'] } } } });
+    });
+
+    it('a second card of the same company does not ask its company again (three cards at Qualitas Software, real job, 2026-12-09)', async () => {
+      const { id, jobId } = await setUp([card('a', 'Enmanuel Cruz', 'Qualitas Software'), card('b', 'Carlos Gutierrez', 'Qualitas Software')], {
+        clientCompany: 'Qualitas Software', clientCity: 'Santo Domingo', clientCountry: 'Dominican Republic', description: 'About us: https://qualitas.com.do/',
+      });
+      people([], {});
+      await findFor(id, jobId, 'a');
+      const first = calls.filter((c) => c.path === '/search-person').map((c) => JSON.stringify(c.body));
+      calls.length = 0;
+      await findFor(id, jobId, 'b');
+      const second = calls.filter((c) => c.path === '/search-person').map((c) => JSON.stringify(c.body));
+      // The website and the name were asked once, for the first card; the second asks only its own name.
+      expect(first.filter((b) => b.includes('"company"'))).toHaveLength(2);
+      expect(second.filter((b) => b.includes('"company"'))).toHaveLength(0);
+      expect(second).toHaveLength(1);
     });
 
     it('many of that name and none in the city: one in the same state on the first page is not taken (David Goldman, real job, 2026-12-09)', async () => {

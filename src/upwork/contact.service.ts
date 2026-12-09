@@ -682,8 +682,21 @@ async function prospeoElsewhere(
       inPlaces = new Set(there.leads.map((lead) => lead.id));
     }
   }
-  /** Looked up by Prospeo's id; its email (or mobile) taken as a possible match, said on the card. */
-  const lookUp = async (lead: ProspeoLead, own: ProspeoPlace | null, warning: (who: string) => string, note: (who: string) => string) => {
+  /**
+   * Their company's own website is the client's (under another ending), or spells the client's company:
+   * "yescreativechange.com" for "Yes Creative Change", though Prospeo names it "Creative CareTech" (real answer,
+   * 2026-12-09). That is the company itself, not a company of a like name.
+   */
+  const companySite = (lead: ProspeoLead) =>
+    Boolean(company) &&
+    lead.employers.some((employer) => {
+      const site = /\s/.test(employer.trim()) ? null : domainOf(employer);
+      if (!site) return false;
+      const stem = domainName(site);
+      return (company!.domain ? stem === domainName(company!.domain) : false) || (stem.length >= 6 && stem === squashCompany(company!.company));
+    });
+  /** Looked up by Prospeo's id; its email (or mobile) taken as a possible match, said on the card (`certain`: taken as theirs). */
+  const lookUp = async (lead: ProspeoLead, own: ProspeoPlace | null, warning: (who: string) => string, note: (who: string) => string, certain = false) => {
     const asked = search.problems.length;
     const person = await attempt(search, userId, 'prospeo', (key) =>
       prospeoPerson(key, { name: lead.name, domain: null, company: null, linkedin: null, personId: lead.id }, finds),
@@ -697,6 +710,7 @@ async function prospeoElsewhere(
     const c = search.contact;
     // Their email and phone; a LinkedIn only when none is known (this record may be a second profile).
     take(search, { name: c.name ?? person.name, title: null, email: person.email, phone: person.phone, linkedin: c.linkedin ? null : (person.linkedin ?? lead.linkedin) }, 'Prospeo', true, true);
+    if (certain) return { taken: true, note: note(who) };
     c.sure = false;
     c.warning = warning(who);
     return { taken: true, note: note(who) };
@@ -706,6 +720,17 @@ async function prospeoElsewhere(
     const matched = matchAt(colleague)!;
     const match = /\s/.test(matched.trim()) ? matched : (domainOf(matched) ?? matched);
     const living = hasPlace(colleague.place) ? `, in ${placeText(colleague.place)}` : '';
+    // At the company's own website, in the client's country: them, not a possible match.
+    if (companySite(colleague) && leadNear(colleague, around).level >= (around.length ? 1 : 0)) {
+      const site = colleague.employers.map((e) => (/\s/.test(e.trim()) ? null : domainOf(e))).find((d) => d && companySite({ ...colleague, employers: [d] })) ?? match;
+      return lookUp(
+        colleague,
+        colleague.place,
+        () => '',
+        (who) => `By the name alone, Prospeo found ${who} at ${site}, the website of ${company?.company ?? companyText}${living}.`,
+        true,
+      );
+    }
     return lookUp(
       colleague,
       colleague.place,

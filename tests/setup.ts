@@ -2,6 +2,7 @@ import { afterAll, beforeEach } from 'vitest';
 import { prisma } from '../src/prisma.js';
 import { env } from '../src/env.js';
 import { resetDefaultCompanies } from './helpers.js';
+import { forgetProspeoSearches } from '../src/upwork/contact-sources.js';
 
 /**
  * These are integration tests against a real Postgres — the point is to catch
@@ -42,6 +43,7 @@ const TABLES = [
 
 beforeEach(async () => {
   resetDefaultCompanies();
+  forgetProspeoSearches();
   // One statement, so foreign keys never see an intermediate state. CASCADE
   // covers any table added later that references these.
   await prisma.$executeRawUnsafe(

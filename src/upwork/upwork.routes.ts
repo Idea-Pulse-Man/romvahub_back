@@ -22,6 +22,7 @@ import {
   PromptsSchema,
   ProposalNoteSchema,
   ProposalPicksSchema,
+  ProposalUseLinksSchema,
   ProposalStepParamsSchema,
   StepTextSchema,
   ListUpworkJobsQuerySchema,
@@ -33,6 +34,7 @@ import {
   SaveKeySchema,
   SaveUpworkJobsSchema,
   QuickFindQuestionSchema,
+  QuickFindRunSchema,
   UpdateUpworkJobSchema,
   UpworkDashboardQuerySchema,
   UpworkJobIdParamsSchema,
@@ -78,15 +80,18 @@ import type { PortfolioItem } from './proposal-text.js';
  *
  *   POST   /jobs           { jobs: [...] } from the betaU extension: added, or updated when the user has it
  *   GET    /jobs           the list (own jobs; the Upwork Admin: everyone's, or `userId`); `trash=true`: the Trash
- *   POST   /quick-find/question  (betaU 1.5.0+, before a save) { job } → { ask: { site, level, question, retry } | null, why }
- *   POST   /quick-find/run       (betaU 1.6.7+, before a save, `why: 'key'` above) { job } → { run: { id, site } | null, why }:
- *                                romva asks with the user's API key; GET /quick-find/run/:id → { status: running | done, site, answer?, failed? }
+ *   POST   /quick-find/question  (betaU 1.5.0+, before a save) { job } → { ask: { site, level, question, retry } | null, why,
+ *                                backup? }: `backup` (2.1.0+, when set) the AI that takes the job while the quick find's own
+ *                                is busy: { site, via: 'window', level, choice } (the same question) or { site, via: 'key' }
+ *   POST   /quick-find/run       (betaU 1.6.7+, before a save, `why: 'key'` above) { job, backup? } → { run: { id, site } | null, why }:
+ *                                romva asks with the user's API key (`backup`: the backup's key); GET /quick-find/run/:id →
+ *                                { status: running | done, site, answer?, failed? }
  *   GET    /jobs/ids       the Upwork ids this user already has, the Trash too (the extension skips them)
  *   GET    /jobs/live      (the website's sign-in, the Qt app) a live stream (Server-Sent Events): `event: jobs`
  *                          `{ events: [{ kind: new|updated|trashed|restored|deleted, id, userId }] }` when a job
  *                          of this user (the Upwork Admin: anyone's) changes; the page reads the rows itself
  *   GET    /jobs/:id       one job, in full
- *   PATCH  /jobs/:id       { status?, notes?, read? } (read: the eye; this user's own mark)
+ *   PATCH  /jobs/:id       { status?, notes?, read?, important? } (read: the eye, important: the flag; this user's own marks)
  *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
  *   POST   /jobs/:id/linkedin/find  { ai?, via?, again? } Find LinkedIn, in the background (`task`: for betaU)
  *   POST   /jobs/:id/contact/find   { service?, personId?, via?, again? } Find contact info, in the background
@@ -154,9 +159,9 @@ upworkRouter.post('/quick-find/question', validate({ body: QuickFindQuestionSche
 });
 
 /** betaU 1.6.7+, before it saves a job: romva's quick find with the user's API key, started (then asked for below). */
-upworkRouter.post('/quick-find/run', validate({ body: QuickFindQuestionSchema }), async (req, res) => {
-  const body = (req as ValidatedRequest<{ job: UpworkJobInput }>).valid.body;
-  res.json(await startQuickFindRun(actor(req).id, body.job));
+upworkRouter.post('/quick-find/run', validate({ body: QuickFindRunSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<{ job: UpworkJobInput; backup?: boolean }>).valid.body;
+  res.json(await startQuickFindRun(actor(req).id, body.job, { backup: body.backup === true }));
 });
 
 /** Where that search is: `running`, or `done` with the answer or why there is none; 404 once it is gone (15 minutes). */
@@ -325,6 +330,11 @@ upworkRouter.put('/jobs/:id/proposal/picks', validate({ params: UpworkJobIdParam
   res.json(await proposal.savePicks(actor(req), valid.params.id, valid.body.picks));
 });
 
+upworkRouter.put('/jobs/:id/proposal/use-links', validate({ params: UpworkJobIdParamsSchema, body: ProposalUseLinksSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ use: boolean }, { id: string }>;
+  res.json(await proposal.saveUseLinks(actor(req), valid.params.id, valid.body.use));
+});
+
 upworkRouter.post(
   '/jobs/:id/proposal/:step/generate',
   validate({ params: ProposalStepParamsSchema, body: GenerateStepSchema }),
@@ -349,8 +359,8 @@ upworkRouter.get('/contact-services', async (req, res) => {
   // Own, provided by an admin, or chosen: any key a search would use.
   const id = actor(req).id;
   const has = (service: keys.KeyService) => hasKey(id, 'upwork', service);
-  const [hunter, tavily, prospeo, icypeas] = await Promise.all([has('hunter'), has('tavily'), has('prospeo'), has('icypeas')]);
-  res.json({ website: true, hunter, tavily, prospeo, icypeas });
+  const [hunter, tavily, prospeo, icypeas, signalhire] = await Promise.all([has('hunter'), has('tavily'), has('prospeo'), has('icypeas'), has('signalhire')]);
+  res.json({ website: true, hunter, tavily, prospeo, icypeas, signalhire });
 });
 
 // ------------------------------------------------------------------ My profile (the website's sign-in only)

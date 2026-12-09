@@ -1,6 +1,6 @@
 /**
  * Each user's own keys (Remote → Settings → My API keys, Upwork → My profile):
- * for the contact services (Hunter, Tavily, Prospeo, Icypeas) and for the AIs'
+ * for the contact services (Hunter, Tavily, Prospeo, Icypeas, SignalHire) and for the AIs'
  * APIs (OpenAI, Gemini, Anthropic, DeepSeek). Who else may use a key — one an
  * admin shares, or a user's key an admin controls — and which one a search
  * uses is decided in `keys/key-access.ts`.
@@ -33,7 +33,7 @@ import {
   type ShareWith,
 } from '../keys/key-access.js';
 
-export const CONTACT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas'] as const;
+export const CONTACT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire'] as const;
 export type ContactService = (typeof CONTACT_SERVICES)[number];
 export const AI_SERVICES = ['openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const satisfies readonly AiKeyService[];
 export const KEY_SERVICES = [...CONTACT_SERVICES, ...AI_SERVICES] as const;
@@ -44,6 +44,7 @@ export const SERVICE_NAMES: Record<KeyService, string> = {
   tavily: 'Tavily',
   prospeo: 'Prospeo',
   icypeas: 'Icypeas',
+  signalhire: 'SignalHire',
   openai: 'OpenAI',
   gemini: 'Gemini',
   anthropic: 'Anthropic',
@@ -152,6 +153,13 @@ export async function readAccount(service: KeyService, key: string, accountEmail
       if (status === 401 || status === 403) throw new KeyRefused('Icypeas refused this key, or the email is not its account’s.');
       if (status !== 200 || body['success'] === false) throw new KeyRefused('Icypeas did not accept this key with this email.');
       // Credits bought or given never expire: no plan amount, so "low" is judged against the most seen.
+      return { ...none, remaining: num(body['credits']) };
+    }
+    case 'signalhire': {
+      const { status, body } = await get('SignalHire', 'https://www.signalhire.com/api/v1/credits', { headers: { apikey: key } });
+      if (status === 401 || status === 403) throw new KeyRefused('SignalHire refused this key.');
+      if (status !== 200) throw new ServiceDown(`SignalHire answered ${status}.`);
+      // Credits bought or given: no plan amount, so "low" is judged against the most seen.
       return { ...none, remaining: num(body['credits']) };
     }
     default: {
@@ -340,7 +348,7 @@ export async function saveKey(
     last4: key.slice(-4),
     accountEmail,
     remaining: account?.remaining ?? null,
-    limit: account ? (service === 'icypeas' ? account.remaining : account.limit) : null,
+    limit: account ? (service === 'icypeas' || service === 'signalhire' ? account.remaining : account.limit) : null,
     unit: account?.unit ?? null,
     resetAt: account?.resetAt ?? null,
     checkedAt: account ? new Date() : null,
@@ -412,7 +420,7 @@ export async function refreshKey(userId: string, service: KeyService, keyId?: st
   if (!key) throw new BadRequestError(`No ${SERVICE_NAMES[service]} key is saved.`);
   try {
     const account = await readAccount(service, key, row.accountEmail);
-    const limit = service === 'icypeas' ? Math.max(row.limit ?? 0, account.remaining ?? 0) || null : account.limit;
+    const limit = service === 'icypeas' || service === 'signalhire' ? Math.max(row.limit ?? 0, account.remaining ?? 0) || null : account.limit;
     return viewOne(userId, service, await stored(row.id, { ...account, limit, checkedAt: new Date(), problem: null }));
   } catch (error) {
     const problem = error instanceof KeyRefused ? error.message : `Not checked: ${error instanceof Error ? error.message : 'unknown'}`;

@@ -129,7 +129,7 @@ describe('Find LinkedIn', () => {
       expect.objectContaining({ name: 'Invented', linkedin: null, contact: expect.objectContaining({ status: 'none' }) }),
     ]);
     expect(seen.people[0].contact.info.sources).toEqual(['ChatGPT (not checked)']);
-    // The question is a written prompt with the job's text in it as JSON data; never the user's notes.
+    // The question is a written prompt with the job’s text in it as JSON data (the user’s notes only when they wrote some).
     const question = questionData(questions[0]![0]!.text);
     expect(question).toMatchObject({ task: 'find_people', client: { name: 'Justin', city: 'Atlanta', company: 'Apps Built With AI', website: 'appsbuiltwithai.com' } });
 
@@ -138,6 +138,23 @@ describe('Find LinkedIn', () => {
     expect((await view(otherId, other)).people).toHaveLength(2);
     const stranger = await upworkUser();
     expect(JSON.stringify((await stranger.agent.get('/api/upwork/jobs').expect(200)).body)).not.toContain('jane-doe-4b2a1c');
+  });
+
+  it('a Find people the user clicks takes their own notes on the job; the quick find after a save never does (2026-12-09)', async () => {
+    await giveKey(user.id);
+    await keyOn(user.id, 'chatgpt', ['quickFind']);
+    const id = await save(user);
+    await user.agent.patch(`/api/upwork/jobs/${id}`).send({ notes: 'Poster is Justin Burns, see miestro.com' }).expect(200);
+
+    await find(id, { again: true });
+    const asked = questions[0]![0]!.text;
+    expect(questionData(asked)).toMatchObject({ my_notes: 'Poster is Justin Burns, see miestro.com' });
+    expect(asked).toContain('Start from "my_notes"');
+
+    await find(id, { again: true, level: 'light', auto: true });
+    const quick = questions[1]![0]!.text;
+    expect(quick).not.toContain('my_notes');
+    expect(quick).not.toContain('Justin Burns, see');
   });
 
   it('shows a Chinese answer in English (romva translates it), keeps the original, and asks Google once', async () => {

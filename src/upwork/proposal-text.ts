@@ -29,8 +29,7 @@ export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
     'name, what it is and its country, its links, and one short line on why it matches. Only real pages you found: never make up a link.',
   2:
     "Write my Upwork proposal for this job, 120–220 words. Start with the client's problem, not \"Dear…\" or \"I am…\". Answer every " +
-    'question the job asks, in order. Use the step-1 reference solutions only as ideas for how I would build it; never say I built ' +
-    'them. End with one clear next step. Plain text, no headings, no emoji.',
+    'question the job asks, in order. End with one clear next step. Plain text, no headings, no emoji.',
   3:
     'Rewrite this proposal so it reads like I typed it myself: plain words, short and long sentences mixed, no em dashes, no ' +
     '"delve / leverage / I hope this finds you well", no bold, no bullet symbols unless the job asked for a list. Keep every fact, ' +
@@ -67,46 +66,14 @@ export interface ProposalJob {
   location: string | null;
 }
 
-export interface ProposalClient {
-  name: string | null;
-  company: string | null;
-  website: string | null;
-  country: string | null;
-  city: string | null;
-  industry: string | null;
-  size: string | null;
-  rating: number | null;
-  reviews: number | null;
-  spent: number | null;
-  hires: number | null;
-  jobsPosted: number | null;
-  hireRate: number | null;
-  memberSince: string | null;
-  paymentVerified: boolean | null;
-  avgHourly: number | null;
-}
-
-/** The person the user picked on the job (answer 6a): only who they are, never how to reach them. */
-export interface ProposalPerson {
-  name: string | null;
-  title: string | null;
-  company: string | null;
-}
-
 export interface StepData {
   job: ProposalJob;
-  client?: ProposalClient;
-  reviews?: string | null;
-  person?: ProposalPerson | null;
-  note?: string | null;
-  /** Step 2: the step-1 solutions the user ticked (from the web: ideas, not the user's work). */
+  /** Step 2: the links of the step-1 products the user ticked, only when "Use value" is on ("my past project"). */
   reference?: string | null;
   /** Steps 3 and 4: the text to work on (step 2's, step 3's). */
   before?: string | null;
   /** Step 4: the links the proposal may keep (the portfolio's). */
   allowedLinks?: string[];
-  /** Step 2: the job's screening questions (Upwork asks them in boxes of their own), in order. */
-  questions?: string[] | null;
   /** Step 3 when step 4 is done in its run ("In step 3's run"): step 4's prompt, and the links it may keep. */
   with4?: { prompt: string; allowedLinks: string[] } | null;
 }
@@ -123,15 +90,6 @@ export function questionsOf(value: unknown): string[] | null {
 export const SCREENING_HEADING = '### Screening questions';
 const HEADING_LINE = /^[ \t]*#{2,4}[ \t]*Screening questions[ \t]*:?[ \t]*$/im;
 const QUESTION_LINE = /^[ \t]*\**Q(\d{1,2})[:.)]\**[ \t]*(.*)$/;
-
-/** How step 2 answers the screening questions: after the proposal, under a line romva finds. */
-export function screeningFormat(count: number): string {
-  return (
-    `The job also asks ${count} screening question${count === 1 ? '' : 's'}, answered in boxes of their own (not in the proposal). ` +
-    `After the proposal, write a line "${SCREENING_HEADING}", then for each question, in order, a line "Q1: <the question as given>" ` +
-    'and under it my answer: plain text, 1–5 sentences, true to my portfolio, no greeting. Answer every one.'
-  );
-}
 
 /** Steps 3 and 4 keep the answers' frame as it is. */
 export const KEEP_SCREENING =
@@ -177,8 +135,6 @@ const cut = (text: string | null | undefined, max: number) => {
   return value.length > max ? `${value.slice(0, max).trimEnd()} …(cut)` : value;
 };
 
-const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
-
 const lines = (rows: Array<[string, string | number | boolean | null | undefined]>) =>
   rows
     .filter(([, value]) => value !== null && value !== undefined && value !== '')
@@ -199,44 +155,20 @@ function jobBlock(job: ProposalJob): string {
   return `### The job\n${facts}\nDescription:\n${cut(job.description, 12_000) || '(none)'}`;
 }
 
-function clientBlock(client: ProposalClient): string {
-  const place = [client.city, client.country].filter(Boolean).join(', ');
-  const facts = lines([
-    ['Name on the job page', client.name],
-    ['Company', client.company],
-    ['Website', client.website],
-    ['Place', place || null],
-    ['Industry', client.industry],
-    ['Company size', client.size],
-    ['Rating', client.rating === null ? null : `${client.rating.toFixed(2)}${client.reviews !== null ? ` (${client.reviews} reviews)` : ''}`],
-    ['Spent on Upwork', client.spent === null ? null : usd.format(client.spent)],
-    ['Hires', client.hires],
-    ['Jobs posted', client.jobsPosted],
-    ['Hire rate', client.hireRate === null ? null : `${client.hireRate}%`],
-    ['Average hourly rate paid', client.avgHourly === null ? null : `${usd.format(client.avgHourly)}/hr`],
-    ['Member since', client.memberSince],
-    ['Payment verified', client.paymentVerified],
-  ]);
-  return `### The client\n${facts || '(nothing known)'}`;
-}
-
-function personBlock(person: ProposalPerson): string | null {
-  const facts = lines([
-    ['Name', person.name],
-    ['Role', person.title],
-    ['Company', person.company],
-  ]);
-  return facts ? `### Who I write to\n${facts}` : null;
-}
-
 /** Step 1's list, so each solution can be ticked for step 2 (the user's own prompt cannot break it). */
 export const REFERENCE_FORMAT =
   'Search the web for them. Write each product as a numbered item: a line "1. Name — what it is (country)", then one line per link: ' +
   '"Website: <link>", and for a mobile app also "Google Play: <link>" and "Apple App Store: <link>" (leave out a store it is not in), ' +
   'then a line "Why: …". One item per product, nothing between the items.';
 
-/** Step 2 reads the ticked solutions as ideas: they are other people's work. */
-export const REFERENCE_NOTE = 'Other people’s work, found on the web, for ideas only: never say or suggest I built them.';
+/**
+ * Step 2's data, the user's own base (2026-12-08): the job description, and
+ * card 1's links as "my past project" only when Use value is on. Nothing else.
+ */
+export function stepTwoBase(data: Pick<StepData, 'job' | 'reference'>): string {
+  const jd = `jd is \`${cut(data.job.description, 12_000)}\``;
+  return data.reference?.trim() ? `${jd}\nmy past project is \`${cut(data.reference, 6000)}\`` : jd;
+}
 
 /** How many solutions step 2 may get: the user ticks one or two (the best match is ticked at first). */
 export const PICKS_MAX = 2;
@@ -250,15 +182,7 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
   if (step === 1) {
     blocks.push(jobBlock(data.job));
   } else if (step === 2) {
-    blocks.push(
-      jobBlock(data.job),
-      data.client ? clientBlock(data.client) : null,
-      data.person ? personBlock(data.person) : null,
-      data.reviews?.trim() ? `### What the client's past freelancers said\n${cut(data.reviews, 4000)}` : null,
-      `### Reference solutions from the web (step 1)\n${REFERENCE_NOTE}\n${cut(data.reference, 6000) || '(none)'}`,
-      data.note?.trim() ? `### My note for this proposal\n${cut(data.note, 1000)}` : null,
-      data.questions?.length ? `### The job's screening questions\n${data.questions.map((q, i) => `Q${i + 1}: ${cut(q, 1000)}`).join('\n')}` : null,
-    );
+    blocks.push(stepTwoBase(data));
   } else if (step === 3) {
     blocks.push(`### The job's title\n${data.job.title}`, `### The proposal to rewrite\n${cut(data.before, 12_000)}`);
     if (data.with4) blocks.push(linksBlock(data.with4.allowedLinks));
@@ -267,7 +191,6 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
   }
   const format: string[] = [];
   if (step === 1) format.push(REFERENCE_FORMAT);
-  if (step === 2 && data.questions?.length) format.push(screeningFormat(data.questions.length));
   // Step 4's instruction in step 3's run (one run fewer): the rewrite, then the clean.
   const instruction = step === 3 && data.with4 ? `${prompt.trim()}\n\nThen, in the same answer: ${data.with4.prompt.trim()}` : prompt.trim();
   if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
@@ -298,12 +221,15 @@ const LABELED = /^[ \t]*(?:[-*•][ \t]*)?[*_]*([A-Za-z][A-Za-z .&'/-]{0,30}?)[*
 
 const cleanUrl = (url: string) => url.replace(/[.,;:]+$/, '');
 
-function linksOf(lines: string[]): ReferenceItem['links'] {
+/** The links in `lines`, each with the label before it; the lines before `labelFrom` have none (an item's title line). */
+function linksOf(lines: string[], labelFrom = 1): ReferenceItem['links'] {
   const out: ReferenceItem['links'] = [];
   lines.forEach((line, i) => {
     const urls = [...line.matchAll(URL)].map((m) => cleanUrl(m[0]));
     if (!urls.length) return;
-    const label = i > 0 ? LABELED.exec(line)?.[1]?.trim() : undefined;
+    const found = i >= labelFrom ? LABELED.exec(line)?.[1]?.trim() : undefined;
+    // No colon before the link: "https" (or "see https") is no label.
+    const label = found && !/(?:^|\s)https?$/i.test(found) ? found : undefined;
     for (const url of urls) if (!out.some((link) => link.url === url)) out.push({ label: label || 'Link', url });
   });
   return out;
@@ -339,15 +265,26 @@ export function pickedNumbers(items: ReferenceItem[], picks: number[] | null): n
   return items.length ? [items[0]!.n] : [];
 }
 
-/** What step 2 gets from step 1: the solutions ticked (the first when `picks` is null), else the whole text when it is not a list. */
-export function pickedReference(text: string | null | undefined, picks: number[] | null): string | null {
+/**
+ * "Use value" (2026-12-08): what step 2 gets from step 1, only the links: those
+ * of the solutions ticked (the first when `picks` is null), else, when the text
+ * is not a list (typed by hand), every link in it.
+ */
+export function referenceLinks(text: string | null | undefined, picks: number[] | null): ReferenceItem['links'] {
   const items = referenceItems(text);
-  if (!items.length) return text ?? null;
-  const chosen = pickedNumbers(items, picks);
-  return items
-    .filter((item) => chosen.includes(item.n))
-    .map((item) => item.text)
-    .join('\n\n');
+  let links: ReferenceItem['links'];
+  if (items.length) {
+    const chosen = pickedNumbers(items, picks);
+    links = items.filter((item) => chosen.includes(item.n)).flatMap((item) => item.links);
+  } else {
+    links = linksOf(String(text ?? '').replace(/\r\n?/g, '\n').split('\n'), 0);
+  }
+  return links.filter((link, i) => links.findIndex((other) => other.url === link.url) === i);
+}
+
+/** The links as step 2's question has them, one a line: "Google Play: https://…" (null: none). */
+export function referenceLinksText(links: ReferenceItem['links']): string | null {
+  return links.length ? links.map((link) => (link.label === 'Link' ? link.url : `${link.label}: ${link.url}`)).join('\n') : null;
 }
 
 /** Asked once more when an answer had nothing in it. */

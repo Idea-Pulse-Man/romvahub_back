@@ -1,6 +1,6 @@
 /**
  * Find contact, the part that asks others: the client's own website, and the
- * contact services with the user's own key (Hunter, Tavily, Prospeo, Icypeas;
+ * contact services with the user's own key (Hunter, Tavily, Prospeo, Icypeas, SignalHire;
  * `service-keys.ts`). Each call answers with plain facts, or throws a
  * SourceError worded for the person who pressed the button (`keyProblem`: the
  * key was refused or its credits are gone). `contact.service.ts` decides what
@@ -8,7 +8,9 @@
  */
 import { fetchJobPage } from '../jobs/fetch-page.js';
 import { readViaReader } from '../jobs/reader.js';
-import { goodEmail, goodPhone, linkedinUrl, readPage, type PageFacts } from './contact-text.js';
+import { logger } from '../logger.js';
+import { signalhireHook } from './signalhire-callback.js';
+import { goodEmail, goodPhone, linkedinUrl, readPage, rootDomain, titleRank, type PageFacts } from './contact-text.js';
 
 const TIMEOUT_MS = 15_000;
 /** Pages of the client's website read for one search, the first page included. */
@@ -30,20 +32,37 @@ const list = (value: unknown): Json[] => (Array.isArray(value) ? value.map(obj) 
 const str = (value: unknown, max = 200): string | null =>
   typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
 
+/** 429: the service's rate limit. Its headers say which limit (Prospeo: per minute or per day). */
+export class RateLimited extends SourceError {
+  constructor(
+    service: string,
+    readonly headers: Headers,
+  ) {
+    super(`${service}: too many requests, or no credits left.`, true);
+  }
+}
+
 /** The answer as JSON with its HTTP status. The request, which holds the key, is never in an error. */
-async function call(service: string, url: string, init: RequestInit): Promise<{ status: number; body: Json }> {
+async function call(
+  service: string,
+  url: string,
+  init: RequestInit,
+  /** What a 402 means here, when not "no credits left" (SignalHire's people search: its daily limit). */
+  paymentRequired?: string,
+): Promise<{ status: number; body: Json; raw: unknown; headers: Headers }> {
   let response: Response;
   try {
     response = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch {
     throw new SourceError(`${service} did not answer.`);
   }
-  const body = obj(await response.json().catch(() => null));
+  const raw: unknown = await response.json().catch(() => null);
+  const body = obj(raw);
   if (response.status === 401 || response.status === 403) throw new SourceError(`${service} refused the API key.`, true);
-  if (response.status === 402) throw new SourceError(`${service} has no credits left.`, true);
-  if (response.status === 429) throw new SourceError(`${service}: too many requests, or no credits left.`, true);
+  if (response.status === 402) throw new SourceError(paymentRequired ?? `${service} has no credits left.`, true);
+  if (response.status === 429) throw new RateLimited(service, response.headers);
   if (response.status >= 500) throw new SourceError(`${service} has a problem (${response.status}).`);
-  return { status: response.status, body };
+  return { status: response.status, body, raw, headers: response.headers };
 }
 
 const post = (headers: Record<string, string>, body: unknown): RequestInit => ({
@@ -184,14 +203,78 @@ export async function webSearch(key: string, query: string, domains?: string[]):
 
 // ------------------------------------------------------------------ Prospeo
 
+/**
+ * Prospeo's rate limit is per second (5 on paid plans, unknown on Free) and per
+ * minute and day. "Contact info" for all people starts every person's search at
+ * once, so one key's calls go one at a time, `gapMs` apart; a 429 is waited out
+ * (`retryMs`, or the minute's reset when Prospeo gives it) before the key counts
+ * as failed. An object so the tests can shorten it.
+ */
+export const prospeoPace = { gapMs: 1_100, retryMs: [3_000, 10_000, 30_000] };
+const prospeoTurns = new Map<string, Promise<void>>();
+
+/** `work` after the key's calls before it, and `gapMs` before the next one. */
+function prospeoInTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const run = (prospeoTurns.get(key) ?? Promise.resolve()).then(work);
+  const next = run.then(
+    () => undefined,
+    () => undefined,
+  ).then(() => new Promise<void>((resolve) => setTimeout(resolve, prospeoPace.gapMs)));
+  prospeoTurns.set(key, next);
+  void next.then(() => {
+    if (prospeoTurns.get(key) === next) prospeoTurns.delete(key);
+  });
+  return run;
+}
+
+const headerNumber = (headers: Headers, name: string): number | null => {
+  const value = Number(headers.get(name));
+  return headers.get(name) !== null && Number.isFinite(value) ? value : null;
+};
+
+/** One Prospeo call in the key's turn; a 429 is asked again after a wait, and worded by the limit hit. */
+async function prospeoCall(key: string, url: string, init: RequestInit) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await prospeoInTurn(key, () => call('Prospeo', url, init));
+    } catch (error) {
+      if (!(error instanceof RateLimited)) throw error;
+      const dayLeft = headerNumber(error.headers, 'x-daily-request-left');
+      if (dayLeft === 0) {
+        const perDay = headerNumber(error.headers, 'x-daily-rate-limit');
+        const hours = headerNumber(error.headers, 'x-daily-reset-seconds');
+        throw new SourceError(
+          `Prospeo: today's limit${perDay ? ` of ${perDay} requests` : ''} is used up${hours !== null ? ` (again in ${Math.max(1, Math.ceil(hours / 3600))} h)` : ''}.`,
+          true,
+        );
+      }
+      if (retry >= prospeoPace.retryMs.length) {
+        throw new SourceError('Prospeo: too many requests (its rate limit), even after waiting. Try again in a minute.', true);
+      }
+      // The minute's requests used up: wait for the minute's reset; else (the per-second limit) a few seconds.
+      const planned = prospeoPace.retryMs[retry]!;
+      const minuteReset = headerNumber(error.headers, 'x-minute-reset-seconds');
+      const minuteUsedUp = headerNumber(error.headers, 'x-minute-request-left') === 0 && minuteReset !== null && minuteReset <= 65;
+      const waitMs = planned > 0 && minuteUsedUp ? Math.max(1_000, minuteReset * 1_000) : planned;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+}
+
 /** What Prospeo says besides the contact details. */
 export interface ProspeoExtra {
   /** No email: Prospeo has none, or has one it did not reveal. */
   noEmail?: 'none' | 'hidden';
+  /** No email: what Prospeo said of it ("UNAVAILABLE", "VERIFIED, not revealed", "no email in its answer"), shown with "no email". */
+  emailSaid?: string;
   /** Where the person works now, as Prospeo says (the first is shown). */
   employer: string | null;
   /** Every current company name and website Prospeo gives, to compare with the job's company. */
   employers: string[];
+  /** Prospeo's id of this record, and where it says the person and their company are (to look for them on another of its records). */
+  prospeoId?: string | null;
+  place?: ProspeoPlace;
+  companyPlace?: ProspeoPlace;
 }
 
 /**
@@ -199,10 +282,12 @@ export interface ProspeoExtra {
  * only a person with a mobile (Prospeo's only_verified_mobile), 10 credits, the
  * email free with it; no mobile: NO_MATCH, nothing spent. 0 when not found.
  *
- * Asked with the person's LinkedIn alone when it is known (Prospeo needs nothing
- * else, and a company name that is off would only spoil the match); otherwise the
- * full name with the website, or the company name when there is no website
- * (Prospeo: a company name alone matches poorly).
+ * Asked with the person's LinkedIn when it is known: with the full name and the
+ * website too when both are known (Prospeo's best match), else alone (a company
+ * name that is off would only spoil it); otherwise the
+ * full name with the website, or the company name when there is no website (real
+ * answers, 2026-12-08: a name with the company matches when Prospeo has the person
+ * there; its people search, by name, then looks at the company by its name too).
  */
 export async function prospeoPerson(
   key: string,
@@ -211,14 +296,26 @@ export async function prospeoPerson(
     domain: string | null;
     company: string | null;
     linkedin: string | null;
+    /** One Prospeo's people search found (`prospeoSearch`): all it needs. */
+    personId?: string | null;
+    /** The LinkedIn alone, even with a full name and a website known (the ask after a miss with all three). */
+    linkedinOnly?: boolean;
   },
   finds: 'email' | 'phone' = 'email',
 ): Promise<(FoundPerson & ProspeoExtra) | null> {
-  const data = who.linkedin
-    ? { linkedin_url: who.linkedin }
-    : { full_name: who.name, ...(who.domain ? { company_website: who.domain } : who.company ? { company_name: who.company } : {}) };
-  const { body } = await call(
-    'Prospeo',
+  // One request each time: Prospeo's Free plan allows 50 a day, a miss included (real answer, 2026-12-08).
+  // Prospeo's best inputs (user's table, 2026-12-09): 1. LinkedIn + full name + website (very high), 2. LinkedIn only
+  // (high), 3. full name + website (high), 4. full name + company name (moderate to high).
+  const fullName = who.name.trim().split(/\s+/).length >= 2;
+  const data = who.personId
+    ? { person_id: who.personId }
+    : who.linkedin
+      ? fullName && who.domain && !who.linkedinOnly
+        ? { linkedin_url: who.linkedin, full_name: who.name.trim(), company_website: rootDomain(who.domain) }
+        : { linkedin_url: who.linkedin }
+      : { full_name: who.name, ...(who.domain ? { company_website: rootDomain(who.domain) } : who.company ? { company_name: who.company } : {}) };
+  const { body } = await prospeoCall(
+    key,
     'https://api.prospeo.io/enrich-person',
     post({ 'X-KEY': key }, { ...(finds === 'phone' ? { enrich_mobile: true, only_verified_mobile: true } : {}), data }),
   );
@@ -231,20 +328,43 @@ export async function prospeoPerson(
     throw new SourceError(`Prospeo could not look this person up${code ? ` (${code})` : ''}.`);
   }
   const person = obj(body['person']);
-  const name = str(person['full_name']);
+  const name = str(person['full_name']) ?? ([str(person['first_name']), str(person['last_name'])].filter(Boolean).join(' ') || null);
   if (!name) return null;
   const mobile = obj(person['mobile']);
-  const email = obj(person['email']);
+  // The email is an object ({status, revealed, email}); a plain address is taken too.
+  const rawEmail = person['email'];
+  const email = typeof rawEmail === 'string' ? { email: rawEmail, revealed: true } : obj(rawEmail);
   const linkedin = str(person['linkedin_url']);
-  // What is not revealed comes with stars in it ("+1 415-3**-****").
+  // What is not revealed comes with stars in it ("+1 415-3**-****"). Only `revealed: false` hides one that has none.
   const shown = (part: Json, key: string) => {
     const value = str(part[key]);
-    return part['revealed'] === true && value && !value.includes('*') ? value : null;
+    return part['revealed'] !== false && value && value.includes('@') === (key === 'email') && !value.includes('*') ? value : null;
   };
   const phone = shown(mobile, 'mobile_international') ?? shown(mobile, 'mobile');
   const address = shown(email, 'email');
   // No email: Prospeo has none (UNAVAILABLE), or has one it did not reveal (VERIFIED, hidden or with stars).
-  const noEmail = address ? undefined : str(email['status'])?.toUpperCase() === 'VERIFIED' ? ('hidden' as const) : ('none' as const);
+  const status = str(email['status'])?.toUpperCase() ?? null;
+  const noEmail = address ? undefined : status === 'VERIFIED' ? ('hidden' as const) : ('none' as const);
+  const emailSaid = address
+    ? undefined
+    : rawEmail === undefined || rawEmail === null
+      ? 'no email in its answer'
+      : `email status ${status ?? 'not given'}${email['revealed'] === false ? ', not revealed' : ''}`;
+  // What Prospeo's answer held (never the address): to tell its data gap from a misread answer.
+  logger.info(
+    {
+      by: who.personId ? 'person_id' : who.linkedin ? 'linkedin' : 'name',
+      personKeys: Object.keys(person),
+      emailType: rawEmail === null ? 'null' : typeof rawEmail,
+      emailKeys: Object.keys(email),
+      status,
+      revealed: email['revealed'] ?? null,
+      hasAddress: Boolean(str(email['email'])),
+      found: Boolean(address),
+      free: body['free_enrichment'] ?? null,
+    },
+    'Prospeo: the email in its answer',
+  );
   // The current company (null: no current job), and every current job's company.
   const company = obj(body['company']);
   const current = list(person['job_history'])
@@ -252,15 +372,206 @@ export async function prospeoPerson(
     .map((job) => str(job['company_name']));
   const employers = [...new Set([str(company['name']), ...current, str(company['domain']), str(company['website'])].filter((v): v is string => Boolean(v)))];
   return {
-    ...(noEmail ? { noEmail } : {}),
+    ...(noEmail ? { noEmail, emailSaid } : {}),
     employer: str(company['name']) ?? current.find(Boolean) ?? null,
     employers,
+    prospeoId: str(person['person_id']),
+    place: placeOf(person['location']),
+    companyPlace: placeOf(company['location']),
     name,
     title: str(person['current_job_title'], 100),
     phone: phone ? goodPhone(phone) : null,
     email: address ? goodEmail(address) : null,
     linkedin: linkedin ? linkedinUrl(linkedin, 'in') : null,
   };
+}
+
+/** Where a person or a company is, as Prospeo says. */
+export interface ProspeoPlace {
+  city: string | null;
+  state: string | null;
+  country: string | null;
+}
+
+const placeOf = (value: unknown): ProspeoPlace => {
+  const place = obj(value);
+  return { city: str(place['city']), state: str(place['state']), country: str(place['country']) };
+};
+
+/** One person Prospeo's people search found: no email or phone yet (`prospeoPerson` with the id gives them). */
+export interface ProspeoLead {
+  id: string;
+  name: string;
+  title: string | null;
+  linkedin: string | null;
+  /** The current company's name and websites, to compare with the job's company. */
+  employers: string[];
+  /**
+   * What the search says of their email and mobile before any credit is spent:
+   * "VERIFIED", "UNAVAILABLE", or null. A wrong person listed at a company (a
+   * "CEO" at Intercom who is not) has none; its real people have a verified one
+   * (real answers, 2026-12-08).
+   */
+  emailStatus: string | null;
+  mobileStatus: string | null;
+  /** How many people the company has, as Prospeo says (null: not said). */
+  companySize: number | null;
+  /** Where they are, and where their company is. */
+  place: ProspeoPlace;
+  companyPlace: ProspeoPlace;
+}
+
+/** What Prospeo's people search is asked for. */
+export interface ProspeoAsk {
+  /** At this company (its website, else its name); null: anywhere, by the name alone. */
+  at: { domain: string | null; company: string | null } | null;
+  /** Full names, in their forms ("Mike Lancia", "Michael Lancia"): only those people. */
+  names?: string[] | null;
+  /** 'top': its founders, owners and chiefs; a role ("Head of Product"): those whose title has it; none: everyone there. */
+  role?: string | null;
+  /** Only people living in these places, as Prospeo's place list names them (`prospeoPlaces`): "Sykesville, Maryland". */
+  places?: string[] | null;
+}
+
+/** A place in Prospeo's own list ("Sykesville, Maryland", type CITY), the only kind its people search takes. */
+export interface ProspeoPlaceName {
+  name: string;
+  type: string;
+}
+
+/** A company Prospeo knows: where it is, and how many people it has. */
+export interface ProspeoCompany {
+  name: string;
+  domain: string | null;
+  place: ProspeoPlace;
+  size: number | null;
+}
+
+/**
+ * Prospeo's company search, by the website, else the name: where the company is, even when Prospeo
+ * lists none of its people (Factual Minds: Sandy Springs; MVP Home Inspections: Oak Lawn, real answers
+ * 2026-12-08). 1 credit when it finds any.
+ */
+export async function prospeoCompanies(key: string, at: { domain: string | null; company: string | null }): Promise<ProspeoCompany[]> {
+  const company = at.domain ? { websites: { include: [rootDomain(at.domain)] } } : { names: { include: [at.company ?? ''] } };
+  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-company', post({ 'X-KEY': key }, { page: 1, filters: { company } }));
+  if (body['error'] === true) {
+    const code = str(body['error_code']);
+    if (code === 'INSUFFICIENT_CREDITS') throw new SourceError('Prospeo has no credits left.', true);
+    if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
+    // Nobody (NO_RESULTS), or a plan without it: only a help, nothing to say.
+    return [];
+  }
+  const host = (url: string | null) => {
+    try {
+      return url ? new URL(url).hostname.replace(/^www\./, '').toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  };
+  return list(body['results']).flatMap((row) => {
+    const found = obj(row['company']);
+    const name = str(found['name']);
+    if (!name) return [];
+    return [
+      {
+        name,
+        domain: str(found['domain'])?.toLowerCase() ?? host(str(found['website'])),
+        place: placeOf(found['location']),
+        size: typeof found['employee_count'] === 'number' ? found['employee_count'] : null,
+      },
+    ];
+  });
+}
+
+/** Prospeo's places named like this ("Sykesville"): free, no credit. */
+export async function prospeoPlaces(key: string, text: string): Promise<ProspeoPlaceName[]> {
+  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-suggestions', post({ 'X-KEY': key }, { location_search: text.slice(0, 100) }));
+  if (body['error'] === true) {
+    const code = str(body['error_code']);
+    if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
+    return [];
+  }
+  return list(body['location_suggestions']).flatMap((row) => {
+    const name = str(row['name'], 200);
+    return name ? [{ name, type: str(row['type'])?.toUpperCase() ?? '' }] : [];
+  });
+}
+
+/**
+ * Prospeo's people search: everyone at a company (a small company's whole staff
+ * in one page of 25), or those of a name or a role there, or a name anywhere.
+ * 1 credit for a page when it finds anyone, nothing when nobody; the same page
+ * again within 30 days is free. `total`: how many it has in all.
+ */
+export async function prospeoSearch(key: string, ask: ProspeoAsk): Promise<{ leads: ProspeoLead[]; total: number }> {
+  const filters: Json = {};
+  if (ask.at) filters['company'] = ask.at.domain ? { websites: { include: [rootDomain(ask.at.domain)] } } : { names: { include: [ask.at.company ?? ''] } };
+  if (ask.names?.length) filters['person_name'] = { include: ask.names.map((name) => name.slice(0, 100)) };
+  else if (ask.role === 'top' || (ask.role && titleRank(ask.role) >= 2)) filters['person_seniority'] = { include: ['Founder/Owner', 'C-Suite'] };
+  else if (ask.role) filters['person_job_title'] = { include: [ask.role.slice(0, 100)], match_mode: 'CONTAINS' };
+  if (ask.places?.length) filters['person_location_search'] = { include: ask.places.slice(0, 20) };
+  // The same question again soon (another card of the same company, the same card again): the answer it gave.
+  const asked = JSON.stringify(filters);
+  const kept = SEARCHED.get(asked);
+  if (kept && kept.fetch === globalThis.fetch && Date.now() - kept.at < SEARCH_KEPT_MS) return kept.answer;
+  const answer = await prospeoSearchOnce(key, filters);
+  for (const [k, v] of SEARCHED) if (Date.now() - v.at >= SEARCH_KEPT_MS || SEARCHED.size >= 500) SEARCHED.delete(k);
+  SEARCHED.set(asked, { at: Date.now(), answer, fetch: globalThis.fetch });
+  return answer;
+}
+
+/**
+ * Prospeo's people searches lately, by their filters. Every search counts in the free plan's 50 a day, one that
+ * finds nobody too, and a job's cards ask the same of their company: three cards at Qualitas Software asked
+ * its website and its name three times each (real run, 2026-12-09).
+ */
+// `fetch`: an answer from another fetch is not used (a test's fake Prospeo answers differently).
+const SEARCHED = new Map<string, { at: number; answer: { leads: ProspeoLead[]; total: number }; fetch: typeof fetch }>();
+const SEARCH_KEPT_MS = 30 * 60_000;
+/** Tests: each starts with none kept. */
+export function forgetProspeoSearches() {
+  SEARCHED.clear();
+}
+
+async function prospeoSearchOnce(key: string, filters: Json): Promise<{ leads: ProspeoLead[]; total: number }> {
+  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-person', post({ 'X-KEY': key }, { page: 1, filters }));
+  if (body['error'] === true) {
+    const code = str(body['error_code']);
+    if (code === 'NO_RESULTS') return { leads: [], total: 0 };
+    if (code === 'INSUFFICIENT_CREDITS') throw new SourceError('Prospeo has no credits left.', true);
+    if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
+    if (code === 'PLAN_REQUIRED') throw new SourceError('Prospeo’s people search needs a higher Prospeo plan for this.');
+    const why = str(body['filter_error'], 300);
+    throw new SourceError(`Prospeo could not search the company’s people${code ? ` (${code}${why ? `: ${why}` : ''})` : ''}.`);
+  }
+  const leads = list(body['results']).flatMap((row): ProspeoLead[] => {
+    const person = obj(row['person']);
+    const company = obj(row['company']);
+    const id = str(person['person_id']);
+    const name = str(person['full_name']) ?? [str(person['first_name']), str(person['last_name'])].filter(Boolean).join(' ');
+    if (!id || !name) return [];
+    const current = list(person['job_history'])
+      .filter((job) => job['current'] === true)
+      .map((job) => str(job['company_name']));
+    const linkedin = str(person['linkedin_url']);
+    return [
+      {
+        id,
+        name,
+        title: str(person['current_job_title'], 100),
+        linkedin: linkedin ? linkedinUrl(linkedin, 'in') : null,
+        employers: [...new Set([str(company['name']), ...current, str(company['domain']), str(company['website'])].filter((v): v is string => Boolean(v)))],
+        emailStatus: str(obj(person['email'])['status'])?.toUpperCase() ?? null,
+        mobileStatus: str(obj(person['mobile'])['status'])?.toUpperCase() ?? null,
+        companySize: typeof company['employee_count'] === 'number' ? company['employee_count'] : null,
+        place: placeOf(person['location']),
+        companyPlace: placeOf(company['location']),
+      },
+    ];
+  });
+  const total = Number(obj(body['pagination'])['total_count']);
+  return { leads, total: Number.isFinite(total) && total > leads.length ? total : leads.length };
 }
 
 // ------------------------------------------------------------------ Icypeas
@@ -306,8 +617,11 @@ export async function icypeasPeople(key: string, where: { domain: string | null;
     .filter((person): person is FoundPerson => person !== null);
 }
 
-/** One person's email: 1 credit when found. Icypeas answers later: its result is read every few seconds. */
-export async function icypeasEmail(key: string, name: string, domainOrCompany: string): Promise<string | null> {
+/**
+ * One person's email: 1 credit when found. Icypeas answers later: its result is read every few seconds.
+ * `said`: Icypeas' own answer in words when there is no email ("NOT_FOUND"), for the card.
+ */
+export async function icypeasEmail(key: string, name: string, domainOrCompany: string): Promise<{ email: string | null; said: string }> {
   const [first = '', ...rest] = name.trim().split(/\s+/);
   const { body } = await call(
     'Icypeas',
@@ -324,9 +638,148 @@ export async function icypeasEmail(key: string, name: string, domainOrCompany: s
     const item = list(read.body['items'])[0];
     const status = str(item?.['status']);
     if (!status || ['NONE', 'SCHEDULED', 'IN_PROGRESS'].includes(status)) continue;
-    const found = list(obj(item?.['results'])['emails']).find((row) => !['undeliverable', 'not_found'].includes(str(row['certainty']) ?? ''));
+    const rows = list(obj(item?.['results'])['emails']);
+    const found = rows.find((row) => !['undeliverable', 'not_found'].includes(str(row['certainty']) ?? ''));
     const email = str(found?.['email']);
-    return email ? goodEmail(email) : null;
+    const good = email ? goodEmail(email) : null;
+    // Only undeliverable ones: said, never given as the email.
+    const bad = rows.map((row) => str(row['certainty'])).filter(Boolean);
+    return { email: good, said: good ? '' : `status ${status}${bad.length ? `, emails ${[...new Set(bad)].join('/')}` : ''}` };
   }
   throw new SourceError('Icypeas took too long. Try again in a minute.');
+}
+
+// ------------------------------------------------------------------ SignalHire
+
+const SIGNALHIRE = 'https://www.signalhire.com/api/v1/candidate';
+
+/** One person SignalHire's people search found: no contacts yet (`signalhirePerson` with the uid gives them). */
+export interface SignalhireLead {
+  uid: string;
+  name: string;
+  title: string | null;
+  /** The companies of the first (latest) jobs, to compare with the job's company. */
+  employers: string[];
+}
+
+/** What SignalHire says besides the contact details. */
+export interface SignalhireExtra {
+  /** Every email and phone it gave, the best first (all are kept). */
+  emails: string[];
+  phones: string[];
+  /** Where the person works now, as SignalHire says (the first is shown). */
+  employer: string | null;
+  employers: string[];
+  /** It answered from its own records only (no public address to send fresh ones to). */
+  quick: boolean;
+}
+
+/** A boolean-query phrase: "Wow House Studio" as one, its quotes dropped. */
+const phrase = (text: string) => `"${text.replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100)}"`;
+
+/** The top of a company, for SignalHire's people search with no role asked. */
+const TOP_QUERY = '(Founder OR "Co-Founder" OR Owner OR CEO OR "Chief Executive Officer" OR President OR "Managing Director")';
+
+/**
+ * SignalHire's people search at a company (its name, else its website's name):
+ * by the full name when known, else by the role ("Head of Product"), else the
+ * top (founders, owners, chiefs). No credit: it counts against the account's
+ * daily search limit. Its profiles have no contacts and no LinkedIn.
+ */
+export async function signalhireSearch(key: string, query: { name: string | null; company: string; role: string | null }): Promise<SignalhireLead[]> {
+  const body: Json = { currentCompany: phrase(query.company), size: 10 };
+  if (query.name) body['fullName'] = query.name.slice(0, 100);
+  else body['currentTitle'] = query.role && titleRank(query.role) < 2 ? phrase(query.role) : TOP_QUERY;
+  const answer = await call('SignalHire', `${SIGNALHIRE}/searchByQuery`, post({ apikey: key }, body), 'SignalHire: today’s people searches are used up (its daily search limit).');
+  if (answer.status === 422 || answer.status === 406 || answer.status === 404) {
+    const why = str(answer.body['error'], 200) ?? str(answer.body['message'], 200);
+    throw new SourceError(`SignalHire could not search the company’s people${why ? `: ${why}` : ` (${answer.status})`}.`);
+  }
+  return list(answer.body['profiles']).flatMap((row): SignalhireLead[] => {
+    const uid = str(row['uid'], 64);
+    const name = str(row['fullName']);
+    if (!uid || !name) return [];
+    const jobs = list(row['experience']);
+    return [
+      {
+        uid,
+        name,
+        title: str(jobs[0]?.['title'], 100),
+        employers: [...new Set(jobs.slice(0, 2).map((job) => str(job['company'])).filter((v): v is string => Boolean(v)))],
+      },
+    ];
+  });
+}
+
+/** Best first: a work email before a personal one, a sure one (100) before a likely one (70). */
+const rank = (row: Json, best: string) => (str(row['subType']) === best ? 2 : 0) + (Number(row['rating']) >= 100 ? 1 : 0);
+
+/** One candidate SignalHire gave: its name, current job, emails, phones and LinkedIn. */
+export function signalhireCandidate(candidate: Json, quick: boolean): FoundPerson & SignalhireExtra {
+  const contacts = list(candidate['contacts']);
+  const of = (type: string, best: string) =>
+    contacts
+      .filter((row) => str(row['type']) === type)
+      .sort((a, b) => rank(b, best) - rank(a, best));
+  const emails = [...new Set(of('email', 'work').map((row) => (typeof row['value'] === 'string' ? goodEmail(row['value']) : null)).filter((v): v is string => Boolean(v)))];
+  const phones = [...new Set(of('phone', 'mobile').map((row) => (typeof row['value'] === 'string' ? goodPhone(row['value']) : null)).filter((v): v is string => Boolean(v)))];
+  const li = list(candidate['social']).find((row) => str(row['type']) === 'li');
+  const linkedin = str(li?.['link'], 300);
+  const jobs = list(candidate['experience']);
+  const now = jobs.filter((job) => job['current'] === true);
+  const site = (job: Json) => {
+    const value = str(job['website']);
+    return value && value !== 'n/a' ? value : null;
+  };
+  const employers = [...new Set((now.length ? now : jobs.slice(0, 1)).flatMap((job) => [str(job['company']), site(job)]).filter((v): v is string => Boolean(v)))];
+  return {
+    name: str(candidate['fullName']) ?? '',
+    title: str(now[0]?.['position'], 100) ?? str(candidate['headLine'], 100),
+    email: emails[0] ?? null,
+    phone: phones[0] ?? null,
+    linkedin: linkedin ? linkedinUrl(linkedin, 'in') : null,
+    emails: emails.slice(0, 5),
+    phones: phones.slice(0, 5),
+    employer: str(now[0]?.['company']) ?? null,
+    employers,
+    quick,
+  };
+}
+
+/** How long SignalHire's answer is waited for at the callback. An object so the tests can shorten it. */
+export const signalhireWait = { maxMs: 90_000 };
+
+/**
+ * One person by their LinkedIn or SignalHire's uid: 1 credit when found (none
+ * when not). SignalHire collects fresh contacts and sends them to romva's public
+ * address (`signalhire-callback.ts`); with none (a local server) it answers at
+ * once from its own records only. Null: not found.
+ */
+export async function signalhirePerson(key: string, item: string): Promise<(FoundPerson & SignalhireExtra) | null> {
+  const hook = signalhireHook(signalhireWait.maxMs);
+  try {
+    const answer = await call(
+      'SignalHire',
+      `${SIGNALHIRE}/search`,
+      post({ apikey: key }, hook ? { items: [item], callbackUrl: hook.url } : { items: [item], withoutWaterfall: true }),
+    );
+    if (answer.status >= 400) {
+      const why = str(answer.body['error'], 200) ?? str(answer.body['message'], 200);
+      throw new SourceError(`SignalHire could not look this person up${why ? `: ${why}` : ` (${answer.status})`}.`);
+    }
+    const rows = hook ? await hook.answer : answer.raw;
+    // Its answer never came: a credit may be spent all the same (SignalHire counts a match, sent or not).
+    if (rows === undefined) throw new SourceError(`SignalHire did not send its answer within ${Math.round(signalhireWait.maxMs / 1000)} s. Try again later.`);
+    const row = list(rows)[0];
+    if (!row) throw new SourceError('SignalHire sent an empty answer.');
+    const status = str(row['status']);
+    if (status === 'credits_are_over') throw new SourceError('SignalHire has no credits left.', true);
+    if (status === 'timeout_exceeded') throw new SourceError('SignalHire ran out of time on its side. Try again in a minute.');
+    if (status === 'duplicate_query') throw new SourceError('SignalHire is still on the same search from a moment ago. Try again in a few minutes.');
+    if (status !== 'success') return null;
+    const person = signalhireCandidate(obj(row['candidate']), !hook);
+    return person.name ? person : null;
+  } finally {
+    hook?.done();
+  }
 }

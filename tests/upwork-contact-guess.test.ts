@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { takePerson } from '../src/upwork/contact.service.js';
+import { takeDetails, takePerson } from '../src/upwork/contact.service.js';
+import { EMPTY_CONTACT } from '../src/upwork/contact-text.js';
 import { contactQuestion, linkedinQuestion, parseContactAnswer, type JobFacts } from '../src/upwork/questions.js';
 import type { UpworkPerson } from '../src/upwork/people.js';
 
@@ -98,5 +99,36 @@ describe('a personal account ("Individual client", 2026-12-07)', () => {
     expect(contactQuestion(mike, person)).toContain('PERSONAL account');
     // A company account says nothing of it.
     expect(linkedinQuestion({ ...mike, companySize: 'Small company (2-9 people)' })).not.toContain('PERSONAL account');
+  });
+});
+
+describe('emails from an AI (real ChatGPT answers on romva jobs, 2026-12-09)', () => {
+  it('asks for the person’s own mailbox, written on its page, at their own company', () => {
+    for (const question of [contactQuestion({ ...job, company: 'Clicks and Clients' }, syed), linkedinQuestion({ ...job, company: 'Clicks and Clients' })]) {
+      expect(question).toContain('is their OWN mailbox');
+      expect(question).toContain('A shared inbox');
+      expect(question).toContain('An address at another company is left out');
+      expect(question).toContain('email-finder sites only predict or hide');
+    }
+  });
+
+  const answer = (email: string) =>
+    parseContactAnswer(JSON.stringify({ name: 'Paul Rakovich', email: { value: email, source: 'https://clicksandclients.com/contact' } }))!;
+
+  it('a shared inbox given as the person’s email is kept, but never as their own email', () => {
+    const person = { ...EMPTY_CONTACT, emails: [], phones: [], sources: [] };
+    expect(takeDetails(person, answer('clients@clicksandclients.com'), 'chatgpt', true)).toBe(true);
+    expect(person.email).toBeNull();
+    expect(person.emails).toEqual(['clients@clicksandclients.com']);
+
+    const client = { ...EMPTY_CONTACT, emails: [], phones: [], sources: [] };
+    takeDetails(client, answer('clients@clicksandclients.com'), 'chatgpt', false);
+    expect(client).toMatchObject({ email: null, companyEmail: 'clients@clicksandclients.com' });
+  });
+
+  it('their own address stays their email', () => {
+    const person = { ...EMPTY_CONTACT, emails: [], phones: [], sources: [] };
+    takeDetails(person, answer('paul@clicksandclients.com'), 'chatgpt', true);
+    expect(person.email).toBe('paul@clicksandclients.com');
   });
 });

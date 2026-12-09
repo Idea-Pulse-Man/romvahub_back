@@ -229,6 +229,9 @@ model UpworkJob {
   /// and Find people asks with them. A save without them keeps the ones known.
   clientAbout           String?
   clientReviewText      String?
+  /// betaU 2.2.0+: the client's own reviews of their freelancers (the "To freelancer:" parts), the
+  /// only reviews "Copy reviews" gives (the user's wish, 12-09). Null: none read.
+  clientOwnReviewText   String?
   /// betaU 1.8.5+: the screening questions Upwork asks with a proposal ("Describe your recent
   /// experience with…"), in order. Null: not read yet; []: the job asks none. Proposal step 2 answers them.
   screeningQuestions    Json?
@@ -295,11 +298,16 @@ model UpworkJobUser {
   deletedAt DateTime?
   /// Read by this user since then (the eye in the list, or opening the job); null: unread.
   readAt    DateTime?
+  /// Marked important by this user since then (the flag in the list: the line shows amber); null: not marked.
+  importantAt DateTime?
 
   /// The Proposal tab: this user's note for this job's proposal ("say I can start Monday"), given to step 2.
   proposalNote   String?
   /// Run all is on: each step that is empty or out of date runs after the one before ends.
   proposalRunAll Boolean @default(false)
+  /// "Use value" on step 1 (2026-12-08): step 2 gets the links of the works ticked there, only the links.
+  /// Off (not clicked): step 2 gets nothing from step 1.
+  proposalUseLinks Boolean @default(false)
   proposalSteps  UpworkProposalStep[]
 
   /// When this user saved it.

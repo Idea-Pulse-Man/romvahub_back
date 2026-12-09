@@ -385,7 +385,9 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
   if (!route) throw new BadRequestError('The quick find is off on My profile.');
   const ai = route.site;
   const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
-  const facts = factsOf(job, input.context ?? null);
+  // Find people clicked by the user: their own notes on the job go with it (what they found by hand).
+  const notes = level === 'light' || input.auto ? null : ((await prisma.upworkJobUser.findFirst({ where: { userId, jobId }, select: { notes: true } }))?.notes ?? null);
+  const facts = { ...factsOf(job, input.context ?? null), notes };
   const via = route.via;
 
   if (!hasAnything(facts)) {
@@ -403,7 +405,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
 
   if (via === 'tab') {
     const { startTabSearch } = await import('./ai-tasks.js');
-    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null, level, auto: input.auto === true, context: input.context ?? null });
+    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null, level, auto: input.auto === true, context: input.context ?? null, notes });
   }
 
   const target = await claimLinkedin(jobId, byText(ai, 'api'));
@@ -481,18 +483,39 @@ export interface QuickFindAsk {
 }
 
 /**
+ * The quick find's backup (My profile → AI per method, 2026-12-08): the AI betaU
+ * gives a job to while the quick find's own AI is busy with another job in its
+ * window (or could not answer it). Another AI's window, with the same question,
+ * or a key romva asks with (`POST /quick-find/run` with `backup`).
+ */
+export type QuickFindBackup = { site: AiSite; via: 'window'; level: SearchLevel; choice: WindowPick } | { site: AiSite; via: 'key' };
+
+/**
  * betaU 1.5.0+, before it saves a job: the question for the user's quick-find AI
  * in betaU's window, or null with why romva asks nothing now — `off` (no quick
  * find), `searched` (this shared job was searched already), `known` (people
  * found for another job of this client: copied after the save, free), `key`
  * (romva asks with the user's API key after the save), `nothing` (no client to
- * look for).
+ * look for). With the window, the backup when the user set one (betaU 2.1.0+).
  */
-export async function quickFindQuestion(userId: string, job: UpworkJobInput): Promise<{ ask: QuickFindAsk | null; why: string | null }> {
+export async function quickFindQuestion(
+  userId: string,
+  job: UpworkJobInput,
+): Promise<{ ask: QuickFindAsk | null; why: string | null; backup?: QuickFindBackup }> {
   const plan = await quickFindPlan(userId, job);
   if (plan.why) return { ask: null, why: plan.why };
   const { route, question } = plan;
-  return { ask: { site: route.site, level: 'light', question, retry: retryQuestion(question), choice: route.window }, why: null };
+  const backup = await backupOf(userId, route);
+  return { ask: { site: route.site, level: 'light', question, retry: retryQuestion(question), choice: route.window }, why: null, ...(backup ? { backup } : {}) };
+}
+
+/** The backup for a job the quick find's own AI asks in betaU's window; null: none set, or the same window (one lane). */
+async function backupOf(userId: string, main: Route): Promise<QuickFindBackup | null> {
+  const route = await routeFor(userId, 'quickFindBackup');
+  if (!route) return null;
+  if (route.via === 'api' && withKey(route)) return { site: route.site, via: 'key' };
+  if (route.site === main.site) return null;
+  return { site: route.site, via: 'window', level: 'light', choice: route.window };
 }
 
 type QuickFindPlan =
@@ -555,10 +578,18 @@ const MAX_RUNS = 10;
 export async function startQuickFindRun(
   userId: string,
   job: UpworkJobInput,
+  { backup = false }: { backup?: boolean } = {},
 ): Promise<{ run: { id: string; site: AiSite } | null; why: string | null }> {
   const now = Date.now();
   for (const [id, run] of runs) if (now - run.at > RUN_KEEP_MS) runs.delete(id);
-  const plan = await quickFindPlan(userId, job);
+  let plan = await quickFindPlan(userId, job);
+  if (backup) {
+    // betaU 2.1.0: the quick find's own AI (in betaU's window) is busy: the backup's key asks.
+    if (plan.why !== null) return { run: null, why: plan.why };
+    const route = await routeFor(userId, 'quickFindBackup');
+    if (!route || route.via !== 'api' || !withKey(route)) return { run: null, why: 'window' };
+    plan = { why: 'key', route, question: plan.question };
+  }
   if (plan.why !== 'key') return { run: null, why: plan.why ?? 'window' };
   const running = [...runs.values()].filter((run) => run.userId === userId && run.answer === undefined && run.failed === undefined).length;
   if (running >= MAX_RUNS) return { run: null, why: 'busy' };

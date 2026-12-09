@@ -84,7 +84,8 @@ export const UpworkJobInputSchema = z.object({
    * history (their reviews). Kept on the job (not shown) for Find people and "Copy reviews".
    */
   context: z
-    .object({ about: text(3_000), reviews: text(10_000) })
+    // betaU 2.2.0+: clientReviews = the client's own reviews of their freelancers ("Copy reviews").
+    .object({ about: text(3_000), reviews: text(10_000), clientReviews: text(10_000) })
     .nullish(),
   /**
    * betaU 1.5.0+: the quick find it asked before saving (`POST /quick-find/question`):
@@ -107,6 +108,8 @@ export const SaveUpworkJobsSchema = z.object({
 
 /** betaU, before it saves a job: what to ask the quick-find AI about it, if anything. */
 export const QuickFindQuestionSchema = z.object({ job: UpworkJobInputSchema });
+/** betaU 2.1.0+: `backup` asks with the key on the quick find's backup (its own AI was busy with another job). */
+export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: z.boolean().optional() });
 
 export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'skipped']);
 
@@ -157,10 +160,13 @@ export const UpdateUpworkJobSchema = z
     notes: z.string().max(5000).nullable().optional(),
     /** Read (the eye in the list, or opening the job) or unread again. */
     read: z.boolean().optional(),
+    /** Marked important (the flag in the list) or not any more. */
+    important: z.boolean().optional(),
   })
-  .refine((value) => value.status !== undefined || value.notes !== undefined || value.read !== undefined, {
-    message: 'Supply status, notes or read.',
-  });
+  .refine(
+    (value) => value.status !== undefined || value.notes !== undefined || value.read !== undefined || value.important !== undefined,
+    { message: 'Supply status, notes, read or important.' },
+  );
 
 const optional = (max: number) =>
   z
@@ -182,8 +188,8 @@ const linkedin = (kind: 'in' | 'company') =>
     .refine((value) => value === null || linkedinUrl(value, kind) !== null, `Not a LinkedIn link (linkedin.com/${kind}/…).`)
     .transform((value) => (value ? linkedinUrl(value, kind) : null));
 
-export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', ...AI_SITE_VALUES] as const;
-export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const;
+export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', ...AI_SITE_VALUES] as const;
+export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const;
 
 const personId = z.string().trim().min(1).max(40);
 const via = z.enum(['api', 'tab']).nullish();
@@ -280,7 +286,7 @@ export const MyUpworkSchema = z.object({
 });
 // ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
 
-export const METHOD_VALUES = ['quickFind', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4'] as const;
+export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4'] as const;
 
 const methodModels = {
   window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
@@ -340,6 +346,8 @@ export const StepTextSchema = z.object({ text: z.string().max(20_000) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */
 export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).min(1, 'Tick at least one work.').max(99) });
 export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });
+/** "Use value" on card 1: step 2 gets step 1's links (only the links), or nothing from step 1. */
+export const ProposalUseLinksSchema = z.object({ use: z.boolean() });
 
 export const KeyParamsSchema = z.object({ service: z.enum(KEY_SERVICE_VALUES) });
 export const SaveKeySchema = z.object({

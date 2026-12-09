@@ -24,9 +24,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { Prisma, type UpworkProposalStep } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type Turn } from '../ai/web-search/index.js';
-import { contactView } from './contact.service.js';
 import { methodsOf, onRouteKeys, PROPOSAL_STEPS, routeFor, stepMethod, type CleanMode, type ProposalStep, type Route, type RouteInput } from './methods.js';
-import { peopleOf } from './people.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
 import {
   AGAIN_QUESTION,
@@ -34,25 +32,24 @@ import {
   proposalCheck,
   proposalQuestion,
   pickedNumbers,
-  pickedReference,
   PICKS_MAX,
   proposalResult,
   questionsOf,
   referenceItems,
+  referenceLinks,
+  referenceLinksText,
   rulesClean,
   splitProposal,
   STEP_TITLES,
   type PortfolioItem,
   type ProposalCheck,
-  type ProposalClient,
   type ProposalJob,
-  type ProposalPerson,
   type ReferenceItem,
   type ScreeningAnswer,
   type StepData,
 } from './proposal-text.js';
 import { afterUse } from './service-keys.js';
-import { clientCompany, findOwned, type UpworkActor } from './upwork.service.js';
+import { findOwned, type UpworkActor } from './upwork.service.js';
 
 /** The texts kept for Undo. */
 const HISTORY_MAX = 5;
@@ -88,10 +85,8 @@ const INPUT_WHY: Record<string, string> = {
   prompt4: 'step 4’s prompt changed',
   job: 'the job changed',
   portfolio: 'your portfolio changed',
-  note: 'your note changed',
-  person: 'the person picked changed',
-  questions: 'the job’s screening questions changed',
   links: 'your portfolio’s links changed',
+  reference: 'step 1’s links changed (Use value or the ticks)',
 };
 
 const hashOf = (value: unknown) => createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12);
@@ -221,23 +216,29 @@ interface Ctx {
   prompts: Record<ProposalStep, { text: string; custom: boolean }>;
   portfolio: PortfolioItem[];
   job: LinkRow['job'];
-  note: string | null;
   /** Step 4: by the rules, an AI, or in step 3's run. */
   clean: CleanMode;
+  /** "Use value" on card 1: step 2 gets step 1's links. */
+  useLinks: boolean;
+  /** What step 2 gets from step 1: the ticked works' links, one a line; null: nothing (Use value off, or no links). */
+  reference: string | null;
 }
 
 async function contextOf(link: { id: string; userId: string; job: LinkRow['job'] }): Promise<Ctx> {
-  const [settings, own, methods] = await Promise.all([
+  const [settings, own, methods, first] = await Promise.all([
     settingsOf(link.userId),
-    prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalNote: true } }),
+    prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalUseLinks: true } }),
     methodsOf(link.userId),
+    prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId: link.id, step: 1 } }, select: { text: true, picks: true, version: true } }),
   ]);
+  const useLinks = own?.proposalUseLinks ?? false;
   return {
     prompts: promptsOf(settings?.proposalPrompts),
     portfolio: portfolioOf(settings?.portfolio),
     job: link.job,
-    note: own?.proposalNote ?? null,
     clean: methods.proposal4.clean,
+    useLinks,
+    reference: useLinks && first ? referenceLinksText(referenceLinks(first.text, picksOf(first))) : null,
   };
 }
 
@@ -251,13 +252,8 @@ function currentInputs(step: ProposalStep, ctx: Ctx): Inputs {
       // From the web, not the portfolio (2026-12-07).
       return { prompt: prompt(1), job };
     case 2:
-      return {
-        prompt: prompt(2),
-        job,
-        note: hashOf(ctx.note?.trim() || null),
-        person: hashOf(personOf(ctx.job.people)),
-        questions: hashOf(questionsOf(ctx.job.screeningQuestions)),
-      };
+      // Since 2026-12-08 step 2 reads only the job description and step 1's links (Use value): these, not step 1's version, make it out of date.
+      return { prompt: prompt(2), job, reference: hashOf(ctx.reference) };
     case 3:
       return { prompt: prompt(3), prompt4: prompt(4), links, with4: '1' };
     default:
@@ -277,8 +273,10 @@ function runInputsFor(step: ProposalStep, ctx: Ctx, { rules = false, with4 = fal
 function whyOutOfDate(step: ProposalStep, row: StepRow | undefined, before: StepRow | undefined, ctx: Ctx): string[] {
   if (!row?.text) return [];
   const why: string[] = [];
-  if (step > 1 && isOutOfDate(row, before)) why.push(`step ${step - 1} changed`);
   const saved = inputsOf(row.inputs);
+  // Step 2 that knows what it got from step 1 (its links, or nothing): only that counts, not step 1's text.
+  const byReference = step === 2 && saved !== null && 'reference' in saved;
+  if (step > 1 && !byReference && isOutOfDate(row, before)) why.push(`step ${step - 1} changed`);
   if (saved) {
     const now = currentInputs(step, ctx);
     for (const key of Object.keys(saved)) if (key in now && now[key] !== saved[key]) why.push(INPUT_WHY[key] ?? `${key} changed`);
@@ -312,9 +310,11 @@ export interface StepView {
   task: { id: string; site: string; auto: boolean } | null;
   /** The free check (steps 2–4 with text). */
   check: ProposalCheck | null;
-  /** Step 1: the works in its text, and the ones ticked for step 2 (all, until the user changes it). */
+  /** Step 1: the works in its text, and the ones ticked for step 2 (the first, until the user changes it). */
   items?: ReferenceItem[];
   picked?: number[];
+  /** Step 1: the links step 2 gets when "Use value" is on (the ticked works', or every link of a text that is no list). */
+  valueLinks?: ReferenceItem['links'];
 }
 
 export interface ProposalView {
@@ -323,6 +323,8 @@ export interface ProposalView {
   mine: boolean;
   note: string | null;
   runAll: boolean;
+  /** "Use value" on card 1: step 2 gets step 1's `valueLinks` (off: nothing from step 1). */
+  useLinks: boolean;
   steps: StepView[];
   /** Step 4's text, else the last step with text: Copy final. Only the cover letter when screening answers follow it. */
   final: string | null;
@@ -462,6 +464,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     mine: fresh.userId === actorId,
     note: fresh.proposalNote,
     runAll: fresh.proposalRunAll,
+    useLinks: ctx.useLinks,
     steps,
     final: parts?.letter ?? null,
     finalStep: last?.step ?? null,
@@ -484,17 +487,18 @@ async function ownLink(actor: UpworkActor, id: string): Promise<LinkRow> {
   return link;
 }
 
-/** The works ticked on card 1, for its text as it is now; null: none chosen (all count). */
-function picksOf(row: StepRow | undefined): number[] | null {
+/** The works ticked on card 1, for its text as it is now; null: none chosen (the first counts). */
+function picksOf(row: Pick<StepRow, 'picks' | 'version'> | null | undefined): number[] | null {
   const saved = obj(row?.picks);
   if (!row || saved['version'] !== row.version || !Array.isArray(saved['items'])) return null;
   const items = saved['items'].filter((n): n is number => Number.isInteger(n));
   return items.length ? items : null;
 }
 
-function referenceView(row: StepRow | undefined): { items: ReferenceItem[]; picked: number[] } {
+function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'picked' | 'valueLinks'> {
   const items = referenceItems(row?.text);
-  return { items, picked: pickedNumbers(items, picksOf(row)) };
+  const picks = picksOf(row);
+  return { items, picked: pickedNumbers(items, picks), valueLinks: referenceLinks(row?.text, picks) };
 }
 
 // ------------------------------------------------------------------ the data each step gets
@@ -524,57 +528,11 @@ function jobOf(job: LinkRow['job']): ProposalJob {
   };
 }
 
-function clientOf(job: LinkRow['job']): ProposalClient {
-  const company = clientCompany(job, contactView(job).info);
-  return {
-    name: job.clientName,
-    company: company.company,
-    website: company.website,
-    country: job.clientCountry,
-    city: job.clientCity,
-    industry: job.clientIndustry,
-    size: job.clientCompanySize,
-    rating: job.clientRating,
-    reviews: job.clientReviews,
-    spent: job.clientSpent,
-    hires: job.clientHires,
-    jobsPosted: job.clientJobsPosted,
-    hireRate: job.clientHireRate,
-    memberSince: job.clientMemberSince,
-    paymentVerified: job.clientPaymentVerified,
-    avgHourly: job.clientAvgHourly,
-  };
-}
-
-/**
- * The person the user picked on the job (answer 6a): name, role and company,
- * never their email, phone or LinkedIn. A "possible" match, or a weak one (a
- * contact service doubts it is them, 2026-12-07), gives only the company: the
- * job's client company, never the employer the service named. Nobody picked: none.
- */
-export function personOf(people: Prisma.JsonValue | null, clientCompany: string | null = null): ProposalPerson | null {
-  const picked = peopleOf(people).find((person) => person.right);
-  if (!picked) return null;
-  if (picked.match !== 'strong' || picked.weak) {
-    const company = picked.company ?? clientCompany;
-    return company ? { name: null, title: null, company } : null;
-  }
-  return { name: picked.name, title: picked.title, company: picked.company ?? clientCompany };
-}
-
 function questionFor(step: ProposalStep, rows: Map<number, StepRow>, ctx: Ctx, with4: boolean): string {
   const job = ctx.job;
   const data: StepData = { job: jobOf(job) };
-  if (step === 2) {
-    data.client = clientOf(job);
-    data.reviews = job.clientReviewText;
-    data.person = personOf(job.people, data.client.company);
-    // Only the works the user ticked on card 1.
-    const first = rows.get(1);
-    data.reference = pickedReference(first?.text, picksOf(first));
-    data.note = ctx.note;
-    data.questions = questionsOf(job.screeningQuestions);
-  }
+  // Step 2 (the user's base, 2026-12-08): the job description, and card 1's links when Use value is on. Nothing else.
+  if (step === 2) data.reference = ctx.reference;
   if (step >= 3) data.before = rows.get(step - 1)?.text ?? null;
   if (step === 3 && with4) data.with4 = { prompt: ctx.prompts[4].text, allowedLinks: allowedLinks(ctx.portfolio) };
   if (step === 4) data.allowedLinks = allowedLinks(ctx.portfolio);
@@ -963,6 +921,17 @@ export async function savePicks(actor: UpworkActor, id: string, picks: number[])
     where: { id: row.id },
     data: { version, picks: { version, items: chosen } as Prisma.InputJsonObject },
   });
+  return view(link, actor.id);
+}
+
+/**
+ * "Use value" on card 1 (2026-12-08): on, step 2 gets the links of the works
+ * ticked there (only the links); off, nothing from step 1. A step 2 made with
+ * the other choice is out of date.
+ */
+export async function saveUseLinks(actor: UpworkActor, id: string, use: boolean): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: use } });
   return view(link, actor.id);
 }
 

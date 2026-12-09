@@ -42,6 +42,7 @@ import { storageRouter } from './admin/storage.routes.js';
 import { mailRouter } from './mail/mail.routes.js';
 import { telegramRouter } from './telegram/telegram.routes.js';
 import { upworkRouter } from './upwork/upwork.routes.js';
+import { signalhireRouter } from './upwork/signalhire-callback.js';
 import { adminKeysRouter, meKeysRouter } from './keys/keys.routes.js';
 
 // helmet's `exports` map carries no "types" condition, so a toolchain that
@@ -138,6 +139,8 @@ export function createApp(): Express {
   api.use('/admin/storage', storageRouter);
   api.use('/mail', mailRouter);
   api.use('/telegram', telegramRouter);
+  // SignalHire's answers come with no sign-in (each to its own random address): before the area's sign-in check.
+  api.use('/upwork/signalhire', signalhireRouter);
   api.use('/upwork', upworkRouter);
   api.use('/me', meKeysRouter);
   api.use('/admin/keys', adminKeysRouter);

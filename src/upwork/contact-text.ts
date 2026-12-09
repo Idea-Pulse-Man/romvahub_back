@@ -127,6 +127,8 @@ const NOT_A_COMPANY =
 /** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
 const COMPANY_SIZE =
   /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
+/** A head count, not a name: "2 people" (betaU's Upwork API watch writes a size so), "2-9 people", "10-99 employees", "1,000+ people". */
+const HEADCOUNT = /^\d[\d,]*(?:\s*[-–]\s*\d[\d,]*)?\+?\s*(?:people|persons?|employees|staff|members)$/i;
 /** Words of a task, not of a company's name ("Compact Wearable Product Prototype"). */
 const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|engineer|freelancer|expert|redesign|fix|help|build|setup)\b/i;
 
@@ -139,7 +141,7 @@ const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
   const bare = name.replace(/[.!]+$/, '');
-  if (!name || NOT_A_COMPANY.test(bare) || COMPANY_SIZE.test(bare)) return null;
+  if (!name || NOT_A_COMPANY.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare)) return null;
   const key = squashCompany(name);
   if (key.length < 2) return null;
   if (title) {
@@ -168,6 +170,16 @@ export function domainName(domain: string): string {
   const parts = domain.split('.');
   const second = parts.length > 2 && /^(co|com|org|net|gov|ac)$/.test(parts.at(-2) ?? '') ? 3 : 2;
   return squash(parts.at(-second) ?? parts[0]);
+}
+
+/**
+ * The site itself, without a subdomain: "apps.4catslab.com" → "4catslab.com", "shop.acme.co.uk" → "acme.co.uk".
+ * Prospeo refuses a subdomain (INVALID_FILTERS "Subdomains are not supported", real answer 2026-12-09).
+ */
+export function rootDomain(domain: string): string {
+  const parts = domain.toLowerCase().split('.');
+  const keep = parts.length > 2 && /^(co|com|org|net|gov|ac|edu)$/.test(parts.at(-2) ?? '') && (parts.at(-1)?.length ?? 0) === 2 ? 3 : 2;
+  return parts.slice(-keep).join('.');
 }
 
 /** Places many people share, never one client's own website. */
@@ -300,7 +312,7 @@ export function emailsIn(text: string): string[] {
 
 /** "info@", "sales@"…: the company's, not a person's. */
 export const isGenericEmail = (email: string) =>
-  /^(info|hello|hi|hey|contact|contacts|contactus|support|help|sales|team|admin|office|mail|email|enquir(y|ies)|inquir(y|ies)|careers?|jobs?|hr|hiring|recruiting|press|media|marketing|billing|accounts?|accounting|legal|privacy|security|service|services|customerservice|customercare|partners?|partnerships|webmaster|feedback|orders?|shop|general|connect|business)@/.test(
+  /^(info|hello|hi|hey|contact|contacts|contactus|support|help|sales|team|admin|office|mail|email|enquir(y|ies)|inquir(y|ies)|careers?|jobs?|hr|hiring|recruiting|press|media|marketing|billing|accounts?|accounting|legal|privacy|security|service|services|customerservice|customercare|partners?|partnerships|webmaster|feedback|orders?|shop|general|connect|business|clients?|customers?|bookings?|reservations?|appointments?)@/.test(
     email,
   );
 
@@ -340,6 +352,90 @@ export function titleRank(title: string | null | undefined): number {
   if (/\b(recruit\w*|talent|hiring|human resources|hr)\b/i.test(t)) return 1;
   return 0;
 }
+
+/** A Markdown link with a web address: "[linkedin.com](https://…)". */
+const MD_LINK = /\[([^\]]*)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)\)/g;
+
+/**
+ * An AI's sentence, at most `max` letters as shown (its links' addresses not
+ * counted). Its citations are Markdown links ("([linkedin.com](https://…))"): they
+ * are kept whole, for the card to show as links, never cut in half. One that an
+ * earlier limit cut ("([linkedin.com](https") has no address left: it goes.
+ */
+export function plainSentence(value: string, max = 300): string {
+  const s = value
+    .replace(/\s+/g, ' ')
+    .trim()
+    // A link cut off: "[text](https…" not closed before a space or the end, or "[text" at the end.
+    .replace(/\s*\(?\[[^\]]*\]\((?![^)\s]*\))[^)\s]*(?=\s|$)/g, '')
+    .replace(/\s*\(?\[[^\]]*$/, '')
+    .replace(/\(\s*\)/g, '')
+    .trim();
+  // Text and links in turn: the text is cut at a word, a link is taken whole or not at all.
+  const pieces: Array<{ text: string; link?: string }> = [];
+  let last = 0;
+  for (const m of s.matchAll(MD_LINK)) {
+    pieces.push({ text: s.slice(last, m.index) }, { text: m[1] || m[2]!, link: m[0] });
+    last = m.index + m[0].length;
+  }
+  pieces.push({ text: s.slice(last) });
+  let shown = 0;
+  let out = '';
+  for (const piece of pieces) {
+    if (shown + piece.text.length <= max) {
+      out += piece.link ?? piece.text;
+      shown += piece.text.length;
+      continue;
+    }
+    if (!piece.link) {
+      let cut = piece.text.slice(0, max - shown);
+      const space = cut.lastIndexOf(' ');
+      if (space > 0) cut = cut.slice(0, space);
+      out += cut;
+    }
+    // A bracket opened and cut: it goes with what is in it.
+    return `${out.replace(/\s*\((?![^)]*\))[^)]*$/, '').replace(/[\s,;:·(-]+$/, '')}…`;
+  }
+  return out;
+}
+
+/** The words of a sentence with links (`plainSentence`), without their addresses. */
+export const linkText = (value: string) => value.replace(MD_LINK, (_, text: string, url: string) => text || url);
+
+/** A part of a job title that names a team, not a company ("President, Board of Directors"). */
+const TEAM_PART =
+  /^(?:the )?(?:board|directors|(?:[\w&]+ )?(?:department|division|committee|team)|operations|marketing|sales|engineering|product|technology|finance|hr|human resources|business development|strategy|growth|r&d)$/i;
+/** A description of a company, not its name ("Founder of a real estate startup"). */
+const DESCRIBED = /^(?:a|an|my|our|his|her|their|several|multiple|various|two|three|many)\s/i;
+
+/**
+ * A job title split into the role and the company it names: "Founder, Kohabit",
+ * "Co-founder & CEO at Kohabit", "CEO @ Kohabit (Montreal)", "Founder - Kohabit Inc."
+ * → the role "Founder" (…) and the company "Kohabit". Only a role that is asked for
+ * (`titleRank`) comes before the company; "Head of Product" and "VP of Sales" name none.
+ * Null when the title names no company (an AI or a page writes the company there,
+ * with the company field empty).
+ */
+export function splitTitle(title: string | null | undefined): { role: string; company: string } | null {
+  const parts = (title ?? '')
+    .split(/\s*,\s*|\s+(?:at|of)\s+|\s*@\s*|\s+[—–-]\s+|\s*[|()]\s*/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const roles: string[] = [];
+  for (const part of parts) {
+    if (titleRank(part) > 0) {
+      roles.push(part);
+      continue;
+    }
+    if (!roles.length || TEAM_PART.test(part) || DESCRIBED.test(part) || part.length > 60 || part.split(/\s+/).length > 6) return null;
+    const company = realCompany(part);
+    return company ? { role: roles.join(', '), company } : null;
+  }
+  return null;
+}
+
+/** The company a job title names ("Founder, Kohabit" → "Kohabit"), or null. */
+export const companyInTitle = (title: string | null | undefined) => splitTitle(title)?.company ?? null;
 
 const looksLikeName = (text: string) =>
   /^\p{Lu}[\p{L}'’.-]*(\s+\p{Lu}[\p{L}'’.-]*){1,3}$/u.test(text) &&

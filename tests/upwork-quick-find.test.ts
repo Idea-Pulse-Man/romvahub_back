@@ -246,6 +246,7 @@ describe('the quick find', () => {
     const context = {
       about: 'Payment method verified\n5.0 4.99 of 5 reviews\nUnited States\nJacksonville 10:00 PM\n19 jobs posted\n90% hire rate, 2 open jobs\n$23K total spent\n21 hires, 8 active\n$17.56 /hr avg hourly rate paid\n1,294 hours\nMid-sized company (10-99 people)\nMember since Mar 9, 2020',
       reviews: 'Client’s recent history (12)\nLanding page\nMar 2025 - Apr 2025\n"Working with Anna was great."\nTo freelancer: Bob Smith\nGreat work, Bob.',
+      clientReviews: 'Client’s reviews of freelancers (1)\n\nLanding page · Mar 2025 - Apr 2025\nTo Bob Smith · Rating 5 of 5\nGreat work, Bob.',
     };
     const rich = (extra: Record<string, unknown> = {}) =>
       job({ clientName: null, clientCity: null, clientSpent: 23000, clientHires: 21, clientHireRate: 90, clientAvgHourly: 17.56, clientHours: 1294, clientPaymentVerified: true, context, ...extra });
@@ -299,6 +300,44 @@ describe('the quick find', () => {
       expect((await viewOf(jobId)).linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'api' });
     });
 
+    it('betaU 2.1.0: the quick find’s backup — off until set; another AI’s window, or a key romva asks with', async () => {
+      const question = async () => (await request().post('/api/upwork/quick-find/question').set(bearer).send({ job: rich() }).expect(200)).body;
+      const methods = (body: Record<string, unknown>) => user.agent.put('/api/upwork/me/methods').send(body);
+      expect((await user.agent.get('/api/upwork/me/methods').expect(200)).body.methods.quickFindBackup).toMatchObject({ site: 'off', via: 'window', name: 'Quick find · backup' });
+      expect((await question()).backup).toBeUndefined();
+      // Another AI's window: the same question, asked there.
+      await methods({ quickFindBackup: { site: 'chatgpt' } }).expect(200);
+      const withWindow = await question();
+      expect(withWindow).toMatchObject({ why: null, ask: { site: 'gemini' }, backup: { site: 'chatgpt', via: 'window', level: 'light' } });
+      expect(withWindow.backup.choice).toBeTypeOf('object');
+      // A key on the backup: romva asks with it (betaU's `backup`), never without it.
+      expect((await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich(), backup: true }).expect(200)).body).toEqual({ run: null, why: 'window' });
+      // The quick find's own AI in its own window is one lane: no backup.
+      await methods({ quickFindBackup: { site: 'gemini' } }).expect(200);
+      expect((await question()).backup).toBeUndefined();
+      await prisma.userServiceKey.create({ data: { userId: user.id, service: 'gemini', keyEncrypted: encryptSecret('gm-key-1234'), last4: '1234' } });
+      await keyOn(user.id, 'gemini', ['quickFindBackup']);
+      expect((await question()).backup).toEqual({ site: 'gemini', via: 'key' });
+      // The quick find itself still asks in betaU's window (the key is on the backup only).
+      expect((await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich() }).expect(200)).body).toEqual({ run: null, why: 'window' });
+      const started = (await request().post('/api/upwork/quick-find/run').set(bearer).send({ job: rich(), backup: true }).expect(200)).body;
+      expect(started).toMatchObject({ why: null, run: { site: 'gemini' } });
+      let run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      for (let i = 0; i < 50 && run.status === 'running'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        run = (await request().get(`/api/upwork/quick-find/run/${started.run.id}`).set(bearer).expect(200)).body;
+      }
+      expect(run).toMatchObject({ status: 'done', site: 'gemini' });
+      expect(levels).toEqual(['light']);
+      // Counted on the backup's own line (My profile → Keys).
+      expect(await prisma.upworkKeyUse.findMany({ where: { userId: user.id }, select: { method: true, runs: true } })).toEqual([{ method: 'quickFindBackup', runs: 1 }]);
+      // Off again: no backup.
+      await methods({ quickFindBackup: { site: 'off' } }).expect(200);
+      expect((await question()).backup).toBeUndefined();
+      // Only the quick find and its backup may be off.
+      await methods({ findPeople: { site: 'off' } }).expect(400);
+    });
+
     it('betaU 1.6.7: the key’s search failed: the job saved with the reason, no second search', async () => {
       await giveGeminiKey();
       providers.gemini!.ask = async () => {
@@ -334,14 +373,15 @@ describe('the quick find', () => {
       expect(row).toMatchObject({ clientName: 'Anna Reed', clientNames: ['Anna Reed'], clientCity: 'Jacksonville', clientCountry: 'United States' });
     });
 
-    it('keeps the client’s reviews (not shown, copied on the job page); a save without them keeps them', async () => {
+    it('keeps the client’s reviews; Copy reviews gives only the client’s own reviews of their freelancers; a save without them keeps them', async () => {
       const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [rich()] }).expect(200)).body.jobs[0].id as string;
       const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
-      expect(await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({ clientAbout: context.about, clientReviewText: context.reviews });
+      expect(await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({ clientAbout: context.about, clientReviewText: context.reviews, clientOwnReviewText: context.clientReviews });
       const again = await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [{ ...rich(), upworkId: (await viewOf(jobId)).upworkId, context: undefined }] }).expect(200);
       expect(again.body.jobs[0].created).toBe(false);
       const seen = await viewOf(jobId);
-      expect(seen.reviewText).toBe(context.reviews);
+      expect(seen.reviewText).toBe(context.clientReviews);
+      expect(seen.reviewText).not.toContain('Working with Anna');
       const list = (await user.agent.get('/api/upwork/jobs').expect(200)).body.items[0];
       expect(list).not.toHaveProperty('reviewText');
     });

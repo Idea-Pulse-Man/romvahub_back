@@ -67,6 +67,10 @@ describe('My profile: keys and credits', () => {
     expect(await readAccount('icypeas', 'k', 'me@acme.test')).toMatchObject({ remaining: 24 });
     expect(JSON.parse(seen.at(-1)!.body!)).toEqual({ email: 'me@acme.test' });
     expect(seen.at(-1)?.headers).toMatchObject({ authorization: 'k' });
+
+    answers['www.signalhire.com/api/v1/credits'] = { body: { credits: 5 } };
+    expect(await readAccount('signalhire', 'k', null)).toMatchObject({ remaining: 5 });
+    expect(seen.at(-1)?.headers).toMatchObject({ apikey: 'k' });
   });
 
   it('saves a key only when its service accepts it, and never sends it back', async () => {
@@ -82,7 +86,7 @@ describe('My profile: keys and credits', () => {
     const me = await user.agent.get('/api/upwork/me').expect(200);
     expect(JSON.stringify(me.body)).not.toContain('secret-key');
     expect(me.body).toMatchObject({ preferredAi: null, defaultService: null });
-    expect(me.body.keys).toHaveLength(9);
+    expect(me.body.keys).toHaveLength(10);
     expect((await prisma.userServiceKey.findFirstOrThrow()).keyEncrypted).not.toContain('secret-key');
     expect(await keyFor(user.id, 'hunter')).toEqual({ key: 'secret-key-ABCD', accountEmail: null });
 

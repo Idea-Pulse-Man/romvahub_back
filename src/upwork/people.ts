@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
-import { EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
+import { EMPTY_CONTACT, companyInTitle, isGenericEmail, plainSentence, squash, withAll, type UpworkContact } from './contact-text.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 import { english } from './translate.js';
 
@@ -141,7 +141,7 @@ const str = (value: unknown) => (typeof value === 'string' && value.trim() ? val
 export function peopleOf(json: unknown): UpworkPerson[] {
   if (!Array.isArray(json)) return [];
   // Each person once: cards of the same person saved before 2026-12-03 are shown as one.
-  return onceEach(json.flatMap((raw): UpworkPerson[] => {
+  return oneLinkedinEach(onceEach(json.flatMap((raw): UpworkPerson[] => {
     const row = obj(raw);
     const id = str(row['id']);
     const name = str(row['name']);
@@ -155,11 +155,13 @@ export function peopleOf(json: unknown): UpworkPerson[] {
         name,
         title: str(row['title']),
         role: (PERSON_ROLES as readonly string[]).includes(str(row['role']) ?? '') ? (str(row['role']) as PersonRole) : null,
-        company: str(row['company']),
+        // An AI may write the company into the title only ("Founder, Kohabit"): taken from there.
+        company: str(row['company']) ?? companyInTitle(str(row['title'])),
         location: str(row['location']),
         linkedin: str(row['linkedin']),
         match: row['match'] === 'strong' ? 'strong' : 'possible',
-        reason: str(row['reason']) ?? '',
+        // Saved before 2026-12-08, a citation link cut in half ("([linkedin.com](https"): shown as plain words.
+        reason: plainSentence(str(row['reason']) ?? '', 600),
         weak: str(row['weak']),
         source: str(row['source']),
         foundBy: str(row['foundBy']) ?? 'AI',
@@ -174,7 +176,7 @@ export function peopleOf(json: unknown): UpworkPerson[] {
         },
       },
     ];
-  }));
+  })));
 }
 
 export const peopleJson = (people: UpworkPerson[]) => people as unknown as Prisma.InputJsonValue;
@@ -289,6 +291,64 @@ function mergeInto(into: UpworkPerson, other: UpworkPerson): void {
   }
 }
 
+/** "https://www.linkedin.com/in/hutch-ashoo-8a17918b/" → "hutch-ashoo-8a17918b" (null: not a person's LinkedIn). */
+const linkedinSlug = (url: string) => {
+  const slug = /linkedin\.com\/in\/([^/?#]+)/i.exec(url)?.[1];
+  if (!slug) return null;
+  try {
+    return decodeURIComponent(slug).toLowerCase();
+  } catch {
+    return slug.toLowerCase();
+  }
+};
+
+/** The person's first or last name is in their LinkedIn's address ("hutch-ashoo-…" is Hutch's). */
+const nameInLinkedin = (person: UpworkPerson, slug: string) => {
+  const address = squash(slug);
+  const names = [person.name, person.contact.info?.name].flatMap((name) => (name ?? '').split(/[\s.,-]+/)).map(squash);
+  return names.some((word) => word.length >= 3 && address.includes(word));
+};
+
+/**
+ * One LinkedIn is one person's (real job, 2026-12-09: ChatGPT gave Angela's card Hutch's LinkedIn,
+ * "hutch-ashoo-8a17918b"). Shared by cards: kept only on the card(s) whose name is in its address, taken
+ * off the others with a warning; no card's name in it: kept, and each card says it is on another card too.
+ */
+export function oneLinkedinEach(people: UpworkPerson[]): UpworkPerson[] {
+  const linkedinOf = (person: UpworkPerson) => person.linkedin ?? person.contact.info?.linkedin ?? null;
+  const groups = new Map<string, UpworkPerson[]>();
+  for (const person of people) {
+    const url = linkedinOf(person);
+    const slug = url ? linkedinSlug(url) : null;
+    if (slug) groups.set(slug, [...(groups.get(slug) ?? []), person]);
+  }
+  const warn = (person: UpworkPerson, text: string) => {
+    const info = person.contact.info ?? { ...EMPTY_CONTACT, name: person.name, sources: [] };
+    info.warning ??= text;
+    person.contact = { ...person.contact, info };
+  };
+  for (const [slug, cards] of groups) {
+    if (cards.length < 2) continue;
+    const shown = `linkedin.com/in/${slug}`;
+    const owners = cards.filter((person) => nameInLinkedin(person, slug));
+    if (!owners.length) {
+      for (const person of cards) {
+        const others = cards.filter((p) => p !== person).map((p) => p.name).join(', ');
+        warn(person, `The same LinkedIn (${shown}) is on ${others}’s card too: it can be only one person’s.`);
+      }
+      continue;
+    }
+    for (const person of cards) {
+      if (owners.includes(person)) continue;
+      const theirs = (url: string | null | undefined) => Boolean(url && linkedinSlug(url) === slug);
+      if (theirs(person.linkedin)) person.linkedin = null;
+      if (person.contact.info && theirs(person.contact.info.linkedin)) person.contact.info.linkedin = null;
+      warn(person, `The LinkedIn found for ${person.name} (${shown}) is ${owners.map((p) => p.name).join(' or ')}’s, not ${person.name}’s: taken off this card.`);
+    }
+  }
+  return people;
+}
+
 /** Each person once: a first-name card and the full-name card of the same person are one. */
 export function onceEach(people: UpworkPerson[]): UpworkPerson[] {
   const out: UpworkPerson[] = [];
@@ -309,10 +369,12 @@ function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: str
       : { ...EMPTY_CONTACT, name: profile.name, title: profile.title, sources: [] },
   );
   const before = JSON.stringify(info);
-  info.email ??= profile.email;
+  // A shared inbox ("info@", "sales@") is the company's, never the person's own email: one of the more.
+  const shared = profile.email && isGenericEmail(profile.email) ? profile.email : null;
+  info.email ??= shared ? null : profile.email;
   info.phone ??= profile.phone;
   info.linkedin ??= profile.linkedin;
-  withAll(info, { emails: profile.moreEmails, phones: profile.morePhones });
+  withAll(info, { emails: [...(shared ? [shared] : []), ...(profile.moreEmails ?? [])], phones: profile.morePhones });
   if (JSON.stringify(info) === before) return contact;
   const source = `${foundBy} (not checked)`;
   if (!info.sources.includes(source)) info.sources.push(source);

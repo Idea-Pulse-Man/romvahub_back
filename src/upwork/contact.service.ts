@@ -41,6 +41,7 @@ import {
   linkedinUrl,
   ownWebsite,
   realCompany,
+  rootDomain,
   samePhone,
   splitTitle,
   squash,
@@ -1666,6 +1667,32 @@ export async function applyDetails(
   return status;
 }
 
+/**
+ * The client's website from the company emails found before (the job's contact and every card), when none is
+ * known: an AI's "manager@decodingmoneyserenity.com" (real job, 2026-12-09) gives Prospeo the website for the
+ * full name and its people search. Free mail and shared hosts never; the one named like the company first, else
+ * the one found most often.
+ */
+function siteOfEmails(job: JobRow, company: string | null): { domain: string; email: string } | null {
+  const contacts = [savedContact(job.contact), ...peopleOf(job.people).map((p) => p.contact.info)];
+  const seen = new Map<string, { count: number; email: string }>();
+  for (const contact of contacts) {
+    if (!contact) continue;
+    const emails = new Set([contact.email, contact.companyEmail, ...(contact.emails ?? [])].filter((e): e is string => Boolean(e)));
+    for (const email of emails) {
+      const host = domainOf(email.split('@')[1] ?? '');
+      if (!host || FREE_MAIL.test(host) || isSharedHost(host)) continue;
+      const site = rootDomain(host);
+      const known = seen.get(site);
+      seen.set(site, { count: (known?.count ?? 0) + 1, email: known?.email ?? email });
+    }
+  }
+  const all = [...seen.entries()];
+  const named = company ? all.find(([site]) => domainName(site) === squashCompany(company)) : undefined;
+  const [site, found] = named ?? all.sort((a, b) => b[1].count - a[1].count)[0] ?? [];
+  return site && found ? { domain: site, email: found.email } : null;
+}
+
 async function runService(
   userId: string,
   claimed: { target: Target; person: UpworkPerson | null; before: UpworkContact | null },
@@ -1680,6 +1707,9 @@ async function runService(
     const lookup = lookupOf(job);
     let { domain, company } = resolveLookup(lookup);
     if (person?.company && !company) company = person.company;
+    // No website known: the one of a company email found before, for this job's search only (not saved as the website).
+    const siteFrom = domain ? null : siteOfEmails(job, company);
+    if (siteFrom) domain = siteFrom.domain;
     const search: Search = {
       person,
       lookup,
@@ -1767,7 +1797,10 @@ async function runService(
     }
 
     search.contact.company = person ? null : company;
-    search.contact.website = person ? null : domain ? `https://${domain}` : null;
+    search.contact.website = person || siteFrom ? null : domain ? `https://${domain}` : null;
+    if (siteFrom && search.used) {
+      search.note = [`The website ${siteFrom.domain} was taken from the email ${siteFrom.email} found before.`, search.note].filter(Boolean).join(' ');
+    }
     if (person) {
       // A person's contact keeps only their own: the company's go from the lists too.
       search.contact.emails = (search.contact.emails ?? []).filter((email) => email.toLowerCase() !== search.contact.companyEmail?.toLowerCase());

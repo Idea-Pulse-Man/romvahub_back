@@ -1786,6 +1786,11 @@ async function runService(
         }
       }
       await serviceStep(search, userId, service, { domain, company });
+    } else {
+      // Said, not left blank (real card, 2026-12-09: "Found · Icypeas" with nothing under it on Walter Craven's card).
+      const has =
+        service === 'hunter' ? 'an email' : service === 'tavily' ? 'a LinkedIn' : service === 'signalhire' ? 'an email, a phone and a LinkedIn' : 'an email and a LinkedIn';
+      message = `${SERVICE_NAMES[service]} was not asked: ${person ? 'this card' : 'the contact'} already has ${has}, all it finds. Nothing spent.`;
     }
     if (search.used && search.key) {
       afterUse(search.key, service, userId);

@@ -271,6 +271,10 @@ export interface ProspeoExtra {
   employer: string | null;
   /** Every current company name and website Prospeo gives, to compare with the job's company. */
   employers: string[];
+  /** Prospeo's id of this record, and where it says the person and their company are (to look for them on another of its records). */
+  prospeoId?: string | null;
+  place?: ProspeoPlace;
+  companyPlace?: ProspeoPlace;
 }
 
 /**
@@ -363,6 +367,9 @@ export async function prospeoPerson(
     ...(noEmail ? { noEmail, emailSaid } : {}),
     employer: str(company['name']) ?? current.find(Boolean) ?? null,
     employers,
+    prospeoId: str(person['person_id']),
+    place: placeOf(person['location']),
+    companyPlace: placeOf(company['location']),
     name,
     title: str(person['current_job_title'], 100),
     phone: phone ? goodPhone(phone) : null,
@@ -370,6 +377,18 @@ export async function prospeoPerson(
     linkedin: linkedin ? linkedinUrl(linkedin, 'in') : null,
   };
 }
+
+/** Where a person or a company is, as Prospeo says. */
+export interface ProspeoPlace {
+  city: string | null;
+  state: string | null;
+  country: string | null;
+}
+
+const placeOf = (value: unknown): ProspeoPlace => {
+  const place = obj(value);
+  return { city: str(place['city']), state: str(place['state']), country: str(place['country']) };
+};
 
 /** One person Prospeo's people search found: no email or phone yet (`prospeoPerson` with the id gives them). */
 export interface ProspeoLead {
@@ -389,39 +408,112 @@ export interface ProspeoLead {
   mobileStatus: string | null;
   /** How many people the company has, as Prospeo says (null: not said). */
   companySize: number | null;
+  /** Where they are, and where their company is. */
+  place: ProspeoPlace;
+  companyPlace: ProspeoPlace;
+}
+
+/** What Prospeo's people search is asked for. */
+export interface ProspeoAsk {
+  /** At this company (its website, else its name); null: anywhere, by the name alone. */
+  at: { domain: string | null; company: string | null } | null;
+  /** Full names, in their forms ("Mike Lancia", "Michael Lancia"): only those people. */
+  names?: string[] | null;
+  /** 'top': its founders, owners and chiefs; a role ("Head of Product"): those whose title has it; none: everyone there. */
+  role?: string | null;
+  /** Only people living in these places, as Prospeo's place list names them (`prospeoPlaces`): "Sykesville, Maryland". */
+  places?: string[] | null;
+}
+
+/** A place in Prospeo's own list ("Sykesville, Maryland", type CITY), the only kind its people search takes. */
+export interface ProspeoPlaceName {
+  name: string;
+  type: string;
+}
+
+/** A company Prospeo knows: where it is, and how many people it has. */
+export interface ProspeoCompany {
+  name: string;
+  domain: string | null;
+  place: ProspeoPlace;
+  size: number | null;
 }
 
 /**
- * Prospeo's people search at a company (its website, else its name), for a
- * person with no LinkedIn and no full name: "Founder, Kohabit". `role` asked
- * for: those whose job title has it ("Head of Product"); a founder's or a chief's
- * role, or none: Prospeo's founders, owners and chiefs. 1 credit for a page of up
- * to 25 found, nothing when nobody is; the same page again within 30 days is free.
+ * Prospeo's company search, by the website, else the name: where the company is, even when Prospeo
+ * lists none of its people (Factual Minds: Sandy Springs; MVP Home Inspections: Oak Lawn, real answers
+ * 2026-12-08). 1 credit when it finds any.
  */
-export async function prospeoSearch(
-  key: string,
-  where: { domain: string | null; company: string | null },
-  role: string | null,
-  /** A full name, in its forms ("Mike Lancia", "Michael Lancia"): only that person at the company (Prospeo's name filter), whatever their role. */
-  names: string[] | null = null,
-): Promise<ProspeoLead[]> {
-  const company = where.domain ? { websites: { include: [where.domain] } } : { names: { include: [where.company ?? ''] } };
-  const people = names?.length
-    ? { person_name: { include: names.map((name) => name.slice(0, 100)) } }
-    : role && titleRank(role) < 2
-      ? { person_job_title: { include: [role.slice(0, 100)], match_mode: 'CONTAINS' } }
-      : { person_seniority: { include: ['Founder/Owner', 'C-Suite'] } };
-  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-person', post({ 'X-KEY': key }, { page: 1, filters: { company, ...people } }));
+export async function prospeoCompanies(key: string, at: { domain: string | null; company: string | null }): Promise<ProspeoCompany[]> {
+  const company = at.domain ? { websites: { include: [at.domain] } } : { names: { include: [at.company ?? ''] } };
+  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-company', post({ 'X-KEY': key }, { page: 1, filters: { company } }));
   if (body['error'] === true) {
     const code = str(body['error_code']);
-    if (code === 'NO_RESULTS') return [];
+    if (code === 'INSUFFICIENT_CREDITS') throw new SourceError('Prospeo has no credits left.', true);
+    if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
+    // Nobody (NO_RESULTS), or a plan without it: only a help, nothing to say.
+    return [];
+  }
+  const host = (url: string | null) => {
+    try {
+      return url ? new URL(url).hostname.replace(/^www\./, '').toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  };
+  return list(body['results']).flatMap((row) => {
+    const found = obj(row['company']);
+    const name = str(found['name']);
+    if (!name) return [];
+    return [
+      {
+        name,
+        domain: str(found['domain'])?.toLowerCase() ?? host(str(found['website'])),
+        place: placeOf(found['location']),
+        size: typeof found['employee_count'] === 'number' ? found['employee_count'] : null,
+      },
+    ];
+  });
+}
+
+/** Prospeo's places named like this ("Sykesville"): free, no credit. */
+export async function prospeoPlaces(key: string, text: string): Promise<ProspeoPlaceName[]> {
+  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-suggestions', post({ 'X-KEY': key }, { location_search: text.slice(0, 100) }));
+  if (body['error'] === true) {
+    const code = str(body['error_code']);
+    if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
+    return [];
+  }
+  return list(body['location_suggestions']).flatMap((row) => {
+    const name = str(row['name'], 200);
+    return name ? [{ name, type: str(row['type'])?.toUpperCase() ?? '' }] : [];
+  });
+}
+
+/**
+ * Prospeo's people search: everyone at a company (a small company's whole staff
+ * in one page of 25), or those of a name or a role there, or a name anywhere.
+ * 1 credit for a page when it finds anyone, nothing when nobody; the same page
+ * again within 30 days is free. `total`: how many it has in all.
+ */
+export async function prospeoSearch(key: string, ask: ProspeoAsk): Promise<{ leads: ProspeoLead[]; total: number }> {
+  const filters: Json = {};
+  if (ask.at) filters['company'] = ask.at.domain ? { websites: { include: [ask.at.domain] } } : { names: { include: [ask.at.company ?? ''] } };
+  if (ask.names?.length) filters['person_name'] = { include: ask.names.map((name) => name.slice(0, 100)) };
+  else if (ask.role === 'top' || (ask.role && titleRank(ask.role) >= 2)) filters['person_seniority'] = { include: ['Founder/Owner', 'C-Suite'] };
+  else if (ask.role) filters['person_job_title'] = { include: [ask.role.slice(0, 100)], match_mode: 'CONTAINS' };
+  if (ask.places?.length) filters['person_location_search'] = { include: ask.places.slice(0, 20) };
+  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-person', post({ 'X-KEY': key }, { page: 1, filters }));
+  if (body['error'] === true) {
+    const code = str(body['error_code']);
+    if (code === 'NO_RESULTS') return { leads: [], total: 0 };
     if (code === 'INSUFFICIENT_CREDITS') throw new SourceError('Prospeo has no credits left.', true);
     if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
     if (code === 'PLAN_REQUIRED') throw new SourceError('Prospeo’s people search needs a higher Prospeo plan for this.');
     const why = str(body['filter_error'], 300);
     throw new SourceError(`Prospeo could not search the company’s people${code ? ` (${code}${why ? `: ${why}` : ''})` : ''}.`);
   }
-  return list(body['results']).flatMap((row): ProspeoLead[] => {
+  const leads = list(body['results']).flatMap((row): ProspeoLead[] => {
     const person = obj(row['person']);
     const company = obj(row['company']);
     const id = str(person['person_id']);
@@ -441,9 +533,13 @@ export async function prospeoSearch(
         emailStatus: str(obj(person['email'])['status'])?.toUpperCase() ?? null,
         mobileStatus: str(obj(person['mobile'])['status'])?.toUpperCase() ?? null,
         companySize: typeof company['employee_count'] === 'number' ? company['employee_count'] : null,
+        place: placeOf(person['location']),
+        companyPlace: placeOf(company['location']),
       },
     ];
   });
+  const total = Number(obj(body['pagination'])['total_count']);
+  return { leads, total: Number.isFinite(total) && total > leads.length ? total : leads.length };
 }
 
 // ------------------------------------------------------------------ Icypeas

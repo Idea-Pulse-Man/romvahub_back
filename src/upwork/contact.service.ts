@@ -55,7 +55,9 @@ import {
   hunterEmail,
   icypeasEmail,
   icypeasPeople,
+  prospeoCompanies,
   prospeoPerson,
+  prospeoPlaces,
   prospeoSearch,
   readWebsite,
   signalhirePerson,
@@ -64,6 +66,8 @@ import {
   type FoundPerson,
   type ProspeoExtra,
   type ProspeoLead,
+  type ProspeoPlace,
+  type ProspeoPlaceName,
   type SignalhireExtra,
   type SignalhireLead,
 } from './contact-sources.js';
@@ -130,6 +134,8 @@ export interface Lookup {
   city: string | null;
   country: string | null;
   description: string;
+  /** Upwork's company size: "Mid-sized company (10-99 people)", "2 people". */
+  size?: string | null;
 }
 
 const words = (name: string | null) => (name ?? '').trim().split(/\s+/).map(squash).filter(Boolean);
@@ -253,6 +259,7 @@ export function lookupOf(job: JobRow): Lookup {
     city: job.clientCity,
     country: job.clientCountry,
     description: job.description,
+    size: job.clientCompanySize,
   };
 }
 
@@ -456,9 +463,9 @@ function missing(service: ContactService, search: Search, where: { domain: strin
   const c = search.contact;
   const name = search.person?.name ?? c.name ?? search.lookup.name;
   if (service === 'prospeo') {
-    // Their LinkedIn is all Prospeo needs; else the full name, or the role ("Founder"), at the company.
-    if (c.linkedin) return null;
-    return where.domain || where.company ? null : 'Prospeo needs the person’s LinkedIn, or the company or its website.';
+    // Their LinkedIn is all Prospeo needs; else the full name, or the role ("Founder"), at the company; else the full name near the client's city.
+    if (c.linkedin || where.domain || where.company) return null;
+    return wholeName(name) && search.lookup.city ? null : 'Prospeo needs the person’s LinkedIn, or the company or its website (or their full name and the client’s city).';
   }
   if (service === 'signalhire') {
     // Their LinkedIn is all SignalHire needs; else its people search at the company.
@@ -481,12 +488,248 @@ function nothingToAdd(service: ContactService, c: UpworkContact): boolean {
   return Boolean(c.email && c.linkedin);
 }
 
+// ------------------------------------------------------------------ Prospeo: places and other records
+
+/** "USA", "U.S." and "United States" are one country; "UK" is the United Kingdom. */
+const COUNTRY_ALIASES: Record<string, string> = {
+  us: 'unitedstates',
+  usa: 'unitedstates',
+  unitedstatesofamerica: 'unitedstates',
+  america: 'unitedstates',
+  uk: 'unitedkingdom',
+  gb: 'unitedkingdom',
+  greatbritain: 'unitedkingdom',
+  britain: 'unitedkingdom',
+  england: 'unitedkingdom',
+  scotland: 'unitedkingdom',
+  wales: 'unitedkingdom',
+  northernireland: 'unitedkingdom',
+  uae: 'unitedarabemirates',
+  uarab: 'unitedarabemirates',
+  emirates: 'unitedarabemirates',
+};
+const countryKey = (country: string | null | undefined) => {
+  const key = squash(country);
+  return COUNTRY_ALIASES[key] ?? key;
+};
+
+/** A place in words: "Sykesville, Maryland, United States". */
+export const placeText = (place: ProspeoPlace | null | undefined) =>
+  [...new Set([place?.city, place?.state, place?.country].filter((part): part is string => Boolean(part)))].join(', ');
+
+const hasPlace = (place: ProspeoPlace | null | undefined): place is ProspeoPlace => Boolean(place && (place.city || place.state || place.country));
+
+/** How near two places are: 3 the same city, 2 the same state, 1 the same country, 0 not known, -1 another country. */
+export function nearness(a: ProspeoPlace, b: ProspeoPlace): number {
+  const [x, y] = [countryKey(a.country), countryKey(b.country)];
+  if (x && y && x !== y) return -1;
+  if (a.city && b.city && squash(a.city) === squash(b.city)) return 3;
+  if (a.state && b.state && squash(a.state) === squash(b.state)) return 2;
+  return x && y ? 1 : 0;
+}
+
+/** A place the person is known to be near, and what says so ("the client on Upwork", "Factual Minds"). */
+interface Near {
+  place: ProspeoPlace;
+  label: string;
+}
+
+interface Nearest {
+  level: number;
+  /** The lead's place that is near: where they live, or where their company is. */
+  own: ProspeoPlace | null;
+  mine: 'person' | 'company';
+  other: Near | null;
+}
+
+/** How near a lead is (where they live, or where their company is) to the nearest of the places. */
+function leadNear(lead: ProspeoLead, near: Near[]): Nearest {
+  let best: Nearest = { level: 0, own: null, mine: 'person', other: null };
+  let seen = false;
+  for (const [mine, own] of [['person', lead.place], ['company', lead.companyPlace]] as const) {
+    if (!hasPlace(own)) continue;
+    for (const other of near) {
+      const level = nearness(own, other.place);
+      if (!seen || level > best.level) best = { level, own, mine, other };
+      seen = true;
+    }
+  }
+  return best;
+}
+
+/** Upwork's company size ("Mid-sized company (10-99 people)", "2 people"): 'big' from 100 people up, 'mid' above 25, else (or not said) 'small'. */
+export function sizeClass(size: string | null | undefined): 'big' | 'mid' | 'small' {
+  const text = size ?? '';
+  if (/\b(large|enterprise)\b/i.test(text)) return 'big';
+  const most = Math.max(0, ...(text.replace(/,/g, '').match(/\d+/g) ?? []).map(Number));
+  return most >= 100 ? 'big' : most > 25 ? 'mid' : 'small';
+}
+
+/** One person's full name: not one shown with an initial ("Robin S."), not two people ("Jorge and Carlos"). */
+const wholeName = (name: string | null | undefined): name is string =>
+  isFullName(name ?? null) && !/\s\p{L}\.?$/u.test((name ?? '').trim()) && !/\s(?:and|&|y|et|und)\s/i.test(name ?? '');
+
+const bareUrl = (url: string | null | undefined) => (url ?? '').toLowerCase().replace(/\/+$/, '');
+
+/**
+ * The places as Prospeo's people search takes them (its own list, free to ask): the city ("Sykesville,
+ * Maryland"), else the state ("Maryland, United States"). Several cities of that name (Upwork gives no
+ * state): all of them.
+ */
+async function prospeoPlaceNames(search: Search, near: Near[]): Promise<string[]> {
+  const names: string[] = [];
+  const asked = new Set<string>();
+  for (const { place } of near) {
+    const word = place.city ?? place.state;
+    if (!word || !search.key || asked.has(squash(word))) continue;
+    asked.add(squash(word));
+    let found: ProspeoPlaceName[] = [];
+    try {
+      found = await prospeoPlaces(search.key.key, word);
+    } catch {
+      // Only a help: without it, nobody is narrowed down.
+      continue;
+    }
+    const fit = found.filter(
+      (p) =>
+        p.type === (place.city ? 'CITY' : 'STATE') &&
+        squash(p.name.split(',')[0]) === squash(word) &&
+        (place.city || !place.country || countryKey(p.name.split(',').at(-1)) === countryKey(place.country)),
+    );
+    const inState = place.city && place.state ? fit.filter((p) => squash(p.name).includes(squash(place.state))) : [];
+    names.push(...(inState.length ? inState : fit).slice(0, 5).map((p) => p.name));
+  }
+  return [...new Set(names)].slice(0, 10);
+}
+
+/**
+ * Prospeo's people search by the full name alone, anywhere: the person on another of Prospeo's records
+ * (another company of theirs, a second profile) with an email (or mobile), when the record at the job's
+ * company has none, or there is none there. Real answers, 2026-12-08: Nash Ogden, not listed at Factual
+ * Minds (Sandy Springs), is listed at TargetBay (Sandy Springs) with a verified email; Jerome Licata of
+ * Manzarena (Sykesville, no email) has a second record at GOMARSALL (Sykesville) with a verified one.
+ *
+ * Taken only when one of that name with a verified email (or mobile) is near — the same city or state as the
+ * client, the company, or Prospeo's own record of them (the one with the person's LinkedIn is that record) —
+ * and no other one is as near: a possible match, said on the card. Many of that name (more than one page of
+ * 25): those living in the place only (Prospeo's place filter); still too many: nobody. 1 credit for each
+ * search that finds anyone, then 1 for the email (10 for a mobile). Null: a problem (said in the problems).
+ */
+async function prospeoElsewhere(
+  search: Search,
+  userId: string,
+  name: string,
+  near: Near[],
+  skip: { ids: Array<string | null | undefined>; linkedins: Array<string | null | undefined> },
+  why: string,
+): Promise<{ taken: boolean; note: string } | null> {
+  const ids = skip.ids.filter((id): id is string => Boolean(id));
+  const linkedins = skip.linkedins.filter((url): url is string => Boolean(url)).map(bareUrl);
+  const places = near.filter((n) => n.place.city || n.place.state);
+  // Nowhere to compare them with, and no LinkedIn to find their record by: nothing asked, nothing spent.
+  if (!places.length && !linkedins.length) return { taken: false, note: '' };
+  const before = search.problems.length;
+  const failed = () => search.problems.length > before;
+  const forms = nameForms(name);
+  const first = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, { at: null, names: forms }));
+  if (failed() || !first) return null;
+  let leads = first.leads;
+  let complete = first.total <= first.leads.length;
+  // The person's own record (their LinkedIn): where it is tells where they are.
+  const ownRecord = (lead: ProspeoLead) => Boolean(lead.linkedin && linkedins.includes(bareUrl(lead.linkedin)));
+  const anchors = leads.filter(ownRecord).flatMap((lead): Near[] => {
+    const label = `Prospeo’s record of their LinkedIn${lead.employers[0] ? ` (${lead.employers[0]})` : ''}`;
+    return [
+      { place: lead.place, label },
+      { place: lead.companyPlace, label },
+    ].filter((n) => n.place.city || n.place.state);
+  });
+  const around = [...places, ...anchors];
+  const finds = search.key?.finds ?? 'email';
+  const what = finds === 'phone' ? 'mobile' : 'email';
+  const others = () => leads.filter((lead) => sameName(lead.name, name) && !ids.includes(lead.id) && !ownRecord(lead));
+  if (!others().length && complete) return { taken: false, note: `Prospeo has no other record of ${name}.` };
+  if (!around.length) return { taken: false, note: '' };
+  if (!complete) {
+    const named = await prospeoPlaceNames(search, around);
+    if (named.length) {
+      const there = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, { at: null, names: forms, places: named }));
+      if (failed() || !there) return null;
+      leads = [...leads, ...there.leads.filter((lead) => !leads.some((l) => l.id === lead.id))];
+      complete = there.total <= there.leads.length;
+    }
+  }
+  const status = (lead: ProspeoLead) => (finds === 'phone' ? lead.mobileStatus : lead.emailStatus);
+  const graded = others()
+    .map((lead) => ({ lead, ...leadNear(lead, around) }))
+    .filter((g) => g.level >= 0);
+  const usable = graded.filter((g) => status(g.lead) === 'VERIFIED');
+  const best = Math.max(0, ...usable.map((g) => g.level));
+  const top = usable.filter((g) => g.level === best);
+  const whereText = [...new Set(around.map((n) => n.place.city ?? n.place.state))].join(' or ');
+  if (!complete) return { taken: false, note: `Prospeo has too many people named ${name} to tell which one is them.` };
+  if (best < 2 || !top.length) {
+    const n = others().length;
+    const who = n === 1 ? `one other ${name}` : `${n} other people named ${name}`;
+    return { taken: false, note: n ? `Prospeo has ${who}, none in ${whereText} with a${finds === 'phone' ? ' mobile' : 'n email'}.` : `Prospeo has no other record of ${name}.` };
+  }
+  if (top.length > 1) return { taken: false, note: `Prospeo has ${top.length} people named ${name} in ${whereText}: it cannot tell which one is them.` };
+  const pick = top[0]!;
+  const lead = pick.lead;
+  const asked = search.problems.length;
+  const person = await attempt(search, userId, 'prospeo', (key) =>
+    prospeoPerson(key, { name: lead.name, domain: null, company: null, linkedin: null, personId: lead.id }, finds),
+  );
+  if (search.problems.length > asked) return null;
+  const employer = lead.employers[0] ?? null;
+  const about = [lead.title, employer].filter(Boolean).join(', ');
+  const who = `${lead.name}${about ? ` (${about})` : ''}`;
+  if (!person || !(finds === 'phone' ? person.phone : person.email)) {
+    return { taken: false, note: `Prospeo lists another ${lead.name} in ${placeText(pick.own)}${about ? ` (${about})` : ''}, but gave no ${what} for them.` };
+  }
+  const c = search.contact;
+  // Their email and phone; a LinkedIn only when none is known (this record may be a second profile).
+  take(search, { name: c.name ?? person.name, title: null, email: person.email, phone: person.phone, linkedin: c.linkedin ? null : (person.linkedin ?? lead.linkedin) }, 'Prospeo', true, true);
+  c.sure = false;
+  const ownText = pick.mine === 'company' && employer ? `${employer} is` : 'they are';
+  const spot = pick.level === 3 ? pick.own?.city : pick.own?.state;
+  c.warning = `Possible match: ${why} Prospeo has ${who} with a${finds === 'phone' ? ' mobile' : 'n email'}: the same name, and ${ownText} in ${spot}, like ${pick.other?.label ?? 'the client'}. It may be another person.`;
+  return { taken: true, note: `By the name alone, Prospeo found ${who} in ${placeText(pick.own)}.` };
+}
+
+/**
+ * Where the company is, by Prospeo's company search (its website, else its name): for the search by the name
+ * alone when Prospeo lists none of its people and Upwork gives no city. One place that fits (the company's
+ * name too, not a school Prospeo lists under its website; the client's country); none or several: nothing.
+ * 1 credit when it finds any.
+ */
+async function prospeoCompanyNear(search: Search, userId: string, where: { domain: string | null; company: string | null }): Promise<Near[]> {
+  const found = await attempt(search, userId, 'prospeo', (key) => prospeoCompanies(key, where));
+  if (!found?.length) return [];
+  const client: ProspeoPlace = { city: search.lookup.city, state: null, country: search.lookup.country };
+  const fit = found.filter((co) => {
+    const sameSite = Boolean(where.domain && co.domain && domainName(co.domain) === domainName(where.domain));
+    const sameName = Boolean(where.company && worksAt([co.name], { domain: null, company: where.company }));
+    return (where.domain ? sameSite && (!where.company || sameName) : sameName) && Boolean(co.place.city || co.place.state) && nearness(co.place, client) >= 0;
+  });
+  if (new Set(fit.map((co) => placeText(co.place))).size !== 1) return [];
+  return [{ place: fit[0]!.place, label: fit[0]!.name }];
+}
+
+/** Where the person may be: the client on Upwork, and the places given (their company as Prospeo knows it). */
+function nearOf(search: Search, places: Near[] = []): Near[] {
+  const client: Near = { place: { city: search.lookup.city, state: null, country: search.lookup.country }, label: 'the client on Upwork' };
+  const all = [client, ...places].filter((n) => hasPlace(n.place));
+  return all.filter((n, i) => all.findIndex((m) => placeText(m.place) === placeText(n.place)) === i);
+}
+
 /**
  * Prospeo's people search at the company: for a person with no LinkedIn and no full name
  * ("Ben", "Founder, Kohabit"), for the job's own contact, or (`missed`) for a LinkedIn or full name Prospeo
  * did not know there. A person's card takes only someone with their first name; the job's own
  * contact the poster by name, else whoever is nearest the top. Then the one picked is looked up
- * by Prospeo's id for their email (or phone). 1 credit for the search when it finds anyone.
+ * by Prospeo's id for their email (or phone). 1 credit for each search that finds anyone. Nobody of the full
+ * name there, or no email there: the name alone, near the company or the client (`prospeoElsewhere`).
  */
 async function prospeoAtCompany(search: Search, userId: string, where: { domain: string | null; company: string | null }, missed: { name: string | null; linkedin: string | null } | null) {
   const c = search.contact;
@@ -501,25 +744,57 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   // Prospeo's search shows small companies' people with an initial ("Robin S."): it fits "Robin Sisk".
   const fits = fitsName;
   // The person's own LinkedIn among them: surely them, whatever their name is now ("Robin Sisk" is "Robin Neuss" on LinkedIn).
-  const bare = (url: string | null | undefined) => (url ?? '').toLowerCase().replace(/\/+$/, '');
-  const ownLinkedin = (l: ProspeoLead) => Boolean(missed?.linkedin && l.linkedin && bare(l.linkedin) === bare(missed.linkedin));
+  const ownLinkedin = (l: ProspeoLead) => Boolean(missed?.linkedin && l.linkedin && bareUrl(l.linkedin) === bareUrl(missed.linkedin));
   const searchedBefore = search.problems.length;
+  const failed = () => search.problems.length > searchedBefore;
+  const size = sizeClass(search.lookup.size);
+  const finds = search.key?.finds ?? 'email';
+  // What the key is for, as the search says before any credit is spent.
+  const status = (lead: ProspeoLead) => (finds === 'phone' ? lead.mobileStatus : lead.emailStatus);
+  // An "Owner" of a company of hundreds owns another business of that name: Prospeo's Intercom (1,117 people)
+  // lists 15 such "owners" and "propietarios" (real answer, 2026-12-08). Its founders and chiefs still count.
+  const rank = (lead: ProspeoLead) => {
+    const t = lead.title ?? '';
+    const ownerOnly = /\b(owner|proprietor)\b/i.test(t) && !/\b(founder|ceo|chief|president|managing director)\b/i.test(t);
+    return ownerOnly && (lead.companySize ?? 0) >= 200 ? 0 : titleRank(t);
+  };
   /**
    * The people Prospeo lists at the company: a full name first, that person whatever their role (its name
-   * filter, in the name's forms: "Mike" is listed as "Michael"); not there, its founders and chiefs, or the
-   * role. Null: the search failed (said in the problems). A search that finds nobody costs nothing.
+   * filter, in the name's forms: "Mike" is listed as "Michael"). Not there: everyone at a company that is
+   * not big (a page of 25 holds a small one's people; Prospeo's small companies rarely say who leads them,
+   * real answers 2026-12-08). The job's own contact with no name, a big company, or more than a page: its
+   * founders and chiefs (or the role). Null: the search failed (said in the problems). A search that finds
+   * nobody costs nothing.
    */
-  const gather = async (at: { domain: string | null; company: string | null }): Promise<ProspeoLead[] | null> => {
+  const gather = async (place: { domain: string | null; company: string | null }): Promise<ProspeoLead[] | null> => {
     let found: ProspeoLead[] = [];
+    const merge = (more: ProspeoLead[] | undefined) => {
+      found = [...found, ...(more ?? []).filter((m) => !found.some((l) => l.id === m.id))];
+    };
+    const someone = () => found.some((l) => ownLinkedin(l) || fits(l.name, wanted));
+    let topped = false;
+    const topSearch = async () => {
+      topped = true;
+      const more = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, { at: place, role: role ?? 'top' }));
+      merge(more?.leads);
+      return !failed();
+    };
     if (isFullName(wanted)) {
-      found = (await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, at, null, nameForms(wanted)))) ?? [];
-      if (search.problems.length > searchedBefore) return null;
+      const named = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, { at: place, names: nameForms(wanted) }));
+      if (failed()) return null;
+      merge(named?.leads);
+      if (someone()) return found;
     }
-    if (!found.some((l) => ownLinkedin(l) || fits(l.name, wanted))) {
-      const more = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, at, role));
-      if (!more) return null;
-      found = [...found, ...more.filter((m) => !found.some((l) => l.id === m.id))];
+    if (!wanted || size === 'big') {
+      if (!(await topSearch())) return null;
+      if (size === 'big' || found.some((l) => rank(l) >= 1)) return found;
     }
+    const everyone = await attempt(search, userId, 'prospeo', (key) => prospeoSearch(key, { at: place }));
+    if (failed()) return null;
+    merge(everyone?.leads);
+    // All of them listed (or nobody there): nothing more to ask.
+    if (!everyone || everyone.total <= everyone.leads.length || someone() || topped) return found;
+    if (!(await topSearch())) return null;
     return found;
   };
   let leads = await gather(where);
@@ -537,55 +812,106 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
     });
     byCompanyName = leads.length > 0;
   }
+  // Known by its name only: a company of that name in another country than the client (its people there too)
+  // is another company ("ZYNTRA" of Brazil for a client in the United States).
+  const clientPlace: ProspeoPlace = { city: search.lookup.city, state: null, country: search.lookup.country };
+  const farAway = (lead: ProspeoLead) => {
+    const marks = [lead.companyPlace, lead.place].filter((p) => p.country);
+    return marks.length > 0 && marks.every((p) => nearness(p, clientPlace) < 0);
+  };
+  // Kept, but only as a possible match (said on the card), never as where the company is: the client may post for
+  // a company based abroad.
+  const away = new Set<string>();
+  let abroad: string | null = null;
+  if (!where.domain || byCompanyName) {
+    for (const lead of leads) if (!ownLinkedin(lead) && farAway(lead)) away.add(lead.id);
+    const one = leads.find((lead) => away.has(lead.id));
+    if (one) abroad = `Prospeo’s ${one.employers[0] ?? at} is in ${one.companyPlace.country ?? one.place.country}, the client in ${search.lookup.country}: it may be another company.`;
+  }
   const roleWord = squash(role?.split(/\s*(?:[,&/]|\band\b)\s*/i)[0]);
   // The company itself before one whose name only has it in it ("Kohabit", not "Kohabit Shoes").
   const exactly = (lead: ProspeoLead) =>
     lead.employers.some((e) => (where.company && squashCompany(e) === squashCompany(where.company)) || (where.domain && domainOf(e) && domainName(domainOf(e)!) === domainName(where.domain)));
-  const finds = search.key?.finds ?? 'email';
-  // What the key is for, as the search says before any credit is spent.
-  const status = (lead: ProspeoLead) => (finds === 'phone' ? lead.mobileStatus : lead.emailStatus);
-  // An "Owner" of a company of hundreds owns another business of that name: Prospeo's Intercom (1,117 people)
-  // lists 15 such "owners" and "propietarios" (real answer, 2026-12-08). Its founders and chiefs still count.
-  const rank = (lead: ProspeoLead) => {
-    const t = lead.title ?? '';
-    const ownerOnly = /\b(owner|proprietor)\b/i.test(t) && !/\b(founder|ceo|chief|president|managing director)\b/i.test(t);
-    return ownerOnly && (lead.companySize ?? 0) >= 200 ? 0 : titleRank(t);
-  };
+  // Below the top, still senior: a head, a VP, a director ("Head of Growth and Strategy", the only one Prospeo lists at
+  // FacilityOps AI, 2026-12-08). The job's own contact takes one when nobody nearer the top is listed.
+  const senior = (lead: ProspeoLead) => /\b(head|vp|vice[- ]president|director|general manager)\b/i.test(lead.title ?? '');
   // A verified email (or mobile) says they really work there: Prospeo also lists people who only wrote the
   // company's name ("CEO" at Intercom, its email UNAVAILABLE, while its real people's are VERIFIED).
   const score = (lead: ProspeoLead) =>
     (fits(lead.name, wanted) ? 20 : sameFirstName(lead.name, wanted) ? 10 : 0) +
     (exactly(lead) ? 8 : 0) +
+    (away.has(lead.id) ? -8 : 0) +
     (status(lead) === 'VERIFIED' ? 6 : 0) +
     (roleWord && squash(lead.title).includes(roleWord) ? 5 : 0) +
-    rank(lead);
+    (rank(lead) || (senior(lead) ? 0.5 : 0));
   const here = leads.filter((lead) => ownLinkedin(lead) || !lead.employers.length || worksAt(lead.employers, where));
-  const lead = here
-    .filter((l) => ownLinkedin(l) || (onlyWanted ? sameFirstName(l.name, wanted) : score(l) >= 1))
-    .sort((a, b) => Number(ownLinkedin(b)) - Number(ownLinkedin(a)) || score(b) - score(a))[0];
+  // Where the company is, as Prospeo says (its people there): to look for the person near it.
+  let companyNear: Near[] = here
+    .filter((lead) => hasPlace(lead.companyPlace) && !away.has(lead.id))
+    .slice(0, 3)
+    .map((lead) => ({ place: lead.companyPlace, label: lead.employers[0] ?? at }));
   const asked = `Prospeo’s people search at ${byCompanyName ? `the name ${where.company} (it has no company with the website ${where.domain})` : at}${role ? ` (${role})` : ''}`;
   const missedText = missed
     ? `Prospeo has no match for ${missed.linkedin ? `this LinkedIn${missed.name ? `, nor for ${missed.name} at ${at}` : ''}` : `${missed.name} at ${at}`}.`
     : null;
+  const intro = (...parts: Array<string | null | undefined>) => [missedText, abroad, ...parts].filter(Boolean).join(' ');
+  /** The person, by the full name alone near the company or the client: their record here has no email, or there is none. */
+  const elsewhere = (name: string, record: ProspeoLead | null, why: string) =>
+    prospeoElsewhere(
+      search,
+      userId,
+      name,
+      nearOf(search, [...(record ? [{ place: record.place, label: `Prospeo’s record of them at ${record.employers[0] ?? at}` }] : []), ...companyNear]),
+      { ids: [record?.id], linkedins: [record?.linkedin, missed?.linkedin, c.linkedin] },
+      why,
+    );
+  // Nobody of the full name there (not by an initial, not by their LinkedIn): the name alone, near.
+  let elsewhereNote = '';
+  if (wholeName(wanted) && !here.some((l) => ownLinkedin(l) || fits(l.name, wanted))) {
+    // Nowhere known to look near (Prospeo lists none of its people, Upwork gives no city): Prospeo's company search says where it is.
+    if (!here.length && !companyNear.length && !search.lookup.city) {
+      companyNear = await prospeoCompanyNear(search, userId, where);
+      if (failed()) return;
+    }
+    const other = await elsewhere(wanted, null, `Prospeo has nobody named ${wanted} at ${at}.`);
+    if (!other) return;
+    if (other.taken) {
+      search.note = intro(here.length === 0 ? `${asked} found nobody.` : `${asked} found ${here.length}, none named ${wanted}.`, other.note);
+      return;
+    }
+    elsewhereNote = other.note;
+  }
+  const lead = here
+    .filter(
+      (l) =>
+        ownLinkedin(l) ||
+        (onlyWanted ? sameFirstName(l.name, wanted) : sameFirstName(l.name, wanted) || rank(l) >= 1 || senior(l) || Boolean(roleWord && squash(l.title).includes(roleWord))),
+    )
+    .sort((a, b) => Number(ownLinkedin(b)) - Number(ownLinkedin(a)) || score(b) - score(a))[0];
   if (!lead) {
     const first = (wanted ?? '').trim().split(/\s+/)[0] || null;
-    search.note = [
-      missedText,
-      here.length === 0 ? `${asked} found nobody.` : `${asked} found ${here.length}, none ${onlyWanted && first ? `named ${first}` : 'at the top'}.`,
-    ]
-      .filter(Boolean)
-      .join(' ');
+    search.note = intro(here.length === 0 ? `${asked} found nobody.` : `${asked} found ${here.length}, none ${onlyWanted && first ? `named ${first}` : 'at the top'}.`, elsewhereNote);
     return;
   }
+  // The one asked for (their LinkedIn, or their full name): looked for on Prospeo's other records when this one has no email.
+  const isThem = ownLinkedin(lead) || (isFullName(wanted) && fits(lead.name, wanted));
+  const themName = wholeName(lead.name) ? lead.name : wholeName(wanted) ? wanted : null;
+  const tryElsewhere = async (text: string) => {
+    if (!isThem || !themName) return;
+    const other = await elsewhere(themName, lead, `Prospeo has no ${finds === 'phone' ? 'mobile' : 'email'} for ${themName} at ${lead.employers[0] ?? at}.`);
+    if (other) search.note = intro(text, other.note);
+  };
   // The search says it has no email (or mobile) for them: nothing to look up, nothing spent; their LinkedIn kept.
   if (status(lead) === 'UNAVAILABLE') {
     const what = finds === 'phone' ? 'mobile' : 'email';
-    search.note = `${missedText ? `${missedText} ` : ''}${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}, but Prospeo has no ${what} for them (its search says ${what}: UNAVAILABLE).${lead.linkedin && !c.linkedin ? ` Their LinkedIn: ${lead.linkedin}` : ''}`;
+    const text = `${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}, but Prospeo has no ${what} for them (its search says ${what}: UNAVAILABLE).${lead.linkedin && !c.linkedin ? ` Their LinkedIn: ${lead.linkedin}` : ''}`;
     // Their LinkedIn only for the one asked for: a stranger's would be taken for the client's.
-    if (lead.linkedin && !c.linkedin && (ownLinkedin(lead) || fits(lead.name, wanted))) {
+    if (lead.linkedin && !c.linkedin && isThem) {
       take(search, { name: c.name ?? lead.name, linkedin: lead.linkedin }, 'Prospeo', true, true);
       if (byCompanyName) c.sure = false;
     }
+    search.note = intro(text, elsewhereNote);
+    await tryElsewhere(text);
     return;
   }
   const problemsBefore = search.problems.length;
@@ -596,9 +922,11 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   // Listed in the search, but nothing behind it (a small company's "Robin S." at Wow House Studio, 2026-12-08): nothing taken, said plainly.
   if (!person) {
     const thin = /\s\p{L}\.$/u.test(lead.name) ? ` (Prospeo shows only “${lead.name}”)` : '';
-    const keep = search.key?.finds === 'phone' ? ' with a mobile' : '';
-    search.note = `${missedText ? `${missedText} ` : ''}${asked} lists ${lead.name}${lead.title ? `, ${lead.title}` : ''}, but Prospeo has no contact details${keep} for them${thin}.${lead.linkedin && !c.linkedin ? ` Their LinkedIn: ${lead.linkedin}` : ''}`;
-    if (lead.linkedin && !c.linkedin) take(search, { name: c.name ?? lead.name, linkedin: lead.linkedin }, 'Prospeo', true, true);
+    const keep = finds === 'phone' ? ' with a mobile' : '';
+    const text = `${asked} lists ${lead.name}${lead.title ? `, ${lead.title}` : ''}, but Prospeo has no contact details${keep} for them${thin}.${lead.linkedin && !c.linkedin ? ` Their LinkedIn: ${lead.linkedin}` : ''}`;
+    if (lead.linkedin && !c.linkedin && isThem) take(search, { name: c.name ?? lead.name, linkedin: lead.linkedin }, 'Prospeo', true, true);
+    search.note = intro(text, elsewhereNote);
+    await tryElsewhere(text);
     return;
   }
   const found: FoundPerson & ProspeoExtra = person;
@@ -611,19 +939,29 @@ async function prospeoAtCompany(search: Search, userId: string, where: { domain:
   if (!sure && (!where.domain || byCompanyName || !fits(lead.name, wanted))) c.sure = false;
   // A possible person's email is kept, and the card says why it is only possible (user, 2026-12-08).
   const who = `${lead.name}${lead.title ? ` (${lead.title})` : ''}`;
-  const elsewhere = exactly(lead) ? '' : ` at ${lead.employers[0] ?? 'another company'}, a company named like ${at}`;
+  const namedLike = exactly(lead) ? '' : ` at ${lead.employers[0] ?? 'another company'}, a company named like ${at}`;
   if (sure || !(found.email || found.phone)) {
     // Their own LinkedIn: no doubt, only a new name, if any. Nothing taken: nothing to doubt.
   } else if (missed?.name && !fits(lead.name, missed.name)) {
-    c.warning = `Possible match: Prospeo has no ${missed.name} at ${at}, but found ${who}${elsewhere || ' there'}, with the same first name. It may be another person.`;
+    c.warning = `Possible match: Prospeo has no ${missed.name} at ${at}, but found ${who}${namedLike || ' there'}, with the same first name. It may be another person.`;
   } else if (search.person && wanted && !fits(lead.name, wanted)) {
-    c.warning = `Possible match: Prospeo’s people search found ${who}${elsewhere || ` at ${at}`}: only the first name “${wanted.trim().split(/\s+/)[0]}” and the company fit. It may be another person.`;
-  } else if (elsewhere && search.person) {
-    c.warning = `Possible match: Prospeo found ${who}${elsewhere}. It may be another company.`;
+    c.warning = `Possible match: Prospeo’s people search found ${who}${namedLike || ` at ${at}`}: only the first name “${wanted.trim().split(/\s+/)[0]}” and the company fit. It may be another person.`;
+  } else if (namedLike && search.person) {
+    c.warning = `Possible match: Prospeo found ${who}${namedLike}. It may be another company.`;
+  } else if (away.has(lead.id)) {
+    c.sure = false;
+    c.warning = `Possible match: Prospeo found ${who} at ${lead.employers[0] ?? at} in ${lead.companyPlace.country ?? lead.place.country}, the client is in ${search.lookup.country}. It may be another company.`;
+  } else if (!onlyWanted && !isThem && !sameFirstName(lead.name, wanted) && rank(lead) === 0) {
+    // The job's own contact, below the top: the most senior Prospeo lists there, said so.
+    c.sure = false;
+    c.warning = `Possible contact: Prospeo lists no founder or chief at ${at}; ${who} is the most senior it has. They may not be the one who posted the job.`;
   }
-  const what = found.email || found.phone ? '' : search.key?.finds === 'phone' ? ', without a mobile' : found.noEmail === 'hidden' ? ', with an email it did not reveal' : `, without an email${found.emailSaid ? ` (Prospeo: ${found.emailSaid})` : ''}`;
+  const what = found.email || found.phone ? '' : finds === 'phone' ? ', without a mobile' : found.noEmail === 'hidden' ? ', with an email it did not reveal' : `, without an email${found.emailSaid ? ` (Prospeo: ${found.emailSaid})` : ''}`;
   const again = sure && wanted && !sameName(lead.name, wanted) ? ` (the same LinkedIn; the name is ${lead.name} now)` : sure ? ' (the same LinkedIn)' : '';
-  search.note = `${missedText ? `${missedText} ` : ''}${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}${again}${what}.`;
+  const text = `${asked} found ${lead.name}${lead.title ? `, ${lead.title}` : ''}${again}${what}.`;
+  search.note = intro(text, elsewhereNote);
+  // Found there without the email (or mobile): their other records.
+  if (!(finds === 'phone' ? found.phone : found.email)) await tryElsewhere(text);
 }
 
 /** What SignalHire found, taken: every email and phone kept, the best shown. Says what it found, or why nothing. */
@@ -764,6 +1102,18 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       const who = name ?? poster;
       // No LinkedIn and no full name ("Ben", or the job's own contact): Prospeo's people search at the company.
       if (!c.linkedin && !isFullName(who)) return prospeoAtCompany(search, userId, where, null);
+      const finds = search.key?.finds ?? 'email';
+      // No LinkedIn and no company: the full name alone, near the client (Upwork's city).
+      if (!c.linkedin && !where.company && !where.domain) {
+        c.warning = null;
+        if (!wholeName(who)) {
+          search.note = 'Prospeo needs the person’s LinkedIn, or the company or its website.';
+          return;
+        }
+        const other = await prospeoElsewhere(search, userId, who, nearOf(search), { ids: [], linkedins: [] }, 'No company is known for them.');
+        if (other) search.note = other.note || `Prospeo needs the company, or the client’s city to look ${who} up by the name alone.`;
+        return;
+      }
       const problemsBefore = search.problems.length;
       const ask = (linkedin: string | null) =>
         attempt(search, userId, 'prospeo', (key) =>
@@ -792,6 +1142,13 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       // The LinkedIn and the full name unknown to Prospeo at the company: its people search there, by the role ("Founder").
       if (!person && search.problems.length === problemsBefore && at) {
         return prospeoAtCompany(search, userId, where, { name: isFullName(who) ? who : null, linkedin: byLinkedin ? c.linkedin : null });
+      }
+      // The LinkedIn unknown (or without a mobile) and no company: the full name alone, near the client or their LinkedIn's record.
+      if (!person && search.problems.length === problemsBefore && byLinkedin && wholeName(who)) {
+        const missedText = `Prospeo has no ${finds === 'phone' ? 'mobile (the key is set to Phone)' : 'match'} for this LinkedIn.`;
+        const other = await prospeoElsewhere(search, userId, who, nearOf(search), { ids: [], linkedins: [c.linkedin] }, missedText);
+        if (other) search.note = [missedText, other.note].filter(Boolean).join(' ');
+        return;
       }
       // Its email and phone are the newest: they are shown, the ones known before stay in the lists.
       const sameAsAsked = byLinkedin && !byName;
@@ -827,6 +1184,25 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
           person.noEmail === 'hidden'
             ? `Prospeo has an email for ${person.name} but did not reveal it.`
             : `Prospeo has no email for ${person.name}${person.phone ? ' (only the phone)' : ''}.${person.emailSaid ? ` Its answer: ${person.emailSaid}.` : ''}`;
+      }
+      // Them, but this record of Prospeo's has no email (or mobile): their other records, by the full name, near this one.
+      const lacking = person && !(finds === 'phone' ? person.phone : person.email);
+      const them = person && !someoneElse && !similar && (sameAsAsked || (who !== null && sameName(person.name, who)));
+      const themName = person && wholeName(person.name) ? person.name : wholeName(who) ? who : null;
+      if (person && lacking && them && themName && search.problems.length === problemsBefore) {
+        const record = person.employer ? ` at ${person.employer}` : '';
+        const other = await prospeoElsewhere(
+          search,
+          userId,
+          themName,
+          nearOf(search, [
+            ...(person.place ? [{ place: person.place, label: `Prospeo’s record of them${record}` }] : []),
+            ...(person.companyPlace ? [{ place: person.companyPlace, label: person.employer ?? 'their company' }] : []),
+          ]),
+          { ids: [person.prospeoId], linkedins: [person.linkedin, c.linkedin] },
+          `Prospeo has no ${finds === 'phone' ? 'mobile' : 'email'} for ${themName}${record}.`,
+        );
+        if (other?.note) search.note = [search.note ?? `Prospeo has no ${finds === 'phone' ? 'mobile' : 'email'} for ${themName}${record}.`, other.note].join(' ');
       }
       return;
     }

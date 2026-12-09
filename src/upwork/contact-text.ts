@@ -312,7 +312,7 @@ export function emailsIn(text: string): string[] {
 
 /** "info@", "sales@"…: the company's, not a person's. */
 export const isGenericEmail = (email: string) =>
-  /^(info|hello|hi|hey|contact|contacts|contactus|support|help|sales|team|admin|office|mail|email|enquir(y|ies)|inquir(y|ies)|careers?|jobs?|hr|hiring|recruiting|press|media|marketing|billing|accounts?|accounting|legal|privacy|security|service|services|customerservice|customercare|partners?|partnerships|webmaster|feedback|orders?|shop|general|connect|business)@/.test(
+  /^(info|hello|hi|hey|contact|contacts|contactus|support|help|sales|team|admin|office|mail|email|enquir(y|ies)|inquir(y|ies)|careers?|jobs?|hr|hiring|recruiting|press|media|marketing|billing|accounts?|accounting|legal|privacy|security|service|services|customerservice|customercare|partners?|partnerships|webmaster|feedback|orders?|shop|general|connect|business|clients?|customers?|bookings?|reservations?|appointments?)@/.test(
     email,
   );
 

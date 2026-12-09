@@ -1320,9 +1320,13 @@ export function takeDetails(contact: UpworkContact, details: FoundDetails, site:
     if (details.name && (!contact.name || sameName(contact.name, details.name))) contact.name ??= details.name;
     contact.title ??= details.title;
   }
-  contact.email ??= details.email;
+  // A shared inbox ("clients@", "sales@") is the company's, never the person's own email (real ChatGPT answers, 2026-12-09).
+  const shared = details.email && isGenericEmail(details.email) ? details.email : null;
+  contact.email ??= shared ? null : details.email;
   contact.phone ??= details.phone;
   contact.linkedin ??= details.linkedin;
+  if (shared && !forPerson) contact.companyEmail ??= shared;
+  else if (shared) withAll(contact, { emails: [shared] });
   if (!forPerson) {
     contact.companyEmail ??= details.companyEmail;
     contact.companyPhone ??= details.companyPhone;

@@ -91,6 +91,19 @@ export const hasAnything = (job: JobFacts) =>
 
 const DETAIL = { value: '', source: '' };
 
+/**
+ * What an email must be. Real answers on romva's jobs, 2026-12-09: a shared inbox as a person's email
+ * ("clients@clicksandclients.com" for its founder; "sales@" and "support@" for an owner), an address of a
+ * like-named company in another country ("meonireland.com" for Meon of meonuk.com), and addresses whose
+ * source page does not show them.
+ */
+const EMAIL_RULES = [
+  'A person’s "email" is their OWN mailbox (their name or initials in it, like "anna@", "a.smith@", "anna.smith@"), written out in full on the page you give as its "source". Open that page and check the exact address is on it. A page that only shows their name is not a source for an email.',
+  'A shared inbox ("info@", "hello@", "contact@", "sales@", "support@", "clients@", "office@", "team@"…) is never a person’s "email": it goes in "company_email" (the main one) or "more_emails".',
+  'The address must belong to this person’s company: its domain is the company’s own website, or a page of that company ties a personal address (gmail, outlook…) to them. An address at another company is left out, also one with a like name (another country’s branch, a former employer, a namesake).',
+  'Leave out addresses that email-finder sites only predict or hide ("j***@acme.com", "most likely format", "first.last@"), and never build one from a name pattern.',
+];
+
 /** JSON in a ```json block. The client's text may hold ``` itself: it would end the block early, so it becomes '''. */
 const block = (value: unknown) =>
   '```json\n' + JSON.stringify(value, (_key, v: unknown) => (typeof v === 'string' ? v.replace(/`{3,}/g, "'''") : v), 1) + '\n```';
@@ -211,6 +224,7 @@ export function linkedinQuestion(job: JobFacts): string {
     '',
     'RULES',
     '- Use only what you find on a web page or in the job data. Never make up a name, a link, an email, a phone, a role or a fact. Never guess an email from a name pattern.',
+    ...EMAIL_RULES.map((rule) => `- ${rule}`),
     '- Every person needs a "source": the page you found them on (a LinkedIn profile is its own source). A person with no source is left out.',
     '- "linkedin": the full profile link (https://www.linkedin.com/in/...) as plain text. Leave it empty only when the LinkedIn search found nobody who fits.',
     '- "role": "poster" (posted this job), "ceo", "founder", "cofounder", "owner" or "other". The same person once, with all they are (a poster who is also the CEO: role "poster", title "CEO").',
@@ -277,6 +291,7 @@ export function contactQuestion(job: JobFacts, person: PersonFacts | null): stri
             ]
           : []),
         'Search the web. Use only details written on a public page. Never guess an email from a name pattern, and never make up a detail.',
+        ...EMAIL_RULES,
         'Search LinkedIn too, before leaving it empty: the person’s profile ("<name> <company> site:linkedin.com/in") and the company’s page ("<company> site:linkedin.com/company"). Check that the company or place fits.',
         'Give the page where you found each detail as its "source" (a LinkedIn link is its own source). A detail without a source is not used.',
         'More than one email or phone: the main one in "email" / "phone", the others in "more_emails" / "more_phones" (up to 4 each, each with its source).',

@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
-import { EMPTY_CONTACT, companyInTitle, plainSentence, withAll, type UpworkContact } from './contact-text.js';
+import { EMPTY_CONTACT, companyInTitle, isGenericEmail, plainSentence, withAll, type UpworkContact } from './contact-text.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 import { english } from './translate.js';
 
@@ -311,10 +311,12 @@ function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: str
       : { ...EMPTY_CONTACT, name: profile.name, title: profile.title, sources: [] },
   );
   const before = JSON.stringify(info);
-  info.email ??= profile.email;
+  // A shared inbox ("info@", "sales@") is the company's, never the person's own email: one of the more.
+  const shared = profile.email && isGenericEmail(profile.email) ? profile.email : null;
+  info.email ??= shared ? null : profile.email;
   info.phone ??= profile.phone;
   info.linkedin ??= profile.linkedin;
-  withAll(info, { emails: profile.moreEmails, phones: profile.morePhones });
+  withAll(info, { emails: [...(shared ? [shared] : []), ...(profile.moreEmails ?? [])], phones: profile.morePhones });
   if (JSON.stringify(info) === before) return contact;
   const source = `${foundBy} (not checked)`;
   if (!info.sources.includes(source)) info.sources.push(source);

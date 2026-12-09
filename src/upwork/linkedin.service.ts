@@ -385,7 +385,9 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
   if (!route) throw new BadRequestError('The quick find is off on My profile.');
   const ai = route.site;
   const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
-  const facts = factsOf(job, input.context ?? null);
+  // Find people clicked by the user: their own notes on the job go with it (what they found by hand).
+  const notes = level === 'light' || input.auto ? null : ((await prisma.upworkJobUser.findFirst({ where: { userId, jobId }, select: { notes: true } }))?.notes ?? null);
+  const facts = { ...factsOf(job, input.context ?? null), notes };
   const via = route.via;
 
   if (!hasAnything(facts)) {
@@ -403,7 +405,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
 
   if (via === 'tab') {
     const { startTabSearch } = await import('./ai-tasks.js');
-    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null, level, auto: input.auto === true, context: input.context ?? null });
+    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null, level, auto: input.auto === true, context: input.context ?? null, notes });
   }
 
   const target = await claimLinkedin(jobId, byText(ai, 'api'));

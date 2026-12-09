@@ -49,7 +49,7 @@ const proposalService = () => import('./proposal.service.js');
 export async function startTabSearch(
   userId: string,
   jobId: string,
-  input: { kind: 'linkedin' | 'contact'; site: AiSite; personId: string | null; level?: SearchLevel; auto?: boolean; context?: QuickFindContext | null },
+  input: { kind: 'linkedin' | 'contact'; site: AiSite; personId: string | null; level?: SearchLevel; auto?: boolean; context?: QuickFindContext | null; notes?: string | null },
 ): Promise<Started> {
   const id = randomUUID();
   const by = byText(input.site, input.auto ? 'queued' : 'tab-wait', id);
@@ -60,7 +60,7 @@ export async function startTabSearch(
     const target = await claimLinkedin(jobId, by);
     if (!target) return { task: null, done: Promise.resolve() };
     at = target.at;
-    question = linkedinQuestion(factsOf(job, input.context ?? null));
+    question = linkedinQuestion({ ...factsOf(job, input.context ?? null), notes: input.notes ?? null });
   } else {
     const claimed = await claimContact(jobId, input.personId, by);
     if (!claimed) return { task: null, done: Promise.resolve() };

@@ -195,8 +195,8 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     ...(full
       ? {
           description: row.description,
-          /** The client's reviews as betaU read them on the job page (not shown: the page copies them). */
-          reviewText: row.clientReviewText,
+          /** The client's own reviews of their freelancers (betaU 2.2.0+; not shown: the page copies them). */
+          reviewText: row.clientOwnReviewText,
           /** The screening questions (null: betaU has not read them yet; []: none). */
           screeningQuestions: questionsOf(row.screeningQuestions),
         }
@@ -328,6 +328,7 @@ function scraped(job: UpworkJobInput) {
     clientCompanySize: job.clientCompanySize || null,
     clientAbout: job.context?.about?.trim() || null,
     clientReviewText: job.context?.reviews?.trim() || null,
+    clientOwnReviewText: job.context?.clientReviews?.trim() || null,
   };
 }
 

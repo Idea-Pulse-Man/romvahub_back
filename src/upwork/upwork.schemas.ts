@@ -84,7 +84,8 @@ export const UpworkJobInputSchema = z.object({
    * history (their reviews). Kept on the job (not shown) for Find people and "Copy reviews".
    */
   context: z
-    .object({ about: text(3_000), reviews: text(10_000) })
+    // betaU 2.2.0+: clientReviews = the client's own reviews of their freelancers ("Copy reviews").
+    .object({ about: text(3_000), reviews: text(10_000), clientReviews: text(10_000) })
     .nullish(),
   /**
    * betaU 1.5.0+: the quick find it asked before saving (`POST /quick-find/question`):

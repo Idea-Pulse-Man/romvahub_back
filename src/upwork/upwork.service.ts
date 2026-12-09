@@ -20,7 +20,7 @@ import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
-import { clientKey } from './client-key.js';
+import { linkJob } from './clients.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { contactInEnglish, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
@@ -329,6 +329,7 @@ function scraped(job: UpworkJobInput) {
     clientAbout: job.context?.about?.trim() || null,
     clientReviewText: job.context?.reviews?.trim() || null,
     clientOwnReviewText: job.context?.clientReviews?.trim() || null,
+    clientUpworkId: job.clientUpworkId?.trim() || null,
   };
 }
 
@@ -345,7 +346,7 @@ function known<T extends Record<string, unknown>>(data: T): Partial<T> {
 const isPrismaError = (error: unknown, code: string) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
 
-/** The shared job, made or updated, with its client key up to date. */
+/** The shared job, made or updated, with its client key and client up to date. */
 async function upsertJob(job: UpworkJobInput, betaUVersion: string | null) {
   const data = { ...scraped(job), betaUVersion };
   // Screening questions: a list read now replaces the one known; "none" ([]) only fills a job never read.
@@ -358,9 +359,8 @@ async function upsertJob(job: UpworkJobInput, betaUVersion: string | null) {
   if (questions && !questions.length && row.screeningQuestions === null) {
     row = await prisma.upworkJob.update({ where: { id: row.id }, data: { screeningQuestions: [] } });
   }
-  const key = clientKey(row);
-  if (row.clientKey !== key) await prisma.upworkJob.update({ where: { id: row.id }, data: { clientKey: key } });
-  return row;
+  // Its client (`clients.ts`): what was found for another job of theirs comes onto this one, and the client keeps this job's facts.
+  return linkJob(row);
 }
 
 /** One job of the batch: the shared job, then this user's copy (made, or brought back from the Trash). */

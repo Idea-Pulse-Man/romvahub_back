@@ -1,0 +1,178 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encryptSecret } from '../src/crypto/secret-box.js';
+import { prisma } from '../src/prisma.js';
+import { providers, type Turn } from '../src/ai/web-search/index.js';
+import { quickFind, startLinkedin } from '../src/upwork/linkedin.service.js';
+import { FOUND_BEFORE, NOBODY_BEFORE } from '../src/upwork/clients.js';
+import { createUser, keyOn, type TestUser } from './helpers.js';
+
+/** 2026-12-09, the user: "ban the same client posted job again search… just save the client contact info and city and company". */
+
+async function upworkUser(): Promise<TestUser> {
+  const user = await createUser();
+  await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: 'USER' } });
+  await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
+  return user;
+}
+
+let n = 0;
+function job(overrides: Record<string, unknown> = {}) {
+  n += 1;
+  const id = `~07${String(n).padStart(16, '0')}`;
+  return {
+    upworkId: id,
+    url: `https://www.upwork.com/jobs/${id}`,
+    title: 'React developer',
+    description: 'We build apps for restaurants.',
+    clientName: 'Justin',
+    clientCity: 'Atlanta',
+    clientCountry: 'United States',
+    clientMemberSince: 'Mar 2021',
+    clientUpworkId: '1234567890123456789',
+    ...overrides,
+  };
+}
+
+const answer = (people: unknown[], company: Record<string, unknown> | null = { name: 'Tasty Apps', website: 'tastyapps.com' }) =>
+  JSON.stringify({
+    client_name: 'Justin',
+    ...(company ? { company } : {}),
+    people,
+  });
+const JUSTIN = {
+  name: 'Justin Reed',
+  title: 'CEO',
+  role: 'ceo',
+  company: 'Tasty Apps',
+  location: 'Atlanta',
+  linkedin: 'https://www.linkedin.com/in/justin-reed-1a2b',
+  match: 'strong',
+  reason: 'CEO of the company that posted the job',
+  source: 'https://tastyapps.com/about',
+};
+
+describe('the Upwork client record', () => {
+  let user: TestUser;
+  let questions: Turn[][];
+  let replies: string[];
+
+  beforeEach(async () => {
+    questions = [];
+    replies = [];
+    providers.chatgpt = {
+      ask: async (_key, turns) => {
+        questions.push(turns);
+        return replies.shift() ?? answer([], null);
+      },
+      check: async () => ({}),
+    };
+    user = await upworkUser();
+    await prisma.userServiceKey.create({ data: { userId: user.id, service: 'openai', keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234' } });
+    await keyOn(user.id, 'chatgpt', ['quickFind', 'findPeople', 'contactAi']);
+  });
+  afterEach(() => {
+    delete providers.chatgpt;
+    vi.restoreAllMocks();
+  });
+
+  const save = async (data: Record<string, unknown> = {}) => {
+    const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job(data)] }).expect(200)).body.jobs[0].id as string;
+    return { id, jobId: (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId };
+  };
+  const view = async (id: string) => (await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body;
+  const find = async (jobId: string, input = {}) => (await startLinkedin(user.id, jobId, { ai: 'chatgpt', via: 'api', ...input })).done;
+  const question = async (data: Record<string, unknown>) =>
+    (await user.agent.post('/api/upwork/quick-find/question').send({ job: job(data) }).expect(200)).body;
+
+  it('a new job of the same client gets the people, company and city found before, and no AI is asked again', async () => {
+    replies.push(answer([JUSTIN]));
+    const first = await save();
+    await find(first.jobId);
+    expect(questions).toHaveLength(1);
+    const client = await prisma.upworkClient.findUniqueOrThrow({ where: { upworkId: '1234567890123456789' } });
+    expect(client).toMatchObject({ name: 'Justin', company: 'Tasty Apps', city: 'Atlanta', country: 'United States', peopleStatus: 'found' });
+
+    // Their next job names nobody and no place: Upwork's id of the account is enough.
+    expect(await question({ clientName: null, clientCity: null })).toMatchObject({ ask: null, why: 'known' });
+    const second = await save({ clientName: null, clientCity: null, description: 'Another app.' });
+    const seen = await view(second.id);
+    expect(seen.client).toMatchObject({ name: 'Justin', city: 'Atlanta', company: 'Tasty Apps' });
+    expect(seen.linkedin).toMatchObject({ status: 'found', message: FOUND_BEFORE });
+    expect(seen.people).toEqual([expect.objectContaining({ name: 'Justin Reed', linkedin: 'https://www.linkedin.com/in/justin-reed-1a2b' })]);
+
+    // The quick find after the save and a Find people without "again": nothing asked.
+    await (await quickFind(user.id, second.jobId)).done;
+    await find(second.jobId);
+    expect(questions).toHaveLength(1);
+    // "Search again", clicked: asked.
+    replies.push(answer([JUSTIN]));
+    await find(second.jobId, { again: true });
+    expect(questions).toHaveLength(2);
+  });
+
+  it('nobody found: the next job is not searched either, and its quick-find question says so', async () => {
+    const first = await save({ clientName: null, clientNames: [] });
+    await find(first.jobId);
+    expect(questions).toHaveLength(1);
+    expect(await prisma.upworkClient.findUniqueOrThrow({ where: { upworkId: '1234567890123456789' } })).toMatchObject({ peopleStatus: 'not_found' });
+
+    expect(await question({ clientName: null })).toMatchObject({ ask: null, why: 'nobody' });
+    const second = await save({ clientName: null, clientNames: [] });
+    await (await quickFind(user.id, second.jobId)).done;
+    expect((await view(second.id)).linkedin).toMatchObject({ status: 'not_found', message: NOBODY_BEFORE });
+    expect(questions).toHaveLength(1);
+  });
+
+  it('a watched job skipped for "found nothing" (never saved) notes the client', async () => {
+    await user.agent.post('/api/upwork/quick-find/nobody').send({ job: job({ clientUpworkId: '999', clientName: null }), site: 'gemini' }).expect(200, { noted: true });
+    expect(await question({ clientUpworkId: '999', clientName: null })).toMatchObject({ ask: null, why: 'nobody' });
+    // No Upwork id and no key: nothing to know them by.
+    const none = await user.agent
+      .post('/api/upwork/quick-find/nobody')
+      .send({ job: job({ clientUpworkId: null, clientName: null, clientCity: null, clientCountry: null, clientMemberSince: null }), site: 'gemini' })
+      .expect(200);
+    expect(none.body).toEqual({ noted: false });
+  });
+
+  it('is kept when the client’s jobs are deleted', async () => {
+    replies.push(answer([JUSTIN]));
+    const first = await save();
+    await find(first.jobId);
+    await prisma.upworkJob.deleteMany({});
+    const again = await save({ description: 'A third app.' });
+    expect((await view(again.id)).people).toEqual([expect.objectContaining({ name: 'Justin Reed' })]);
+    expect(questions).toHaveLength(1);
+  });
+
+  it('another Upwork account with the same name, place and join date is another client', async () => {
+    replies.push(answer([JUSTIN]));
+    const first = await save();
+    await find(first.jobId);
+    expect(await question({ clientUpworkId: '555', description: 'Other' })).not.toMatchObject({ why: 'known' });
+    const other = await save({ clientUpworkId: '555', description: 'Other' });
+    expect((await view(other.id)).linkedin.status).not.toBe('found');
+    expect(await prisma.upworkClient.count()).toBe(2);
+  });
+
+  it('jobs without Upwork’s id (an older betaU) are matched by the client key', async () => {
+    replies.push(answer([JUSTIN]));
+    const first = await save({ clientUpworkId: null });
+    await find(first.jobId);
+    const second = await save({ clientUpworkId: null, description: 'Another one' });
+    expect((await view(second.id)).linkedin).toMatchObject({ status: 'found', message: FOUND_BEFORE });
+  });
+
+  it('a contact typed in by hand goes to the client’s next jobs; one saved earlier gets the find when it comes', async () => {
+    const first = await save();
+    const earlier = await save({ description: 'Saved before anything was found.' });
+    await user.agent.put(`/api/upwork/jobs/${first.id}/contact`).send({ companyEmail: 'hello@tastyapps.com', website: 'https://tastyapps.com' }).expect(200);
+    const next = await save({ description: 'Saved after.' });
+    expect((await view(next.id)).contact).toMatchObject({ status: 'found', info: expect.objectContaining({ companyEmail: 'hello@tastyapps.com' }) });
+    expect((await view(earlier.id)).contact).toMatchObject({ status: 'found', info: expect.objectContaining({ companyEmail: 'hello@tastyapps.com' }) });
+
+    // Find people on the first job: the earlier job, never searched, gets the people too.
+    replies.push(answer([JUSTIN]));
+    await find(first.jobId);
+    expect((await view(earlier.id)).linkedin).toMatchObject({ status: 'found', message: FOUND_BEFORE });
+  });
+});

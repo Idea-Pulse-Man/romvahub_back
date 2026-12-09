@@ -410,7 +410,8 @@ describe('the quick find', () => {
       await (await quickFind(user.id, jobId, captured[0]!.extras[jobId]!)).done;
       expect(await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({ clientName: 'Justin', clientCity: 'Atlanta' });
 
-      const failed = rich({ quickFind: { site: 'gemini', failed: 'Gemini did not answer in 5 minutes.' } });
+      // Another client (the first one's people would come from its record: `upwork-clients.test.ts`).
+      const failed = rich({ description: 'A bakery needs a React app.', quickFind: { site: 'gemini', failed: 'Gemini did not answer in 5 minutes.' } });
       const id2 = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [failed] }).expect(200)).body.jobs[0].id as string;
       const jobId2 = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id: id2 } })).jobId;
       await (await quickFind(user.id, jobId2, captured[1]!.extras[jobId2]!)).done;

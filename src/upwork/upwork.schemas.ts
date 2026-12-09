@@ -70,6 +70,8 @@ export const UpworkJobInputSchema = z.object({
   clientHours: z.number().int().min(0).max(1_000_000_000).nullish(),
   clientIndustry: text(100),
   clientCompanySize: text(100),
+  /** betaU 2.3.0+: Upwork's own id of the client's account (`buyer.company.companyId`): the client known again. */
+  clientUpworkId: text(100),
   /**
    * betaU 1.8.5+: the screening questions Upwork asks with a proposal, in order ([]: none).
    * Left out (older betaU, or not read): the ones known stay.
@@ -110,6 +112,8 @@ export const SaveUpworkJobsSchema = z.object({
 export const QuickFindQuestionSchema = z.object({ job: UpworkJobInputSchema });
 /** betaU 2.1.0+: `backup` asks with the key on the quick find's backup (its own AI was busy with another job). */
 export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: z.boolean().optional() });
+/** betaU 2.3.0+: a watch's job skipped because the quick find (`site`) found nothing about its client. */
+export const QuickFindNobodySchema = z.object({ job: UpworkJobInputSchema, site: z.enum(AI_SITE_VALUES) });
 
 export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'skipped']);
 

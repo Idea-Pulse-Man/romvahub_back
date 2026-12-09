@@ -254,6 +254,12 @@ model UpworkJob {
   /// and join date. A contact or people found for another job with the same key are used
   /// again for free. "" when the job does not tell.
   clientKey      String?
+  /// Upwork's own id of the client's account (`buyer.company.companyId`, betaU 2.3.0+): the surest way
+  /// to know the client again, even when a new job of theirs names no company.
+  clientUpworkId String?
+  /// The client (`UpworkClient`): what is known and found about them, kept when their jobs are deleted.
+  clientId       String?       @db.Uuid
+  client         UpworkClient? @relation(fields: [clientId], references: [id], onDelete: SetNull)
 
   /// Find LinkedIn (`upwork/linkedin.service.ts`). Null: never looked. Else `finding`,
   /// `found`, `not_found`, `need_info` or `failed`.
@@ -275,8 +281,52 @@ model UpworkJob {
   aiTasks UpworkAiTask[]
 
   @@index([clientKey])
+  @@index([clientUpworkId])
+  @@index([clientId])
   @@index([createdAt])
   @@map("upwork_jobs")
+}
+
+/// One Upwork client (2026-12-09, the user: "ban the same client posted job again search… just
+/// save the client contact info and city and company"): `upwork/clients.ts`. What their jobs
+/// told and what the searches found, kept when the jobs are deleted. A new job of theirs gets
+/// it all when it is saved, and no AI or contact service is asked about them again by itself
+/// (only "Search again" clicked on romva).
+model UpworkClient {
+  id       String   @id @default(uuid()) @db.Uuid
+  /// Upwork's own id of the client's account (`buyer.company.companyId`).
+  upworkId String?  @unique
+  /// Every client key (`upwork/client-key.ts`) their jobs had: website, company, or name with place.
+  keys     String[] @default([])
+
+  name        String?
+  names       String[] @default([])
+  company     String?
+  city        String?
+  country     String?
+  memberSince String?
+  industry    String?
+  companySize String?
+
+  /// Find people's last result for them: the people (`UpworkPerson[]`), `found` or `not_found`.
+  people         Json?
+  peopleStatus   String?
+  peopleMessage  String?
+  peopleBy       String?
+  peopleAt       DateTime?
+  /// The client's own contact (`UpworkContact`): website, company email, phone, LinkedIn.
+  contact        Json?
+  contactStatus  String?
+  contactBy      String?
+  contactAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  jobs UpworkJob[]
+
+  @@index([keys], type: Gin)
+  @@map("upwork_clients")
 }
 
 /// One user's Upwork job: their own status, notes and Trash for a shared

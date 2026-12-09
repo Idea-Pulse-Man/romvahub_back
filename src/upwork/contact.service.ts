@@ -73,12 +73,14 @@ import {
   type SignalhireLead,
 } from './contact-sources.js';
 import { clientKey } from './client-key.js';
+import { sameAccount } from './clients.js';
 import { countryCode } from './countries.js';
 import {
   GUESS_REASON,
   NO_CONTACT,
   byText,
   isRunning,
+  jobWritten,
   peopleJson,
   peopleOf,
   samePerson,
@@ -1483,6 +1485,8 @@ export async function endContact(
       where: { id: target.jobId, contactStatus: 'finding', contactAt: new Date(target.at) },
       data,
     });
+    // The client keeps the contact found (`clients.ts`).
+    if (count === 1) await jobWritten(target.jobId);
     return count === 1;
   }
   return withJobLock(target.jobId, async (tx, job) => {
@@ -1742,19 +1746,26 @@ async function runService(
 
     // Another job of this client: what was found there, at no cost (the job's own contact only).
     const key = job.clientKey || clientKey(job);
-    if (!person && !again && key && !reachable(before)) {
-      const other = await prisma.upworkJob.findFirst({
-        where: {
-          clientKey: key,
-          contactStatus: 'found',
-          contactAt: { gt: new Date(Date.now() - REUSE_MS) },
-          id: { not: target.jobId },
-          contact: { path: ['mode'], equals: 'easy' },
-        },
-        orderBy: { contactAt: 'desc' },
-        select: { contact: true },
-      });
-      const known = savedContact(other?.contact ?? null);
+    if (!person && !again && (key || job.clientId) && !reachable(before)) {
+      // The client's record first (`clients.ts`, kept for good), else another job of the last 90 days.
+      const client = job.clientId ? await prisma.upworkClient.findUnique({ where: { id: job.clientId }, select: { contact: true, contactStatus: true } }) : null;
+      const fromClient = client?.contactStatus === 'found' && reachable(savedContact(client.contact)) ? client.contact : null;
+      const other =
+        fromClient || !key
+          ? null
+          : await prisma.upworkJob.findFirst({
+              where: {
+                clientKey: key,
+                contactStatus: 'found',
+                contactAt: { gt: new Date(Date.now() - REUSE_MS) },
+                id: { not: target.jobId },
+                contact: { path: ['mode'], equals: 'easy' },
+                ...sameAccount(job.clientUpworkId),
+              },
+              orderBy: { contactAt: 'desc' },
+              select: { contact: true },
+            });
+      const known = savedContact(fromClient ?? other?.contact ?? null);
       if (known) {
         search.contact = { ...known, sources: [...known.sources], mode: 'easy' };
         if (nothingToAdd(service, search.contact)) {
@@ -1764,7 +1775,7 @@ async function runService(
             by: service,
             contact: keepManual(before, search.contact),
           });
-          await prisma.upworkJob.update({ where: { id: target.jobId }, data: { clientKey: key } });
+          if (key) await prisma.upworkJob.update({ where: { id: target.jobId }, data: { clientKey: key } });
           await searchEnded(userId, target.jobId, 'contact', 'found');
           return;
         }
@@ -1876,6 +1887,7 @@ export async function saveContact(jobId: string, input: SaveContactInput): Promi
       contactAt: empty ? null : new Date(),
     },
   });
+  await jobWritten(jobId);
 }
 
 /** One person's contact, typed in by hand (email, phone, LinkedIn, title). */

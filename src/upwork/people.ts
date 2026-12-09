@@ -462,10 +462,19 @@ type Tx = Prisma.TransactionClient;
 type JobRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkJob.findUnique>>>;
 
 /** Runs `work` with the job's row locked: what it reads is what it changes. */
-export function withJobLock<T>(jobId: string, work: (tx: Tx, job: JobRow) => Promise<T>): Promise<T> {
-  return prisma.$transaction(async (tx) => {
+export async function withJobLock<T>(jobId: string, work: (tx: Tx, job: JobRow) => Promise<T>): Promise<T> {
+  const result = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM upwork_jobs WHERE id = ${jobId}::uuid FOR UPDATE`;
     const job = await tx.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
     return work(tx, job);
   });
+  await jobWritten(jobId);
+  return result;
+}
+
+/** After a job's people or contact changed: its client keeps them (`clients.ts` sets it). */
+export const jobWriteHooks: { written?: (jobId: string) => Promise<void> } = {};
+
+export async function jobWritten(jobId: string): Promise<void> {
+  await jobWriteHooks.written?.(jobId).catch(() => undefined);
 }

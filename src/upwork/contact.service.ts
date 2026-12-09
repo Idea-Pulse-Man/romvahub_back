@@ -1197,14 +1197,19 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
         return;
       }
       const problemsBefore = search.problems.length;
-      const ask = (linkedin: string | null) =>
+      const ask = (linkedin: string | null, linkedinOnly = false) =>
         attempt(search, userId, 'prospeo', (key) =>
-          prospeoPerson(key, { name: who ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin }, search.key?.finds ?? 'email'),
+          prospeoPerson(key, { name: who ?? search.lookup.name ?? '', domain: where.domain, company: where.company, linkedin, linkedinOnly }, search.key?.finds ?? 'email'),
         );
       const byLinkedin = Boolean(c.linkedin);
       // Prospeo looks again now: its old doubt, if any, goes.
       c.warning = null;
+      // 1. The LinkedIn with the full name and the website (all three when known), else 2. the LinkedIn alone.
       let person = await ask(c.linkedin);
+      // All three missed (a website the person has left can spoil it): 2. the LinkedIn alone. A miss costs no credit.
+      if (byLinkedin && !person && search.problems.length === problemsBefore && isFullName(who) && where.domain) {
+        person = await ask(c.linkedin, true);
+      }
       let byName = false;
       const at = where.company ?? where.domain;
       // The LinkedIn unknown to Prospeo: the full name at the job's company instead (no match costs nothing).

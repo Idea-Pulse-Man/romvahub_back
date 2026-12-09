@@ -282,8 +282,9 @@ export interface ProspeoExtra {
  * only a person with a mobile (Prospeo's only_verified_mobile), 10 credits, the
  * email free with it; no mobile: NO_MATCH, nothing spent. 0 when not found.
  *
- * Asked with the person's LinkedIn alone when it is known (Prospeo needs nothing
- * else, and a company name that is off would only spoil the match); otherwise the
+ * Asked with the person's LinkedIn when it is known: with the full name and the
+ * website too when both are known (Prospeo's best match), else alone (a company
+ * name that is off would only spoil it); otherwise the
  * full name with the website, or the company name when there is no website (real
  * answers, 2026-12-08: a name with the company matches when Prospeo has the person
  * there; its people search, by name, then looks at the company by its name too).
@@ -297,14 +298,21 @@ export async function prospeoPerson(
     linkedin: string | null;
     /** One Prospeo's people search found (`prospeoSearch`): all it needs. */
     personId?: string | null;
+    /** The LinkedIn alone, even with a full name and a website known (the ask after a miss with all three). */
+    linkedinOnly?: boolean;
   },
   finds: 'email' | 'phone' = 'email',
 ): Promise<(FoundPerson & ProspeoExtra) | null> {
   // One request each time: Prospeo's Free plan allows 50 a day, a miss included (real answer, 2026-12-08).
+  // Prospeo's best inputs (user's table, 2026-12-09): 1. LinkedIn + full name + website (very high), 2. LinkedIn only
+  // (high), 3. full name + website (high), 4. full name + company name (moderate to high).
+  const fullName = who.name.trim().split(/\s+/).length >= 2;
   const data = who.personId
     ? { person_id: who.personId }
     : who.linkedin
-      ? { linkedin_url: who.linkedin }
+      ? fullName && who.domain && !who.linkedinOnly
+        ? { linkedin_url: who.linkedin, full_name: who.name.trim(), company_website: rootDomain(who.domain) }
+        : { linkedin_url: who.linkedin }
       : { full_name: who.name, ...(who.domain ? { company_website: rootDomain(who.domain) } : who.company ? { company_name: who.company } : {}) };
   const { body } = await prospeoCall(
     key,

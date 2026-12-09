@@ -7,6 +7,7 @@ import { companyByDomain, companyInTitle, goodEmail, goodPhone, linkedinUrl, lin
 import { icypeasWait, markdownToHtml, prospeoPace, signalhireWait, web } from '../src/upwork/contact-sources.js';
 import { signalhireAddress } from '../src/upwork/signalhire-callback.js';
 import { nearness, sizeClass, startContact, type StartContactInput } from '../src/upwork/contact.service.js';
+import { countryCode } from '../src/upwork/countries.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
 
 // No network: the client's website is this map, the services are `answers`.
@@ -192,6 +193,26 @@ describe('Prospeo: places and company sizes', () => {
     expect(nearness(at('London', null, 'United Kingdom'), at(null, null, 'UK'))).toBe(1);
     expect(nearness(at('Paris', null, 'France'), at('Paris', 'Texas', 'United States'))).toBe(-1);
     expect(nearness(at(null, null, null), at('Paris', null, 'France'))).toBe(0);
+  });
+
+  it('takes Upwork’s three letters for the countries they are: GBR is the United Kingdom (real jobs, 2026-12-09)', () => {
+    expect(countryCode('GBR')).toBe('GB');
+    expect(countryCode('United Kingdom')).toBe('GB');
+    expect(countryCode('England')).toBe('GB');
+    expect(countryCode('UK')).toBe('GB');
+    expect(countryCode('AUS')).toBe('AU');
+    expect(countryCode('POL')).toBe('PL');
+    expect(countryCode('CAN')).toBe('CA');
+    expect(countryCode('USA')).toBe('US');
+    expect(countryCode('Macedonia')).toBe('MK');
+    expect(countryCode('U Arab')).toBe('AE');
+    expect(countryCode('Saint Kitts and Nevis')).toBe(countryCode('St. Kitts & Nevis'));
+    expect(countryCode('Ontario')).toBeNull();
+    const at = (city: string | null, state: string | null, country: string | null) => ({ city, state, country });
+    expect(nearness(at('London', 'England', 'United Kingdom'), at('London', null, 'GBR'))).toBe(3);
+    expect(nearness(at('Brisbane', 'Queensland', 'Australia'), at('Sydney', null, 'AUS'))).toBe(1);
+    expect(nearness(at('Warsaw', null, 'Poland'), at('Gliwice', null, 'POL'))).toBe(1);
+    expect(nearness(at('Toronto', 'Ontario', 'Canada'), at(null, null, 'USA'))).toBe(-1);
   });
 });
 
@@ -675,9 +696,9 @@ describe('Find contact info', () => {
       const { id, jobId } = await setUp([benjamin]);
       prospeo(null, { error: false, results: [lead('p-cto', 'Marc Roy', 'CTO'), lead('p-ben', 'Benjamin Desmarez', 'Co-Founder & CEO', 'Kohabit', 'https://www.linkedin.com/in/bdesmarez')] }, { 'p-ben': 'benjamin@kohabit.ca' });
       const found = await findFor(id, jobId, 'ben');
-      // By the name there first (Prospeo's name filter), whatever their role.
+      // Everyone there first (a small company: one page holds them all), the name among them, whatever their role.
       expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/enrich-person']);
-      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } }, person_name: { include: ['Benjamin Desmarez', 'Ben Desmarez'] } } });
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } } } });
       expect(calls[2]!.body).toEqual({ data: { person_id: 'p-ben' } });
       expect(found).toMatchObject({
         status: 'found',
@@ -695,10 +716,10 @@ describe('Find contact info', () => {
       const third = await setUp([benjamin]);
       prospeo(null, { error: false, results: [lead('p-cto', 'Marc Roy', 'CTO')] }, { 'p-cto': 'marc@kohabit.ca' });
       const none = await findFor(third.id, third.jobId, 'ben');
-      // Not there by the name: everyone there (a small company: one page holds them all), then the name alone, near the client.
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person']);
-      expect(calls[2]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } } } });
-      expect(calls[3]!.body).toEqual({ page: 1, filters: { person_name: { include: ['Benjamin Desmarez', 'Ben Desmarez'] } } });
+      // Not among everyone there (all of them on one page): no search there by the name, the name alone near the client.
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person']);
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Kohabit'] } } } });
+      expect(calls[2]!.body).toEqual({ page: 1, filters: { person_name: { include: ['Benjamin Desmarez', 'Ben Desmarez'] } } });
       expect(none.message).toContain('Prospeo’s people search at Kohabit (Founder) found 1, none named Benjamin. Prospeo has no other record of Benjamin Desmarez.');
     });
 
@@ -714,8 +735,8 @@ describe('Find contact info', () => {
         { 'p-r': 'robin@wowhouse.studio' },
       );
       const found = await findFor(id, jobId, 'robin');
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/search-person', '/enrich-person']);
-      expect(calls[4]!.body).toEqual({ data: { person_id: 'p-r' } });
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/enrich-person']);
+      expect(calls[3]!.body).toEqual({ data: { person_id: 'p-r' } });
       expect(found).toMatchObject({ status: 'found', info: { email: 'robin@wowhouse.studio', warning: null } });
       expect(found.message).toContain('Prospeo has no match for this LinkedIn, nor for Robin Sisk at Wow House Studio.');
       expect(found.message).toContain('found Robin Neuss, Founder (the same LinkedIn; the name is Robin Neuss now).');
@@ -732,7 +753,7 @@ describe('Find contact info', () => {
       prospeo(null, { error: false, results: [gated('p-r', 'Robin', 'S.'), gated('p-j', 'Jonah', 'N.')] }, {});
       const contact = await findFor(id, jobId, 'robin');
       // The search says UNAVAILABLE: no lookup by its id (nothing to get); her other records by the name alone.
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/search-person', '/search-person']);
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/enrich-person', '/search-person', '/search-person']);
       // Her LinkedIn was known already: no email added.
       expect(contact.info.email).toBeNull();
       expect(contact.message).toContain('found Robin S., but Prospeo has no email for them (its search says email: UNAVAILABLE).');
@@ -777,11 +798,19 @@ describe('Find contact info', () => {
 
     it('short first names: "Mike Lancia" is asked as "Michael Lancia" too, and taken as the same person (2026-12-08)', async () => {
       const mike = { ...benjamin, id: 'mike', name: 'Mike Lancia', title: null, company: 'Zyntra' };
-      const { id, jobId } = await setUp([mike], { clientCompany: 'Zyntra', clientName: 'Mike' });
+      // A big company: its people take many pages, so the name first.
+      const { id, jobId } = await setUp([mike], { clientCompany: 'Zyntra', clientName: 'Mike', clientCompanySize: 'Large company (1,000+ people)' });
       prospeo(null, { error: false, results: [lead('p-m', 'Michael Lancia', 'Founder', 'Zyntra')] }, { 'p-m': 'michael@zyntra.ca' });
       const found = await findFor(id, jobId, 'mike');
       expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Zyntra'] } }, person_name: { include: ['Mike Lancia', 'Michael Lancia'] } } });
       expect(found.info).toMatchObject({ email: 'michael@zyntra.ca', warning: null });
+
+      // A small one: everyone there, "Michael Lancia" among them is "Mike Lancia" (one search).
+      const small = await setUp([mike], { clientCompany: 'Zyntra', clientName: 'Mike' });
+      prospeo(null, { error: false, results: [lead('p-m', 'Michael Lancia', 'Founder', 'Zyntra')] }, { 'p-m': 'michael@zyntra.ca' });
+      const same = await findFor(small.id, small.jobId, 'mike');
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/enrich-person']);
+      expect(same.info).toMatchObject({ email: 'michael@zyntra.ca', warning: null });
     });
 
     it('an "Owner" of a company of hundreds is not its owner: the chief with a verified email is taken (Intercom, 2026-12-08)', async () => {
@@ -820,10 +849,11 @@ describe('Find contact info', () => {
         return no('NO_MATCH');
       });
       const found = await findFor(id, jobId, null);
-      // The poster by name first (one request: the website), then the searches: at the website, then by the company's name.
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person', '/enrich-person']);
+      // The poster by name first (one request: the website), then everyone at the website (nobody), then everyone by the company's name.
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/enrich-person']);
       expect(calls[0]!.body).toEqual({ data: { full_name: 'Nick Bawadi', company_website: 'mvphomeinspections.com' } });
-      expect(calls[3]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['MVP Home Inspections'] } }, person_name: { include: ['Nick Bawadi', 'Nicholas Bawadi'] } } });
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { websites: { include: ['mvphomeinspections.com'] } } } });
+      expect(calls[2]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['MVP Home Inspections'] } } } });
       expect(found.info).toMatchObject({ name: 'Nick Bawadi', email: 'nick@mvphomeinspections.com', sure: false });
       expect(found.message).toContain('Prospeo’s people search at the name MVP Home Inspections (it has no company with the website mvphomeinspections.com) found Nick Bawadi');
     });
@@ -961,11 +991,11 @@ describe('Find contact info', () => {
         { tb: 'nash@targetbay.com' },
       );
       const found = await findFor(id, jobId, 'nash');
-      // The name there, everyone there (Factual Minds is small), then the name alone, anywhere.
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person', '/enrich-person']);
-      expect(calls[2]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Factual Minds'] } } } });
-      expect(calls[3]!.body).toEqual({ page: 1, filters: { person_name: { include: ['Nash Ogden'] } } });
-      expect(calls[4]!.body).toEqual({ data: { person_id: 'tb' } });
+      // Everyone there (Factual Minds is small: one page, Nash not among them), then the name alone, anywhere.
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/enrich-person']);
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Factual Minds'] } } } });
+      expect(calls[2]!.body).toEqual({ page: 1, filters: { person_name: { include: ['Nash Ogden'] } } });
+      expect(calls[3]!.body).toEqual({ data: { person_id: 'tb' } });
       expect(found).toMatchObject({ status: 'found', info: { email: 'nash@targetbay.com', linkedin: 'https://www.linkedin.com/in/nashogden', sure: false } });
       expect(found.info.warning).toBe(
         'Possible match: Prospeo has nobody named Nash Ogden at Factual Minds. Prospeo has Nash Ogden (Co-founder, TargetBay) with an email: the same name, and TargetBay is in Sandy Springs, like Factual Minds. It may be another person.',
@@ -990,8 +1020,8 @@ describe('Find contact info', () => {
         },
       );
       const viaCompany = await findFor(bare.id, bare.jobId, 'nash');
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-company', '/search-person', '/enrich-person']);
-      expect(calls[3]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Factual Minds'] } } } });
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-company', '/search-person', '/enrich-person']);
+      expect(calls[2]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['Factual Minds'] } } } });
       expect(viaCompany.info).toMatchObject({ email: 'nash@targetbay.com', sure: false });
       expect(viaCompany.info.warning).toContain('the same name, and TargetBay is in Sandy Springs, like Factual Minds.');
     });
@@ -1043,9 +1073,9 @@ describe('Find contact info', () => {
         { total: 60, places: [{ name: 'Providence, Rhode Island', type: 'CITY' }, { name: 'Providence, Kentucky', type: 'CITY' }, { name: 'Rhode Island, United States', type: 'STATE' }] },
       );
       const found = await findFor(id, jobId, 'ml');
-      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person', '/search-suggestions', '/search-person', '/enrich-person']);
-      expect(calls[4]!.body).toEqual({ location_search: 'Providence' });
-      expect(calls[5]!.body).toEqual({
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-suggestions', '/search-person', '/enrich-person']);
+      expect(calls[3]!.body).toEqual({ location_search: 'Providence' });
+      expect(calls[4]!.body).toEqual({
         page: 1,
         filters: { person_name: { include: ['Michael Lancia', 'Mike Lancia'] }, person_location_search: { include: ['Providence, Rhode Island', 'Providence, Kentucky'] } },
       });
@@ -1053,6 +1083,137 @@ describe('Find contact info', () => {
       expect(found.info.warning).toContain('Prospeo has Michael Lancia (President, Ocean State Hearing) with an email: the same name, and they are in Providence, like the client on Upwork.');
       // Prospeo's ZYNTRA (Brazil) is said to be maybe another company, and its place is not taken for the client's Zyntra.
       expect(found.message).toContain('Prospeo’s ZYNTRA is in Brazil, the client in United States: it may be another company.');
+    });
+
+    it('a company Prospeo does not know: one search at its website and one by its name, then the name alone; GBR is the United Kingdom (real jobs, 2026-12-09)', async () => {
+      const { id, jobId } = await setUp([card('nasir', 'Nasir Raza', 'ZENTIQ Group Limited')], {
+        clientName: 'Nasir Raza', clientCompany: 'ZENTIQ Group Limited', clientCity: 'London', clientCountry: 'GBR', description: 'About us: https://zentiqenergy.com/',
+      });
+      people(
+        [
+          { id: 'in', name: 'Nasir Raza', title: 'Technical Lead', company: 'Wipro', site: 'wipro.com', city: 'Dadri', state: 'Uttar Pradesh', country: 'India' },
+          { id: 'ldn', name: 'Nasir Raza', title: 'Analyst', company: 'Barclays', site: 'barclays.com', city: 'London', state: 'England', country: 'United Kingdom' },
+        ],
+        { ldn: 'nasir@barclays.com', in: 'nasir@wipro.com' },
+      );
+      const found = await findFor(id, jobId, 'nasir');
+      // Asked the old way: the name and everyone, at the website and by the name (4 of the 50 searches a day).
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person', '/enrich-person']);
+      expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { websites: { include: ['zentiqenergy.com'] } } } });
+      expect(calls[2]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['ZENTIQ Group Limited'] } } } });
+      expect(calls[4]!.body).toEqual({ data: { person_id: 'ldn' } });
+      // London, United Kingdom is the client's London, GBR: not another country.
+      expect(found.info).toMatchObject({ email: 'nasir@barclays.com', sure: false });
+      expect(found.info.warning).toContain('the same name, and they are in London, like the client on Upwork.');
+    });
+
+    it('another company of that name (another website): one search by the name, nothing more asked about it (Powerhouse, real job, 2026-12-09)', async () => {
+      const { id, jobId } = await setUp([card('sj', 'Shayan Nafisi', 'PowerHouse')], {
+        clientName: 'Shayan', clientCompany: 'PowerHouse', clientCity: 'San Jose', clientCountry: 'United States', description: 'About us: https://powerhouse.center/',
+      });
+      const staff = Array.from({ length: 30 }, (_, i): Row => ({
+        id: `pw${i}`, name: `Worker Number${i}`, title: i === 0 ? 'Chief Executive Officer' : 'Project Manager', company: 'Powerhouse', site: 'powerhousenow.com', city: 'Crowley', state: 'Texas',
+      }));
+      people(staff, { pw0: 'ceo@powerhousenow.com' });
+      const found = await findFor(id, jobId, 'sj');
+      // Everyone at the website (nobody), everyone by the name (all of another website: stop), the name alone (nobody).
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person']);
+      expect(found.info.email).toBeNull();
+      expect(found.message).toContain('Prospeo’s people search at PowerHouse found nobody.');
+    });
+
+    it('the same name at the client’s company under another website ending: taken before any place, and said why (Jenny Niemela, real job, 2026-12-09)', async () => {
+      const { id, jobId } = await setUp([card('jn', 'Jenny Niemela', 'Yes Creative Change')], {
+        clientName: 'Jenny', clientCompany: 'Yes Creative Change', clientCity: 'White Bear Lake', clientCountry: 'United States', description: 'About us: https://yescreativechange.org/',
+      });
+      people(
+        [
+          { id: 'cc', name: 'Jenny Niemela', title: 'Founder', company: 'Creative CareTech', site: 'yescreativechange.com', city: 'St Paul', state: 'Minnesota' },
+          { id: 'dc', name: 'Jenny Niemela', title: 'Safety Leader', company: 'Niemela Design & Construction', site: 'niemeladc.com', city: 'Cokato Township', state: 'Minnesota' },
+          { id: 'au', name: 'Jenny Niemela', title: 'Registered Nurse', company: 'Health Australia', site: 'svha.org.au', city: 'Sydney', state: 'New South Wales', country: 'Australia' },
+        ],
+        { cc: 'jenny@yescreativechange.com', dc: 'jenny@niemeladc.com' },
+      );
+      const found = await findFor(id, jobId, 'jn');
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person', '/enrich-person']);
+      expect(calls[4]!.body).toEqual({ data: { person_id: 'cc' } });
+      expect(found.info).toMatchObject({ email: 'jenny@yescreativechange.com', sure: false });
+      expect(found.info.warning).toBe(
+        'Possible match: Prospeo has nobody named Jenny Niemela at Yes Creative Change. Prospeo has Jenny Niemela (Founder, Creative CareTech) with an email: the same name, at yescreativechange.com, like the client’s yescreativechange.org, in St Paul, Minnesota, United States. It may be another person.',
+      );
+      expect(found.message).toContain('By the name alone, Prospeo found Jenny Niemela (Founder, Creative CareTech) at yescreativechange.com, in St Paul, Minnesota, United States.');
+    });
+
+    it('many of that name and none in the city: one in the same state on the first page is not taken (David Goldman, real job, 2026-12-09)', async () => {
+      const { id, jobId } = await setUp([card('dg', 'David Goldman', 'Maxxed Agents')], {
+        clientName: 'David Goldman', clientCompany: 'Maxxed Agents', clientCity: 'Tampa', clientCountry: 'United States', description: 'About us: https://maxxedagents.com/',
+      });
+      people(
+        [
+          { id: 'mx', name: 'David Goldman', title: 'Founder', company: 'Maxxed Agents', site: 'maxxedagents.com', city: 'Tampa', state: 'Florida', email: 'UNAVAILABLE' },
+          { id: 'lm', name: 'David Goldman', title: 'Chief Medical Officer', company: 'AdventHealth', site: 'adventhealth.com', city: 'Lake Mary', state: 'Florida' },
+          { id: 'ny', name: 'David Goldman', title: 'Executive Editor', company: 'CNN', site: 'cnn.com', city: 'Manhattan', state: 'New York' },
+        ],
+        { lm: 'david.goldman@adventhealth.com' },
+        { total: 127, places: [{ name: 'Tampa, Florida', type: 'CITY' }] },
+      );
+      const found = await findFor(id, jobId, 'dg');
+      // His record at Maxxed Agents has no email; 127 of the name; in Tampa only him.
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-suggestions', '/search-person']);
+      expect(found.info.email).toBeNull();
+      expect(found.message).toContain('Prospeo has 2 other people named David Goldman, none in Tampa with an email.');
+    });
+
+    it('a LinkedIn that may be someone else’s (another surname, another country): said, its job title not taken, their own name looked for (real job, 2026-12-09)', async () => {
+      const li = 'https://www.linkedin.com/in/isabellefps';
+      const { id, jobId } = await setUp([{ ...card('isa', 'Isabelle Da Silva', null, li), location: 'Winter Garden, United States' }], {
+        clientName: 'Isabelle', clientCompany: null, clientCity: 'Winter Garden', clientCountry: 'United States', description: 'Booking app.',
+      });
+      people(
+        [{ id: 'fps', name: 'Isabelle Fps', title: 'Gerente de operações de TI', company: 'EZOps Cloud', site: 'ezops.cloud', city: 'Rio de Janeiro', state: 'Rio de Janeiro', country: 'Brazil', email: 'UNAVAILABLE', linkedin: li }],
+        {},
+      );
+      const found = await findFor(id, jobId, 'isa');
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person']);
+      expect((calls[1]!.body as { filters: { person_name: { include: string[] } } }).filters.person_name.include).toContain('Isabelle Da Silva');
+      expect(found.info).toMatchObject({ name: 'Isabelle Da Silva', title: null, email: null });
+      expect(found.info.warning).toBe(
+        'Prospeo says this LinkedIn is Isabelle Fps, Gerente de operações de TI at EZOps Cloud, in Rio de Janeiro, Brazil: another name than Isabelle Da Silva, and another country than the client (United States). It may be another person.',
+      );
+    });
+
+    it('them by their LinkedIn, the email at the company Prospeo says they work at now: said on the card (RadBytes, real job, 2026-12-09)', async () => {
+      const li = 'https://www.linkedin.com/in/paymonzo';
+      const { id, jobId } = await setUp(
+        [{ ...card('pz', 'Dr Paymon Ashley Zomorodian', 'RadBytes Ltd', li), title: 'Consultant Radiologist and Co-founder', location: 'Liverpool, England, United Kingdom' }],
+        { clientName: null, clientCompany: 'RADBYTES LTD', clientCity: 'London', clientCountry: 'United Kingdom', description: 'About us: https://radbytes.org/' },
+      );
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        const path = new URL(input).pathname;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { data?: Record<string, string> };
+        if (path === '/account-information') return new Response('{}', { status: 200 });
+        calls.push({ path, body: body as Record<string, unknown> });
+        if (path !== '/enrich-person' || body.data?.['linkedin_url'] !== li) return new Response(JSON.stringify({ error: true, error_code: 'NO_MATCH' }), { status: 400 });
+        return new Response(
+          JSON.stringify({
+            error: false,
+            person: {
+              person_id: 'pz', full_name: 'Paymon Zomorodian', current_job_title: 'Radiologist', linkedin_url: li,
+              email: { status: 'VERIFIED', revealed: true, email: 'paymon.zomorodian@merseywestlancs.nhs.uk' },
+              job_history: [{ company_name: 'Mersey and West Lancashire Teaching Hospitals NHS Trust', current: true }, { company_name: 'RadBytes', current: true }],
+              location: { city: 'Liverpool', state: 'England', country: 'United Kingdom' },
+            },
+            company: { name: 'Mersey and West Lancashire Teaching Hospitals NHS Trust', domain: 'merseywestlancs.nhs.uk', website: 'https://merseywestlancs.nhs.uk' },
+          }),
+          { status: 200 },
+        );
+      });
+      const found = await findFor(id, jobId, 'pz');
+      expect(calls.map((c) => c.path)).toEqual(['/enrich-person']);
+      expect(found.info).toMatchObject({ email: 'paymon.zomorodian@merseywestlancs.nhs.uk', warning: null });
+      expect(found.message).toContain(
+        'The email Prospeo has for Paymon Zomorodian is at Mersey and West Lancashire Teaching Hospitals NHS Trust (merseywestlancs.nhs.uk), where Prospeo says they work now, not at RADBYTES LTD.',
+      );
     });
 
     it('a small company whose people have no seniority tag: everyone there, the founder by the title (FacilityOps, 2026-12-08)', async () => {

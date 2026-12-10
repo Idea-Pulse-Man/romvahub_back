@@ -329,6 +329,60 @@ describe('Find contact info', () => {
     expect(contact.info).toMatchObject({ name: 'Jane Doe', linkedin: 'https://www.linkedin.com/in/janedoe', email: 'jane@appsbuiltwithai.com', sources: ['Icypeas'] });
   });
 
+  it('Icypeas with only a LinkedIn: reads it, then asks for the email at the employer’s website it names', async () => {
+    await giveKey(user.id, 'icypeas');
+    const linkedin = 'https://www.linkedin.com/in/darnellcameron';
+    const id = await addJob({ description: 'Fix my app.', clientName: 'Cameron' });
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ linkedin }).expect(200);
+    answers['app.icypeas.com/api/scrape/profile'] = {
+      body: {
+        success: true,
+        status: 'FOUND',
+        result: {
+          firstname: 'Darnell',
+          lastname: 'Cameron',
+          headline: 'Sales manager',
+          url: linkedin,
+          worksFor: [
+            { name: 'IcyPace', jobTitle: 'Sales Manager', endDate: '0000-01-01T00:00:00.000Z', company: { name: 'IcyPace', website: 'https://www.icypace.com' } },
+            { name: 'Old Co', jobTitle: 'Rep', endDate: '2020-01-01T00:00:00.000Z', company: { name: 'Old Co', website: 'https://oldco.com' } },
+          ],
+        },
+      },
+    };
+    answers['app.icypeas.com/api/email-search'] = { body: { success: true, item: { _id: 'abc', status: 'NONE' } } };
+    answers['app.icypeas.com/api/bulk-single-searchs/read'] = {
+      body: { success: true, items: [{ status: 'FOUND', results: { emails: [{ email: 'darnell@icypace.com', certainty: 'ultra_sure' }] } }] },
+    };
+    const contact = await find(id, { service: 'icypeas' });
+    expect(asked).toEqual(['app.icypeas.com/api/scrape/profile', 'app.icypeas.com/api/email-search', 'app.icypeas.com/api/bulk-single-searchs/read']);
+    expect(sent['app.icypeas.com/api/email-search']).toEqual({ firstname: 'Darnell', lastname: 'Cameron', domainOrCompany: 'icypace.com' });
+    expect(contact.info).toMatchObject({ name: 'Darnell Cameron', title: 'Sales Manager', linkedin, email: 'darnell@icypace.com', sources: expect.arrayContaining(['Icypeas']) });
+    expect(contact.message).toContain('Icypeas read this LinkedIn: Darnell Cameron at IcyPace, no email on it. Icypeas found darnell@icypace.com for Darnell Cameron at icypace.com.');
+  });
+
+  it('Icypeas: an email on the LinkedIn itself ends the search', async () => {
+    await giveKey(user.id, 'icypeas');
+    const linkedin = 'https://www.linkedin.com/in/darnellcameron';
+    const id = await addJob({ description: 'Fix my app.', clientName: 'Cameron' });
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ linkedin }).expect(200);
+    answers['app.icypeas.com/api/scrape/profile'] = {
+      body: { success: true, status: 'FOUND', result: { firstname: 'Darnell', lastname: 'Cameron', linkedinEmail: 'Darnell@IcyPace.com', ContactInfo: { phoneNumber: '+1 410 555 0134' }, worksFor: [] } },
+    };
+    const contact = await find(id, { service: 'icypeas' });
+    expect(asked).toEqual(['app.icypeas.com/api/scrape/profile']);
+    expect(contact.info).toMatchObject({ name: 'Darnell Cameron', email: 'darnell@icypace.com', phone: '+1 410 555 0134', linkedin });
+
+    // Not known to Icypeas, and nothing else to look with: said.
+    asked = [];
+    const other = await addJob({ description: 'Fix my web app.', clientName: 'Cameron' });
+    await user.agent.put(`/api/upwork/jobs/${other}/contact`).send({ linkedin: 'https://www.linkedin.com/in/nobody-here' }).expect(200);
+    answers['app.icypeas.com/api/scrape/profile'] = { body: { success: true, status: 'NOT_FOUND', result: null } };
+    const none = await find(other, { service: 'icypeas' });
+    expect(asked).toEqual(['app.icypeas.com/api/scrape/profile']);
+    expect(none.message).toContain('Icypeas does not know this LinkedIn.');
+  });
+
   it('goes on with the next key of the service when one is out of credits or busy (several keys, 2026-12-07)', async () => {
     const a = await giveKey(user.id, 'prospeo', 'prospeo-key-AAAA');
     const b = await prisma.userServiceKey.create({ data: { userId: user.id, service: 'prospeo', keyEncrypted: encryptSecret('prospeo-key-BBBB'), last4: 'BBBB', position: 1 } });

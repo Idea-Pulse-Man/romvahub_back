@@ -55,6 +55,7 @@ import {
   hunterCompany,
   hunterEmail,
   icypeasEmail,
+  icypeasProfile,
   icypeasPeople,
   prospeoCompanies,
   prospeoPerson,
@@ -477,6 +478,8 @@ function missing(service: ContactService, search: Search, where: { domain: strin
     return where.domain || where.company ? null : 'SignalHire needs the person’s LinkedIn, or the company or its website.';
   }
   if (service === 'tavily') return where.company || isFullName(name) ? null : 'Tavily needs the client’s company or a full name.';
+  // Icypeas reads a LinkedIn alone (user, 2026-12-09): who it is and where they work, then their email there.
+  if (service === 'icypeas' && c.linkedin) return null;
   return where.domain || where.company ? null : `${SERVICE_NAMES[service]} needs the client’s company or website. Add it with the pencil.`;
 }
 
@@ -1175,31 +1178,66 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       return signalhireStep(search, userId, where);
     case 'icypeas': {
       let who = name;
+      // The LinkedIn alone first (user, 2026-12-09): who it is, where they work, any email or phone on it.
+      let read = '';
+      const asks: string[] = [];
+      if (c.linkedin) {
+        const linkedin = c.linkedin;
+        const before = search.problems.length;
+        const profile = await attempt(search, userId, 'icypeas', (key) => icypeasProfile(key, linkedin));
+        if (search.problems.length > before) return;
+        if (!profile) {
+          read = 'Icypeas does not know this LinkedIn. ';
+        } else {
+          const at = profile.company ?? profile.domain;
+          const job = where.company ?? where.domain;
+          if (job && profile.employers.length && !worksAt(profile.employers, where)) {
+            c.warning = `Icypeas says this LinkedIn is ${profile.name}${at ? ` at ${at}` : ''}, not ${job}. It may be another person.`;
+          }
+          take(search, profile, 'Icypeas', true, true);
+          if (isFullName(profile.name) && (!who || sameName(who, profile.name))) who = who && who.length >= profile.name.length ? who : profile.name;
+          if (profile.domain) asks.push(profile.domain);
+          const found = [profile.email, profile.phone].filter(Boolean).join(' and ');
+          if (found) {
+            search.note = `Icypeas read this LinkedIn: ${profile.name}${at ? ` at ${at}` : ''}, with ${found}.`;
+            return;
+          }
+          read = `Icypeas read this LinkedIn: ${profile.name}${at ? ` at ${at}` : ''}, no email on it. `;
+        }
+      }
+      if (!who && !where.domain && !where.company) {
+        search.note = `${read}Icypeas needs the company or its website to look further.`;
+        return;
+      }
       if (!who) {
         const people = (await attempt(search, userId, 'icypeas', (key) => icypeasPeople(key, where))) ?? [];
         const person = best(people, search.lookup.name);
         if (person && take(search, person, 'Icypeas')) who = person.name;
         if (person && !where.domain) c.sure = false;
         if (!who && search.problems.length === 0) {
-          search.note = `Icypeas needs the person’s full name: its people search at ${where.domain ?? where.company} found nobody at the top.`;
+          search.note = `${read}Icypeas needs the person’s full name: its people search at ${where.domain ?? where.company} found nobody at the top.`;
           return;
         }
       }
       if (!who || c.email) return;
-      // The website first, then the company's name (a miss costs nothing). Always said (real card, 2026-12-09:
-      // "Found · Icypeas" with nothing under it on Jacob Marcatos' card).
-      const asks = [...new Set([where.domain, where.company].filter((v): v is string => Boolean(v)))];
+      // The website first, then the company's name, then their employer's website from the LinkedIn (a miss
+      // costs nothing). Always said (real card, 2026-12-09: "Found · Icypeas" with nothing under it on Jacob Marcatos' card).
+      const places = [...new Set([where.domain, where.company, ...asks].filter((v): v is string => Boolean(v)))];
+      if (!places.length) {
+        search.note = `${read}Icypeas needs the company or its website to look for the email.`;
+        return;
+      }
       const missed: string[] = [];
-      for (const at of asks) {
+      for (const at of places) {
         const found = await attempt(search, userId, 'icypeas', (key) => icypeasEmail(key, who!, at));
         if (!found) return;
         if (found.email && take(search, { name: who, email: found.email }, 'Icypeas')) {
-          search.note = `Icypeas found ${found.email} for ${who} at ${at}.${missed.length ? ` (Nothing at ${missed.join(', ')}.)` : ''}`;
+          search.note = `${read}Icypeas found ${found.email} for ${who} at ${at}.${missed.length ? ` (Nothing at ${missed.join(', ')}.)` : ''}`;
           return;
         }
         missed.push(`${at} (${found.said})`);
       }
-      search.note = `Icypeas has no email for ${who}: asked at ${missed.join(', then ')}.`;
+      search.note = `${read}Icypeas has no email for ${who}: asked at ${missed.join(', then ')}.`;
       return;
     }
     case 'prospeo': {

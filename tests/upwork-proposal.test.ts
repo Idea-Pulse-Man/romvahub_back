@@ -9,7 +9,7 @@ import { prisma } from '../src/prisma.js';
 import { providers, type ApiChoice, type AskOptions, type Turn } from '../src/ai/web-search/index.js';
 import { capOf, routeFor } from '../src/upwork/methods.js';
 import { problemHooks } from '../src/upwork/problems.js';
-import { proposalCheck, proposalQuestion, proposalResult, referenceItems, referenceLinks, referenceLinksText, rulesClean, splitProposal } from '../src/upwork/proposal-text.js';
+import { DEFAULT_PROMPTS, proposalCheck, proposalQuestion, proposalResult, referenceItems, referenceLinks, referenceLinksText, splitProposal } from '../src/upwork/proposal-text.js';
 
 const FIVE_WORKS = [
   'Here are the closest:',
@@ -181,10 +181,14 @@ describe('the proposal’s words (no AI)', () => {
     expect(splitProposal('Just a letter.')).toEqual({ letter: 'Just a letter.', answers: [] });
     expect(proposalQuestion(3, 'Rewrite.', { job: JOB, before: text })).toContain('Keep the line "### Screening questions"');
     expect(proposalQuestion(3, 'Rewrite.', { job: JOB, before: 'No answers.' })).not.toContain('Keep the line');
-    // Step 3 that does step 4 too: both prompts, and the links step 4 may keep.
-    const joined = proposalQuestion(3, 'Rewrite.', { job: JOB, before: 'x', with4: { prompt: 'Clean it.', allowedLinks: ['https://a.dev'] } });
-    expect(joined.startsWith('Rewrite.\n\nThen, in the same answer: Clean it.')).toBe(true);
-    expect(joined).toContain('### Links I may keep\nhttps://a.dev');
+    // Steps 3 and 4 (2026-12-10): the prompt and the step before's result, nothing else (no job title, no links).
+    for (const step of [3, 4] as const) {
+      const question = proposalQuestion(step, 'Do it.', { job: { ...JOB, title: 'Dashboard job' }, before: 'The draft.' });
+      expect(question.startsWith('Do it.\n\n')).toBe(true);
+      expect(question).toContain('### The proposal\nThe draft.');
+      expect(question).not.toContain('Dashboard job');
+      expect(question).not.toContain('Links I may keep');
+    }
     // The length is the cover letter's; a question's own words are not checked.
     const long = `${'word '.repeat(900)}\n\n### Screening questions\nQ1: How do you leverage robust tools?\n${'answer '.repeat(400)}`;
     const check = proposalCheck(long);
@@ -195,37 +199,6 @@ describe('the proposal’s words (no AI)', () => {
   it('the free check knows more template phrases', () => {
     const labels = proposalCheck('I came across your job post and I am excited to ensure a robust result.').issues.map((i) => i.label);
     expect(labels).toEqual(expect.arrayContaining(['“I came across your job post”', '“I am excited / passionate”', '“ensure”', '“robust”']));
-  });
-
-  it('the spam clean by rules: contact sentences, other links, repeats, em dashes and caps out; the rest word for word', () => {
-    const text = [
-      'Hi Justin, I read your post about the dashboard — and I can help.',
-      'Email me at jane@example.com for details. You can also reach me on WhatsApp.',
-      'I built a similar one: https://github.com/jane/dash. See https://evil.example.com.',
-      'My old site (mysite.io) has more of my React work for sales teams.',
-      'I can start on your dashboard today. I can start on your dashboard today.',
-      'THIS IS VERY URGENT NOW for the API.',
-      '',
-      '### Screening questions',
-      'Q1: Can you start — this week?',
-      'Yes — Monday. Call me on Skype.',
-    ].join('\n');
-    const { text: out, changes } = rulesClean(text, ['https://github.com/jane/dash']);
-    expect(out).toBe(
-      [
-        'Hi Justin, I read your post about the dashboard, and I can help.',
-        'I built a similar one: https://github.com/jane/dash.',
-        'My old site has more of my React work for sales teams.',
-        'I can start on your dashboard today.',
-        'This is very urgent now for the API.',
-        '',
-        '### Screening questions',
-        'Q1: Can you start — this week?',
-        'Yes, Monday.',
-      ].join('\n'),
-    );
-    expect(changes).toEqual(['3 sentences with contact info', '2 links', '1 repeated sentence', '2 em dashes', 'ALL CAPS']);
-    expect(rulesClean('A clean proposal.').changes).toEqual([]);
   });
 });
 
@@ -395,7 +368,9 @@ describe('the Proposal tab', () => {
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({}).expect(200);
     await settle(id);
     seen = await proposalOf(id);
-    expect(asked[3]!.turns[0]!.text).toContain('### Links I may keep\nhttps://github.com/me/dash');
+    // Step 4: its prompt and step 3's result only.
+    expect(asked[3]!.turns[0]!.text).toContain(`### The proposal\n${seen.steps[2].text}`);
+    expect(asked[3]!.turns[0]!.text).not.toContain('Links I may keep');
     expect(seen.final).toBe('Final text, email me at a@b.com');
     expect(seen.steps[3].check.issues.map((i: { kind: string }) => i.kind)).toContain('contact');
     expect(seen.steps.every((s: { outOfDate: boolean }) => !s.outOfDate)).toBe(true);
@@ -431,7 +406,7 @@ describe('the Proposal tab', () => {
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
     await settle(id);
     seen = await proposalOf(id);
-    expect(asked[4]!.turns[0]!.text).toContain('### The proposal to rewrite\nMy own step 2');
+    expect(asked[4]!.turns[0]!.text).toContain('### The proposal\nMy own step 2');
     expect(seen.steps[2]).toMatchObject({ text: 'Step 3 from my text', outOfDate: false });
     // Step 4 answered nothing twice: failed, its old text kept, Run all off.
     expect(asked[5]!.turns).toHaveLength(1);
@@ -608,7 +583,8 @@ describe('the Proposal tab', () => {
     // Step 1 is from the web: the portfolio is not what it is made from (2026-12-07).
     expect(seen.steps[0].staleWhy).toEqual(['its prompt changed']);
     expect(seen.steps[2].staleWhy).toEqual(['its prompt changed']);
-    expect(seen.steps[3].staleWhy).toEqual(['your portfolio’s links changed']);
+    // Step 4 reads only its prompt and step 3's result: the portfolio does not count (2026-12-10).
+    expect(seen.steps[3].staleWhy).toEqual([]);
 
     // Run all: step 1 first (out of date), then every step after it.
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
@@ -623,75 +599,46 @@ describe('the Proposal tab', () => {
     expect(undone.body.steps[1].staleWhy).toEqual(['its prompt changed']);
   });
 
-  it('step 4 by romva’s rules by default: free, at once, no AI; Run all ends with it', async () => {
-    const id = await save();
-    await user.agent.put('/api/upwork/me/portfolio').send({ items: [{ title: 'Dash', link: 'https://github.com/me/dash' }] }).expect(200);
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'Refs' }).expect(200);
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Draft' }).expect(200);
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/3`).send({ text: 'Hi Justin — I built https://github.com/me/dash. Email me at me@x.com. See evil.com.' }).expect(200);
-    const methods = await user.agent.get('/api/upwork/me/methods').expect(200);
-    expect(methods.body.methods.proposal4.clean).toBe('rules');
-
-    const done = await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({}).expect(200);
-    expect(done.body.task).toBeNull();
-    expect(done.body.steps[3]).toMatchObject({
-      text: 'Hi Justin, I built https://github.com/me/dash.',
-      status: 'done',
-      via: 'rules',
-      message: 'Cleaned: 1 sentence with contact info, 1 link, 1 em dash.',
-      outOfDate: false,
-    });
-    expect(done.body).toMatchObject({ final: 'Hi Justin, I built https://github.com/me/dash.', finalStep: 4, finalWarnings: [], clean: 'rules' });
-    expect(asked).toHaveLength(0);
-
-    // Run all after a new step 3: step 4 by the rules, and Run all is over.
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/3`).send({ text: 'New text — here.' }).expect(200);
-    const run = await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
-    expect(run.body).toMatchObject({ runAll: false, task: null });
-    expect(run.body.steps[3]).toMatchObject({ text: 'New text, here.', via: 'rules' });
-
-    // An AI picked for one run from ▾: the window.
-    const once = await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({ site: 'chatgpt', via: 'tab' }).expect(200);
-    expect(once.body.task).toMatchObject({ site: 'chatgpt' });
-  });
-
-  it('Run all that cannot start a step marks it failed, not done', async () => {
-    const id = await save();
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'Refs' }).expect(200);
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Draft' }).expect(200);
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/3`).send({ text: 'A fine text.' }).expect(200);
-    await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({}).expect(200);
-    // Step 3 on a key answers only contact info: the rules of step 4 would leave nothing.
-    await openAiKey(user.id);
-    await keyOn(user.id, 'chatgpt', ['proposal3']);
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Draft, edited' }).expect(200);
-    replies.push('===BEGIN===\nEmail me at me@x.com.\n===END===');
-    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
-    await settle(id);
-    const seen = await proposalOf(id);
-    expect(seen.runAll).toBe(false);
-    expect(seen.steps[2].text).toBe('Email me at me@x.com.');
-    expect(seen.steps[3]).toMatchObject({ status: 'failed', text: 'A fine text.', outOfDate: true });
-    expect(seen.steps[3].message).toMatch(/Nothing would be left/);
-    expect(seen.finalWarnings).toEqual(expect.arrayContaining(['Step 4 is out of date: step 3 changed.']));
-  });
-
-  it('“In step 3’s run”: step 3 asks both prompts, and step 4 is made from its answer', async () => {
+  it('step 3: hand-written + spam out from step 2’s result; step 4: anti-spam from step 3’s result; each its own prompt', async () => {
     await onKeys();
-    await user.agent.put('/api/upwork/me/methods').send({ proposal4: { clean: 'with3' } }).expect(200);
+    const id = await save();
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'Refs' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Draft — email me at me@x.com' }).expect(200);
+    replies.push('===BEGIN===\nHi Justin, rewritten by hand.\n===END===', '===BEGIN===\nHi Justin, rewritten by hand, no spam.\n===END===');
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
+    await settle(id);
+    expect(asked).toHaveLength(2);
+    const [three, four] = asked.map((a) => a.turns[0]!.text);
+    expect(three!.startsWith(DEFAULT_PROMPTS[3])).toBe(true);
+    expect(three).toContain('### The proposal\nDraft — email me at me@x.com');
+    expect(four!.startsWith(DEFAULT_PROMPTS[4])).toBe(true);
+    expect(four).toContain('### The proposal\nHi Justin, rewritten by hand.');
+    const seen = await proposalOf(id);
+    expect(seen.steps[3]).toMatchObject({ title: 'Anti-spam', text: 'Hi Justin, rewritten by hand, no spam.', via: 'api', outOfDate: false });
+    expect(seen).toMatchObject({ final: 'Hi Justin, rewritten by hand, no spam.', finalStep: 4, runAll: false });
+    expect(seen).not.toHaveProperty('clean');
+
+    // The user's own step-4 prompt: step 4 is out of date, and its next question starts with it.
+    await user.agent.put('/api/upwork/me/prompts').send({ '4': 'Make it pass as not spam.' }).expect(200);
+    expect((await proposalOf(id)).steps[3].staleWhy).toEqual(['its prompt changed']);
+    replies.push('===BEGIN===\nClean.\n===END===');
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({}).expect(200);
+    await settle(id);
+    expect(asked[2]!.turns[0]!.text.startsWith('Make it pass as not spam.\n\n')).toBe(true);
+  });
+
+  it('step 4 runs in the window by default (no key): free', async () => {
     const id = await save();
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'Refs' }).expect(200);
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Draft' }).expect(200);
-    replies.push('===BEGIN===\nHi Justin — rewritten and clean.\n===END===');
-    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
-    await settle(id);
-    expect(asked).toHaveLength(1);
-    expect(asked[0]!.turns[0]!.text).toContain('Then, in the same answer: Remove anything Upwork or the client could see as spam');
-    const seen = await proposalOf(id);
-    expect(seen.steps[2]).toMatchObject({ text: 'Hi Justin — rewritten and clean.', via: 'api' });
-    expect(seen.steps[3]).toMatchObject({ text: 'Hi Justin, rewritten and clean.', via: 'with3', site: 'chatgpt', outOfDate: false });
-    expect(seen.steps[3].message).toMatch(/^Made in step 3’s run \(both prompts\); then cleaned: 1 em dash\.$/);
-    expect(seen.runAll).toBe(false);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/3`).send({ text: 'Hand-written text.' }).expect(200);
+    const methods = await user.agent.get('/api/upwork/me/methods').expect(200);
+    expect(methods.body.methods.proposal4).not.toHaveProperty('clean');
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/4/generate`).send({}).expect(200);
+    expect(started.body.task).toMatchObject({ site: 'chatgpt' });
+    const task = await prisma.upworkAiTask.findUniqueOrThrow({ where: { id: started.body.task.id } });
+    expect(task.question).toContain('### The proposal\nHand-written text.');
+    expect(asked).toHaveLength(0);
   });
 
   it('screening questions: saved from betaU, not asked in step 2; answers in the text still split off; Copy final is the letter', async () => {
@@ -716,7 +663,7 @@ describe('the Proposal tab', () => {
       { n: 1, question: 'Describe your recent experience with similar projects', answer: 'A sales dashboard.' },
       { n: 2, question: 'What is your availability?', answer: '30 hours a week.' },
     ]);
-    expect(seen.finalWarnings).toEqual(['Step 4 (Spam clean) has not run: this is step 2’s text.']);
+    expect(seen.finalWarnings).toEqual(['Step 4 (Anti-spam) has not run: this is step 2’s text.']);
 
     // New questions read later: step 2 does not read them, so it stays as it is.
     await user.agent.post('/api/upwork/jobs').send({ jobs: [{ ...job(), upworkId: detail.body.upworkId, url: detail.body.url, screeningQuestions: ['Only one now?'] }] }).expect(200);

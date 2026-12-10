@@ -18,7 +18,7 @@ export const STEP_TITLES: Record<ProposalStep, string> = {
   1: 'Reference work',
   2: 'Write proposal',
   3: 'Hand-written',
-  4: 'Spam clean',
+  4: 'Anti-spam',
 };
 
 export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
@@ -32,11 +32,14 @@ export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
     'question the job asks, in order. End with one clear next step. Plain text, no headings, no emoji.',
   3:
     'Rewrite this proposal so it reads like I typed it myself: plain words, short and long sentences mixed, no em dashes, no ' +
-    '"delve / leverage / I hope this finds you well", no bold, no bullet symbols unless the job asked for a list. Keep every fact, ' +
-    'number and link. Same length or shorter.',
+    '"delve / leverage / I hope this finds you well", no bold, no bullet symbols unless the job asked for a list. Also take out ' +
+    'every spam content: email, phone, Skype / WhatsApp / Telegram, "contact me at", repeated sentences, keyword lists, ALL CAPS, ' +
+    'flattery, fake urgency, template lines. Keep every fact, number and link to my work. Same length or shorter.',
   4:
-    'Remove anything Upwork or the client could see as spam: email, phone, Skype / WhatsApp / Telegram, links other than the allowed ' +
-    'ones, repeated sentences, keyword lists, ALL CAPS, flattery, fake urgency. Keep everything else word for word. Return only the proposal.',
+    'Make this proposal pass as not spam for Upwork and for the client: take out anything still there that a spam filter or a ' +
+    'client could flag (contact info or a way to talk outside Upwork, a payment outside Upwork, repeated words or sentences, ' +
+    'keyword stuffing, ALL CAPS, too many links, copy-paste template lines, empty praise, pushy urgency). Change as little as ' +
+    'you can: keep everything else word for word. Return only the proposal.',
 };
 
 /** The longest prompt a user may save. */
@@ -70,12 +73,8 @@ export interface StepData {
   job: ProposalJob;
   /** Step 2: the links of the step-1 products the user ticked, only when "Use value" is on ("my past project"). */
   reference?: string | null;
-  /** Steps 3 and 4: the text to work on (step 2's, step 3's). */
+  /** Steps 3 and 4: the text to work on (step 2's result, step 3's result). */
   before?: string | null;
-  /** Step 4: the links the proposal may keep (the portfolio's). */
-  allowedLinks?: string[];
-  /** Step 3 when step 4 is done in its run ("In step 3's run"): step 4's prompt, and the links it may keep. */
-  with4?: { prompt: string; allowedLinks: string[] } | null;
 }
 
 /** The job's screening questions as saved (null: betaU has not read them yet; []: none). */
@@ -183,22 +182,16 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
     blocks.push(jobBlock(data.job));
   } else if (step === 2) {
     blocks.push(stepTwoBase(data));
-  } else if (step === 3) {
-    blocks.push(`### The job's title\n${data.job.title}`, `### The proposal to rewrite\n${cut(data.before, 12_000)}`);
-    if (data.with4) blocks.push(linksBlock(data.with4.allowedLinks));
   } else {
-    blocks.push(`### The proposal to clean\n${cut(data.before, 12_000)}`, linksBlock(data.allowedLinks ?? []));
+    // Steps 3 and 4 (the user's roles, 2026-12-10): the prompt and the step before's result, nothing else.
+    blocks.push(`### The proposal\n${cut(data.before, 12_000)}`);
   }
   const format: string[] = [];
   if (step === 1) format.push(REFERENCE_FORMAT);
-  // Step 4's instruction in step 3's run (one run fewer): the rewrite, then the clean.
-  const instruction = step === 3 && data.with4 ? `${prompt.trim()}\n\nThen, in the same answer: ${data.with4.prompt.trim()}` : prompt.trim();
   if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
   format.push(ANSWER_FORMAT);
-  return [instruction, ...format, ...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
+  return [prompt.trim(), ...format, ...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
 }
-
-const linksBlock = (links: string[]) => `### Links I may keep\n${links.length ? links.join('\n') : '(none: keep no links)'}`;
 
 // ------------------------------------------------------------------ step 1's works
 
@@ -491,141 +484,4 @@ export function proposalCheck(text: string, allowedLinks: string[] = []): Propos
     });
   }
   return { words: raw.trim() ? raw.trim().split(/\s+/).length : 0, chars: letter.length, limit: COVER_LETTER_LIMIT, issues };
-}
-
-// ------------------------------------------------------------------ the spam clean by rules (free, no AI)
-
-/** The sentence around [from, to): from after the end of the sentence before, to its own end (and the space after). */
-function sentenceAround(text: string, from: number, to: number): [number, number] {
-  let start = from;
-  while (start > 0) {
-    const ch = text[start - 1]!;
-    if (ch === '\n') break;
-    if (/[.!?]/.test(ch) && /\s/.test(text[start] ?? ' ')) break;
-    start -= 1;
-  }
-  // The space after the sentence before stays with it.
-  while (start < from && /[ \t]/.test(text[start]!)) start += 1;
-  let end = to;
-  while (end < text.length) {
-    const ch = text[end]!;
-    if (ch === '\n') break;
-    end += 1;
-    if (/[.!?]/.test(ch) && (end >= text.length || /\s/.test(text[end]!))) break;
-  }
-  while (end < text.length && /[ \t]/.test(text[end]!)) end += 1;
-  return [start, end];
-}
-
-/** The places in order; touching or overlapping places are one. */
-function merged(ranges: Array<[number, number]>): Array<[number, number]> {
-  const out: Array<[number, number]> = [];
-  for (const range of [...ranges].sort((a, b) => a[0] - b[0])) {
-    const last = out[out.length - 1];
-    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
-    else out.push([...range]);
-  }
-  return out;
-}
-
-/** Takes the places out (the last first). A line left empty goes too, so no gap is made. */
-function cutOut(text: string, ranges: Array<[number, number]>): string {
-  let out = text;
-  for (const [from, to] of merged(ranges).reverse()) {
-    const wholeLine = (from === 0 || out[from - 1] === '\n') && out[to] === '\n';
-    out = out.slice(0, from) + out.slice(wholeLine ? to + 1 : to);
-  }
-  return out;
-}
-
-/** Short words that are words, not acronyms: lower case in a shouted run ("THIS IS URGENT NOW"). */
-const SMALL_WORDS = new Set(
-  'a an the to of in on at for and or but is are be am was it its my me we us you our now new can do get go so as by if no not all any one two how why who what'.split(' '),
-);
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
-/** Words left in a sentence once a link is out: none worth keeping ("See: ."), the sentence goes. */
-const wordsIn = (text: string) => (text.match(/[A-Za-z]{2,}/g) ?? []).length;
-
-function tidy(text: string): string {
-  return text
-    .replace(/\(\s*\)|\[\s*\]/g, '')
-    .replace(/(\S)[ \t]{2,}/g, '$1 ')
-    .replace(/[ \t]+([,.;:!?])/g, '$1')
-    .replace(/([,;:])(?=[.!?])/g, '')
-    .replace(/,{2,}/g, ',')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n');
-}
-
-function cleanPart(part: string, allowedLinks: string[], counts: Record<string, number>): string {
-  let text = part;
-  // 1. A sentence that gives contact outside Upwork, or asks for it: out, whole.
-  const contact = contactRanges(text);
-  const sentences = [...contact.emails, ...contact.phones, ...contact.messengers, ...contact.asks].map(([a, b]) => sentenceAround(text, a, b));
-  // A sentence with an email and "email me at" is one sentence.
-  counts['contact'] = (counts['contact'] ?? 0) + new Set(sentences.map(([a]) => a)).size;
-  if (sentences.length) text = cutOut(text, sentences);
-
-  // 2. Links not in the portfolio: the link out; its sentence too when nothing is left of it.
-  const links = linkRanges(text, allowedLinks, contactRanges(text).emails);
-  counts['link'] = (counts['link'] ?? 0) + links.length;
-  if (links.length) {
-    const ranges = links.map(([a, b]) => {
-      const [s, e] = sentenceAround(text, a, b);
-      const rest = text.slice(s, a) + text.slice(b, e);
-      return wordsIn(rest) <= 3 ? ([s, e] as [number, number]) : ([a, b] as [number, number]);
-    });
-    text = cutOut(text, ranges);
-  }
-
-  // 3. The same sentence again: out.
-  const repeats = repeatRanges(text);
-  counts['repeat'] = (counts['repeat'] ?? 0) + repeats.length;
-  if (repeats.length) text = cutOut(text, repeats.map(([a, b]) => [a, Math.min(text.length, b + (text.slice(b).match(/^[ \t]*/)?.[0].length ?? 0))] as [number, number]));
-
-  // 4. Em dashes: a comma between words, a hyphen inside one.
-  counts['dash'] = (counts['dash'] ?? 0) + (text.match(/—/g)?.length ?? 0);
-  text = text.replace(/[ \t]*—[ \t]*(?=\S)/g, (m) => (/\s/.test(m) ? ', ' : '-')).replace(/[ \t]*—/g, '');
-
-  // 5. Shouting: in lower case, but for short acronyms (API, AWS, SEO); a capital where a sentence starts.
-  text = text.replace(CAPS, (run: string, at: number, whole: string) => {
-    counts['caps'] = (counts['caps'] ?? 0) + 1;
-    let out = run.replace(/[A-Z]{2,}/g, (word) => (word.length >= 4 || SMALL_WORDS.has(word.toLowerCase()) ? word.toLowerCase() : word));
-    const before = whole.slice(0, at).replace(/[ \t]+$/, '');
-    if (!before || /[.!?:\n]$/.test(before)) out = out.charAt(0).toUpperCase() + out.slice(1);
-    return out;
-  });
-  return tidy(text);
-}
-
-/**
- * Step 4 without an AI (free, at once): what Upwork or a client could read as
- * spam, taken out by rules: a sentence with an email, phone, messenger or "contact
- * me at"; links not in the portfolio; a sentence said twice; em dashes; ALL CAPS.
- * The rest stays word for word, and the screening answers' frame as it is.
- * `changes`: what was done, for the card ("removed 1 email, 2 links").
- */
-export function rulesClean(text: string, allowedLinks: string[] = []): { text: string; changes: string[] } {
-  const value = String(text ?? '').replace(/\r\n?/g, '\n');
-  const frame = frameRanges(value);
-  const counts: Record<string, number> = {};
-  // The parts between the frame's lines are cleaned each on its own; the frame stays.
-  let out = '';
-  let at = 0;
-  for (const [from, to] of frame) {
-    out += cleanPart(value.slice(at, from), allowedLinks, counts) + value.slice(from, to);
-    at = to;
-  }
-  out += cleanPart(value.slice(at), allowedLinks, counts);
-  out = out.replace(/\n{3,}/g, '\n\n').trim();
-  const changes = [
-    counts['contact'] ? `${plural(counts['contact'], 'sentence')} with contact info` : null,
-    counts['link'] ? plural(counts['link'], 'link') : null,
-    counts['repeat'] ? plural(counts['repeat'], 'repeated sentence') : null,
-    counts['dash'] ? plural(counts['dash'], 'em dash', 'em dashes') : null,
-    counts['caps'] ? 'ALL CAPS' : null,
-  ].filter((change): change is string => Boolean(change));
-  return { text: out, changes };
 }

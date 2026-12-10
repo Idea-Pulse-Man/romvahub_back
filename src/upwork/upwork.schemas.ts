@@ -308,8 +308,6 @@ export const MethodsSchema = z.partialRecord(
     ...methodModels,
     /** Proposal step 1 only: the AI looks on the web. */
     webSearch: z.boolean().optional(),
-    /** Proposal step 4 only: by romva's rules (free), an AI, or in step 3's run. */
-    clean: z.enum(['rules', 'ai', 'with3']).optional(),
   }),
 );
 
@@ -344,8 +342,6 @@ export const GenerateStepSchema = z.object({
   site: z.enum(AI_SITE_VALUES).nullish(),
   via,
   keyId: z.uuid().nullish(),
-  /** Step 4: by romva's rules this once (free, no AI). */
-  rules: z.boolean().optional(),
 });
 export const StepTextSchema = z.object({ text: z.string().max(20_000) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */

@@ -2,7 +2,7 @@
  * The Proposal tab of an Upwork job (UPWORK-PROPOSAL-PLAN.md part A): four
  * steps, each made by an AI from the step before it.
  *
- *   1 Reference work · 2 Write proposal · 3 Hand-written · 4 Spam clean
+ *   1 Reference work · 2 Write proposal · 3 Hand-written · 4 Anti-spam
  *
  * A proposal is one user's (their copy of the job, `upwork_job_users`): an
  * Upwork Admin may read another user's, never change it.
@@ -24,7 +24,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { Prisma, type UpworkProposalStep } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type Turn } from '../ai/web-search/index.js';
-import { methodsOf, onRouteKeys, PROPOSAL_STEPS, routeFor, stepMethod, type CleanMode, type ProposalStep, type Route, type RouteInput } from './methods.js';
+import { onRouteKeys, PROPOSAL_STEPS, routeFor, stepMethod, type ProposalStep, type Route, type RouteInput } from './methods.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
 import {
   AGAIN_QUESTION,
@@ -38,7 +38,6 @@ import {
   referenceItems,
   referenceLinks,
   referenceLinksText,
-  rulesClean,
   splitProposal,
   STEP_TITLES,
   type PortfolioItem,
@@ -82,7 +81,6 @@ type Inputs = Record<string, string>;
 
 const INPUT_WHY: Record<string, string> = {
   prompt: 'its prompt changed',
-  prompt4: 'step 4’s prompt changed',
   job: 'the job changed',
   portfolio: 'your portfolio changed',
   links: 'your portfolio’s links changed',
@@ -216,8 +214,6 @@ interface Ctx {
   prompts: Record<ProposalStep, { text: string; custom: boolean }>;
   portfolio: PortfolioItem[];
   job: LinkRow['job'];
-  /** Step 4: by the rules, an AI, or in step 3's run. */
-  clean: CleanMode;
   /** "Use value" on card 1: step 2 gets step 1's links. */
   useLinks: boolean;
   /** What step 2 gets from step 1: the ticked works' links, one a line; null: nothing (Use value off, or no links). */
@@ -225,10 +221,9 @@ interface Ctx {
 }
 
 async function contextOf(link: { id: string; userId: string; job: LinkRow['job'] }): Promise<Ctx> {
-  const [settings, own, methods, first] = await Promise.all([
+  const [settings, own, first] = await Promise.all([
     settingsOf(link.userId),
     prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalUseLinks: true } }),
-    methodsOf(link.userId),
     prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId: link.id, step: 1 } }, select: { text: true, picks: true, version: true } }),
   ]);
   const useLinks = own?.proposalUseLinks ?? false;
@@ -236,7 +231,6 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
     prompts: promptsOf(settings?.proposalPrompts),
     portfolio: portfolioOf(settings?.portfolio),
     job: link.job,
-    clean: methods.proposal4.clean,
     useLinks,
     reference: useLinks && first ? referenceLinksText(referenceLinks(first.text, picksOf(first))) : null,
   };
@@ -246,7 +240,6 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
 function currentInputs(step: ProposalStep, ctx: Ctx): Inputs {
   const prompt = (at: ProposalStep) => hashOf(ctx.prompts[at].text);
   const job = hashOf([ctx.job.title, ctx.job.description, ctx.job.skills]);
-  const links = hashOf(allowedLinks(ctx.portfolio));
   switch (step) {
     case 1:
       // From the web, not the portfolio (2026-12-07).
@@ -254,19 +247,10 @@ function currentInputs(step: ProposalStep, ctx: Ctx): Inputs {
     case 2:
       // Since 2026-12-08 step 2 reads only the job description and step 1's links (Use value): these, not step 1's version, make it out of date.
       return { prompt: prompt(2), job, reference: hashOf(ctx.reference) };
-    case 3:
-      return { prompt: prompt(3), prompt4: prompt(4), links, with4: '1' };
     default:
-      return { prompt: prompt(4), links };
+      // Steps 3 and 4 (2026-12-10): their prompt and the step before's result (its version), nothing else.
+      return { prompt: prompt(step) };
   }
-}
-
-/** The parts one run uses: step 3 reads step 4's prompt only when it does step 4 too; step 4 by the rules only the links. */
-function runInputsFor(step: ProposalStep, ctx: Ctx, { rules = false, with4 = false } = {}): Inputs {
-  const all = currentInputs(step, ctx);
-  if (step === 3 && !with4) return { prompt: all['prompt']! };
-  if (step === 4 && rules) return { links: all['links']! };
-  return all;
 }
 
 /** Why a step is out of date (none: it is not): the step before changed, or what it was made from. */
@@ -336,8 +320,6 @@ export interface ProposalView {
   finalWarnings: string[];
   /** The job's screening questions (null: betaU has not read them yet; []: none). */
   questions: string[] | null;
-  /** Step 4: by romva's rules (free), an AI, or in step 3's run (My profile → AI per method). */
-  clean: CleanMode;
   portfolioCount: number;
 }
 
@@ -403,7 +385,7 @@ function finalWarnings(steps: StepView[], last: StepView | undefined, answers: S
   if (!last) return [];
   const out: string[] = [];
   if (steps.some((step) => RUNNING.includes(step.status))) out.push('A step is running: the text may still change.');
-  if (last.step < 4) out.push(`Step 4 (Spam clean) has not run: this is step ${last.step}’s text.`);
+  if (last.step < 4) out.push(`Step 4 (${STEP_TITLES[4]}) has not run: this is step ${last.step}’s text.`);
   for (const step of steps) {
     if (step.step <= last.step && step.text && step.outOfDate) out.push(`Step ${step.step} is out of date: ${step.staleWhy.join(', ')}.`);
   }
@@ -471,7 +453,6 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     finalAnswers: parts?.answers ?? [],
     finalWarnings: finalWarnings(steps, last, parts?.answers ?? [], questions),
     questions,
-    clean: ctx.clean,
     portfolioCount: portfolio.length,
   };
 }
@@ -528,52 +509,13 @@ function jobOf(job: LinkRow['job']): ProposalJob {
   };
 }
 
-function questionFor(step: ProposalStep, rows: Map<number, StepRow>, ctx: Ctx, with4: boolean): string {
-  const job = ctx.job;
-  const data: StepData = { job: jobOf(job) };
+function questionFor(step: ProposalStep, rows: Map<number, StepRow>, ctx: Ctx): string {
+  const data: StepData = { job: jobOf(ctx.job) };
   // Step 2 (the user's base, 2026-12-08): the job description, and card 1's links when Use value is on. Nothing else.
   if (step === 2) data.reference = ctx.reference;
+  // Steps 3 and 4 (2026-12-10): the step before's result.
   if (step >= 3) data.before = rows.get(step - 1)?.text ?? null;
-  if (step === 3 && with4) data.with4 = { prompt: ctx.prompts[4].text, allowedLinks: allowedLinks(ctx.portfolio) };
-  if (step === 4) data.allowedLinks = allowedLinks(ctx.portfolio);
   return proposalQuestion(step, ctx.prompts[step].text, data);
-}
-
-/** "Cleaned: 1 email, 2 links." */
-const cleanedText = (changes: string[]) => (changes.length ? `Cleaned: ${changes.join(', ')}.` : 'Nothing to take out.');
-
-/**
- * Step 4 by romva's rules (free, at once, no AI): the step-3 text with the spam
- * taken out. Then Run all goes on (it ends: step 4 is the last).
- */
-async function cleanByRules(link: LinkRow, row: StepRow | undefined, before: StepRow, ctx: Ctx): Promise<void> {
-  const { text, changes } = rulesClean(before.text ?? '', allowedLinks(ctx.portfolio));
-  if (!text.trim()) throw new BadRequestError('Nothing would be left of step 3 after the clean: look at it first.');
-  const now = new Date();
-  const data = {
-    text,
-    history: asJson(pushed(row)),
-    version: (row?.version ?? 0) + 1,
-    basedOn: before.version,
-    inputs: jsonOrNull(runInputsFor(4, ctx, { rules: true })),
-    status: 'done',
-    message: cleanedText(changes),
-    site: 'rules',
-    via: 'rules',
-    model: null,
-    taskId: null,
-    runBasedOn: null,
-    runInputs: Prisma.DbNull,
-    startedAt: now,
-    madeAt: now,
-  };
-  if (row) {
-    const { count } = await prisma.upworkProposalStep.updateMany({ where: { id: row.id, status: { notIn: RUNNING } }, data });
-    if (!count) throw new ConflictError('Step 4 is running.');
-  } else {
-    await prisma.upworkProposalStep.create({ data: { jobUserId: link.id, step: 4, ...data } });
-  }
-  await continueRunAll(link.id, { wait: false });
 }
 
 // ------------------------------------------------------------------ one run
@@ -591,8 +533,8 @@ export interface ProposalStarted {
  * task) or on a key (here, in the background). `auto`: a later step of Run
  * all, which betaU takes by itself in a window that does not take the focus.
  */
-/** One run's choice from the page: another AI, the window or a key (`RouteInput`), or step 4 by the rules. */
-export type StepInput = RouteInput & { rules?: boolean };
+/** One run's choice from the page: another AI, the window or a key (`RouteInput`). */
+export type StepInput = RouteInput;
 
 async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, auto: boolean): Promise<{ task: ProposalStarted['task']; done: Promise<void> }> {
   const rows = byStep(await stepRows(link.id));
@@ -603,20 +545,11 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
   if (before && RUNNING.includes(before.status)) throw new ConflictError(`Step ${step - 1} is running: this one starts from its text.`);
 
   const ctx = await contextOf(link);
-  // Step 4 asks an AI only when it is set to one, or one is picked for this run; else romva's rules (free).
-  const aiPicked = Boolean(given.site || given.via || given.keyId);
-  if (step === 4 && (given.rules || (!aiPicked && ctx.clean !== 'ai'))) {
-    await cleanByRules(link, row, before!, ctx);
-    return { task: null, done: Promise.resolve() };
-  }
-  // "In step 3's run": step 3's question does step 4 too, and step 4 is made from its answer.
-  const with4 = step === 3 && ctx.clean === 'with3';
-
   const route = await routeFor(link.userId, stepMethod(step), { site: given.site, via: given.via, keyId: given.keyId });
   if (!route) throw new BadRequestError('No AI is set for this step on My profile.');
   if (route.via === 'api' && !route.key) throw new BadRequestError(`No ${AI_NAMES[route.site]} API key to use. Save one on My profile → Keys, or use the window.`);
 
-  const question = questionFor(step, rows, ctx, with4);
+  const question = questionFor(step, rows, ctx);
   const runId = randomUUID();
   const basedOn = before?.version ?? null;
   const running = {
@@ -624,7 +557,7 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
     message: route.fellBack === 'cap' ? 'The key reached its monthly cap: asked in the window.' : route.fellBack === 'gone' ? 'The key is gone: asked in the window.' : null,
     taskId: runId,
     runBasedOn: basedOn,
-    runInputs: runInputsFor(step, ctx, { with4 }) as Prisma.InputJsonObject,
+    runInputs: currentInputs(step, ctx) as Prisma.InputJsonObject,
     startedAt: new Date(),
   };
   // Only one run may start: the row is made, or taken while it is not running.
@@ -729,40 +662,8 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
         madeAt: new Date(),
       },
     });
-    // Step 3 that did step 4 too: step 4 is its answer, with romva's rules after it (unless step 4 runs on its own now).
-    if (step === 3 && used?.['with4']) await fourFromThree(tx, jobUserId, row.version + 1, outcome);
     return true;
   });
-}
-
-/** Step 4 made in step 3's run ("In step 3's run"): the same text, then the free rules. */
-async function fourFromThree(tx: Prisma.TransactionClient, jobUserId: string, threeVersion: number, outcome: { text: string; site: string; model: string | null }) {
-  const four = await tx.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId, step: 4 } } });
-  if (four && RUNNING.includes(four.status)) return;
-  const owner = await tx.upworkJobUser.findUniqueOrThrow({ where: { id: jobUserId }, select: { userId: true } });
-  const settings = await tx.upworkUserSettings.findUnique({ where: { userId: owner.userId }, select: { portfolio: true } });
-  const links = allowedLinks(portfolioOf(settings?.portfolio));
-  const cleaned = rulesClean(outcome.text, links);
-  const now = new Date();
-  const data = {
-    text: cleaned.text.trim() ? cleaned.text : outcome.text,
-    history: asJson(pushed(four)),
-    version: (four?.version ?? 0) + 1,
-    basedOn: threeVersion,
-    inputs: jsonOrNull({ links: hashOf(links) }),
-    status: 'done',
-    message: `Made in step 3’s run (both prompts)${cleaned.changes.length ? `; then ${cleanedText(cleaned.changes).toLowerCase()}` : '.'}`,
-    site: outcome.site,
-    via: 'with3',
-    model: outcome.model,
-    taskId: null,
-    runBasedOn: null,
-    runInputs: Prisma.DbNull,
-    startedAt: now,
-    madeAt: now,
-  };
-  if (four) await tx.upworkProposalStep.update({ where: { id: four.id }, data });
-  else await tx.upworkProposalStep.create({ data: { jobUserId, step: 4, ...data } });
 }
 
 /**

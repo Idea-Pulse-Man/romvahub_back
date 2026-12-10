@@ -751,7 +751,14 @@ async function prospeoElsewhere(
   const usable = graded.filter((g) => status(g.lead) === 'VERIFIED');
   const best = Math.max(0, ...usable.map((g) => g.level));
   const top = usable.filter((g) => g.level === best);
-  const whereText = [...new Set(around.map((n) => n.place.city ?? n.place.state))].join(' or ');
+  // Each place once, as written with capitals ("annapolis" from one card, "Annapolis" from another: Annapolis).
+  const spots = new Map<string, string>();
+  for (const spot of around.map((n) => n.place.city ?? n.place.state)) {
+    if (!spot) continue;
+    const seen = spots.get(spot.toLowerCase());
+    if (!seen || (seen === seen.toLowerCase() && spot !== spot.toLowerCase())) spots.set(spot.toLowerCase(), spot);
+  }
+  const whereText = [...spots.values()].join(' or ');
   if (!complete) return { taken: false, note: `Prospeo has too many people named ${name} to tell which one is them.` };
   if (best < 2 || !top.length) {
     return { taken: false, note: count ? `Prospeo has ${many}, none in ${whereText} with ${withIt}.` : `Prospeo has no other record of ${name}.` };

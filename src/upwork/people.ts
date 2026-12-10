@@ -349,13 +349,49 @@ export function oneLinkedinEach(people: UpworkPerson[]): UpworkPerson[] {
   return people;
 }
 
+/** One name's words all in the other's: "Cameron" and "Darnell Cameron". */
+const wordsWithin = (a: string, b: string) => {
+  const x = nameWords(a);
+  const y = nameWords(b);
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  return short.length > 0 && short.every((word) => long.includes(word));
+};
+
+/**
+ * The same LinkedIn on two cards, saved on the card or found by a contact search, whose names fit it and
+ * each other (real job, 2026-12-09: the poster "Cameron" and ChatGPT's "Darnell Cameron", both with
+ * linkedin.com/in/darnellcameron, shown as two cards): one person.
+ */
+const sameLinkedinCard = (a: UpworkPerson, b: UpworkPerson) => {
+  const slugOf = (person: UpworkPerson) => {
+    const url = person.linkedin ?? person.contact.info?.linkedin ?? null;
+    return url ? linkedinSlug(url) : null;
+  };
+  const slug = slugOf(a);
+  if (!slug || slug !== slugOf(b) || !wordsWithin(a.name, b.name)) return false;
+  // Every name word in the address ("darnellcameron"): never "Jane Cameron" on Darnell's LinkedIn.
+  const address = squash(slug);
+  const words = nameWords(fuller(a.name, b.name)).map(squash).filter((word) => word.length >= 2);
+  return words.length > 0 && words.every((word) => address.includes(word));
+};
+
 /** Each person once: a first-name card and the full-name card of the same person are one. */
 export function onceEach(people: UpworkPerson[]): UpworkPerson[] {
   const out: UpworkPerson[] = [];
   for (const person of people) {
-    const known = out.find((p) => sameProfile(p, person));
-    if (known) mergeInto(known, person);
-    else out.push(person);
+    const byName = out.find((p) => sameProfile(p, person));
+    const known = byName ?? out.find((p) => sameLinkedinCard(p, person));
+    if (!known) {
+      out.push(person);
+      continue;
+    }
+    const name = known.name;
+    mergeInto(known, person);
+    // A fuller name from a possible card ("Darnell Cameron" for the poster "Cameron") is itself only possible.
+    if (!byName && known.name !== name && person.match === 'possible') {
+      known.match = 'possible';
+      known.reason = person.reason;
+    }
   }
   return out;
 }

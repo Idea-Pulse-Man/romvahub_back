@@ -27,6 +27,7 @@ import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import { questionsOf } from './proposal-text.js';
+import { reviewsToCopy } from './reviews.js';
 import type {
   FindAllContactsInput,
   FindContactInput,
@@ -195,8 +196,8 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     ...(full
       ? {
           description: row.description,
-          /** The client's own reviews of their freelancers (betaU 2.2.0+; not shown: the page copies them). */
-          reviewText: row.clientOwnReviewText,
+          /** The freelancers' reviews of the client (not shown: the page copies them; never the client's own of them). */
+          reviewText: reviewsToCopy(row),
           /** The screening questions (null: betaU has not read them yet; []: none). */
           screeningQuestions: questionsOf(row.screeningQuestions),
         }
@@ -328,7 +329,7 @@ function scraped(job: UpworkJobInput) {
     clientCompanySize: job.clientCompanySize || null,
     clientAbout: job.context?.about?.trim() || null,
     clientReviewText: job.context?.reviews?.trim() || null,
-    clientOwnReviewText: job.context?.clientReviews?.trim() || null,
+    freelancerReviewText: job.context?.freelancerReviews?.trim() || null,
     clientUpworkId: job.clientUpworkId?.trim() || null,
   };
 }

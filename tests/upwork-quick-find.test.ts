@@ -246,7 +246,7 @@ describe('the quick find', () => {
     const context = {
       about: 'Payment method verified\n5.0 4.99 of 5 reviews\nUnited States\nJacksonville 10:00 PM\n19 jobs posted\n90% hire rate, 2 open jobs\n$23K total spent\n21 hires, 8 active\n$17.56 /hr avg hourly rate paid\n1,294 hours\nMid-sized company (10-99 people)\nMember since Mar 9, 2020',
       reviews: 'Client’s recent history (12)\nLanding page\nMar 2025 - Apr 2025\n"Working with Anna was great."\nTo freelancer: Bob Smith\nGreat work, Bob.',
-      clientReviews: 'Client’s reviews of freelancers (1)\n\nLanding page · Mar 2025 - Apr 2025\nTo Bob Smith · Rating 5 of 5\nGreat work, Bob.',
+      freelancerReviews: 'Freelancers’ reviews of the client (1)\n\nLanding page · Mar 2025 - Apr 2025\nFrom Bob Smith · Rating 5 of 5\nWorking with Anna was great.',
     };
     const rich = (extra: Record<string, unknown> = {}) =>
       job({ clientName: null, clientCity: null, clientSpent: 23000, clientHires: 21, clientHireRate: 90, clientAvgHourly: 17.56, clientHours: 1294, clientPaymentVerified: true, context, ...extra });
@@ -373,17 +373,26 @@ describe('the quick find', () => {
       expect(row).toMatchObject({ clientName: 'Anna Reed', clientNames: ['Anna Reed'], clientCity: 'Jacksonville', clientCountry: 'United States' });
     });
 
-    it('keeps the client’s reviews; Copy reviews gives only the client’s own reviews of their freelancers; a save without them keeps them', async () => {
+    it('keeps the client’s reviews; Copy reviews gives only the freelancers’ reviews of the client; a save without them keeps them', async () => {
       const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [rich()] }).expect(200)).body.jobs[0].id as string;
       const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
-      expect(await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({ clientAbout: context.about, clientReviewText: context.reviews, clientOwnReviewText: context.clientReviews });
+      expect(await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({ clientAbout: context.about, clientReviewText: context.reviews, freelancerReviewText: context.freelancerReviews });
       const again = await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [{ ...rich(), upworkId: (await viewOf(jobId)).upworkId, context: undefined }] }).expect(200);
       expect(again.body.jobs[0].created).toBe(false);
       const seen = await viewOf(jobId);
-      expect(seen.reviewText).toBe(context.clientReviews);
-      expect(seen.reviewText).not.toContain('Working with Anna');
+      expect(seen.reviewText).toBe(context.freelancerReviews);
+      expect(seen.reviewText).not.toContain('Great work, Bob');
       const list = (await user.agent.get('/api/upwork/jobs').expect(200)).body.items[0];
       expect(list).not.toHaveProperty('reviewText');
+    });
+
+    it('a job saved before betaU 2.3.1: Copy reviews takes the freelancers’ reviews from the kept history; an old betaU’s client reviews are not kept', async () => {
+      const old = rich({ context: { about: context.about, reviews: context.reviews, clientReviews: 'Client’s reviews of freelancers (1)\n\nLanding page\nTo Bob Smith\nGreat work, Bob.' } });
+      const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [old] }).expect(200)).body.jobs[0].id as string;
+      const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
+      expect((await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).freelancerReviewText).toBeNull();
+      const seen = await viewOf(jobId);
+      expect(seen.reviewText).toBe('Freelancers’ reviews of the client (1)\n\nLanding page · Mar 2025 - Apr 2025\nFrom Bob Smith\n"Working with Anna was great."');
     });
 
     it('betaU’s quick find found nobody: no second search by itself; Find people clicked asks with the kept reviews', async () => {

@@ -229,9 +229,9 @@ model UpworkJob {
   /// and Find people asks with them. A save without them keeps the ones known.
   clientAbout           String?
   clientReviewText      String?
-  /// betaU 2.2.0+: the client's own reviews of their freelancers (the "To freelancer:" parts), the
-  /// only reviews "Copy reviews" gives (the user's wish, 12-09). Null: none read.
-  clientOwnReviewText   String?
+  /// betaU 2.3.1+: the freelancers' reviews of the client, one per job, the only reviews "Copy reviews"
+  /// gives (the user, 12-10). Null: none read (the copy then comes from clientReviewText).
+  freelancerReviewText  String?
   /// betaU 1.8.5+: the screening questions Upwork asks with a proposal ("Describe your recent
   /// experience with…"), in order. Null: not read yet; []: the job asks none. Proposal step 2 answers them.
   screeningQuestions    Json?

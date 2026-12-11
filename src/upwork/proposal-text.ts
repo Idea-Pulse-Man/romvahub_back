@@ -71,7 +71,7 @@ export interface ProposalJob {
 
 export interface StepData {
   job: ProposalJob;
-  /** Step 2: the links of the step-1 products the user ticked, only when "Use value" is on ("my past project"). */
+  /** Step 2: the links of the step-1 products the user ticked, only when "Use value" is on (after "--" at the prompt's end). */
   reference?: string | null;
   /** Steps 3 and 4: the text to work on (step 2's result, step 3's result). */
   before?: string | null;
@@ -160,13 +160,19 @@ export const REFERENCE_FORMAT =
   '"Website: <link>", and for a mobile app also "Google Play: <link>" and "Apple App Store: <link>" (leave out a store it is not in), ' +
   'then a line "Why: …". One item per product, nothing between the items.';
 
+/** Step 2's data, the user's own base (2026-12-08): the job description. Nothing else. */
+export function stepTwoBase(data: Pick<StepData, 'job'>): string {
+  return `jd is \`${cut(data.job.description, 12_000)}\``;
+}
+
 /**
- * Step 2's data, the user's own base (2026-12-08): the job description, and
- * card 1's links as "my past project" only when Use value is on. Nothing else.
+ * Step 2's prompt (the user, 2026-12-11): when card 1 has ticked works (Use
+ * value on), their links go at the end of the prompt after a "--" line, one a
+ * line, the link only. None: the prompt alone.
  */
-export function stepTwoBase(data: Pick<StepData, 'job' | 'reference'>): string {
-  const jd = `jd is \`${cut(data.job.description, 12_000)}\``;
-  return data.reference?.trim() ? `${jd}\nmy past project is \`${cut(data.reference, 6000)}\`` : jd;
+export function stepTwoPrompt(prompt: string, reference: string | null | undefined): string {
+  const links = String(reference ?? '').trim();
+  return links ? `${prompt.trim()}\n--\n${cut(links, 6000)}` : prompt.trim();
 }
 
 /** How many solutions step 2 may get: the user ticks one or two (the best match is ticked at first). */
@@ -190,7 +196,8 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
   if (step === 1) format.push(REFERENCE_FORMAT);
   if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
   format.push(ANSWER_FORMAT);
-  return [prompt.trim(), ...format, ...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
+  const head = step === 2 ? stepTwoPrompt(prompt, data.reference) : prompt.trim();
+  return [head, ...format,...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
 }
 
 // ------------------------------------------------------------------ step 1's works
@@ -275,9 +282,9 @@ export function referenceLinks(text: string | null | undefined, picks: number[] 
   return links.filter((link, i) => links.findIndex((other) => other.url === link.url) === i);
 }
 
-/** The links as step 2's question has them, one a line: "Google Play: https://…" (null: none). */
+/** The links as step 2's question has them: the link only, one a line (null: none). */
 export function referenceLinksText(links: ReferenceItem['links']): string | null {
-  return links.length ? links.map((link) => (link.label === 'Link' ? link.url : `${link.label}: ${link.url}`)).join('\n') : null;
+  return links.length ? links.map((link) => link.url).join('\n') : null;
 }
 
 /** Asked once more when an answer had nothing in it. */

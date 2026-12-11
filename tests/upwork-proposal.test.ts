@@ -80,11 +80,11 @@ describe('step 1: Use value gives step 2 only the links', () => {
     ]);
     expect(referenceLinksText(referenceLinks(LIVE_APPS, [1, 2]))).toBe(
       [
-        'Website: https://www.arkdating.app/',
-        'Google Play: https://play.google.com/store/apps/details?id=app.ark.dating',
-        'Apple App Store: https://apps.apple.com/us/app/ark-christian-dating-app/id1671028117',
-        'Website: https://www.be-salt.com/',
-        'Google Play: https://play.google.com/store/apps/details?id=com.besalt.app',
+        'https://www.arkdating.app/',
+        'https://play.google.com/store/apps/details?id=app.ark.dating',
+        'https://apps.apple.com/us/app/ark-christian-dating-app/id1671028117',
+        'https://www.be-salt.com/',
+        'https://play.google.com/store/apps/details?id=com.besalt.app',
       ].join('\n'),
     );
   });
@@ -152,11 +152,13 @@ describe('the proposal’s words (no AI)', () => {
 
   const JOB = { title: 'T', description: 'D', skills: [], pay: null, category: null, experience: null, duration: null, workload: null, location: null };
 
-  it('step 2 is the user’s base: "jd is `…`", and "my past project is `…`" with card 1’s links only when Use value is on', () => {
+  it('step 2 is the user’s base: the prompt, "--" and card 1’s links (only when Use value is on), then "jd is `…`"', () => {
     const job = { ...JOB, title: 'Dating app', description: 'Build a Christian dating app.', skills: ['Flutter'] };
-    const links = 'Website: https://www.arkdating.app/\nGoogle Play: https://play.google.com/store/apps/details?id=app.ark.dating';
+    const links = 'https://www.arkdating.app/\nhttps://play.google.com/store/apps/details?id=app.ark.dating';
     const question = proposalQuestion(2, 'Write it.', { job, reference: links });
-    expect(question).toContain(`jd is \`Build a Christian dating app.\`\nmy past project is \`${links}\``);
+    expect(question.startsWith(`Write it.\n--\n${links}\n\n`)).toBe(true);
+    expect(question).toContain('jd is `Build a Christian dating app.`');
+    expect(question).not.toContain('my past project');
     // Only the description and the links: no title, skills, client, person, note or screening questions.
     expect(question).not.toContain('Dating app');
     expect(question).not.toContain('Flutter');
@@ -166,7 +168,7 @@ describe('the proposal’s words (no AI)', () => {
     // Use value off: the jd only.
     const alone = proposalQuestion(2, 'Write it.', { job, reference: null });
     expect(alone).toContain('jd is `Build a Christian dating app.`');
-    expect(alone).not.toContain('my past project');
+    expect(alone).not.toContain('\n--\n');
   });
 
   it('steps 3–4 keep the screening answers’ frame', () => {
@@ -355,8 +357,9 @@ describe('the Proposal tab', () => {
     const question2 = asked[1]!.turns[0]!.text;
     // The user's base (2026-12-08): the jd and card 1's links, nothing else (no note, no client).
     expect(question2).toContain(
-      'jd is `We need a React dashboard for our sales team. Please share relevant references from similar projects.`\nmy past project is `https://github.com/me/dash`',
+      'jd is `We need a React dashboard for our sales team. Please share relevant references from similar projects.`',
     );
+    expect(question2).toContain('\n--\nhttps://github.com/me/dash\n\n');
     expect(question2).not.toContain('1. Sales dashboard');
     expect(question2).not.toContain('Say I can start Monday.');
     expect(question2).not.toContain('###');
@@ -438,7 +441,7 @@ describe('the Proposal tab', () => {
     const read = await request().get(`/api/upwork/ai-tasks/${task.id}`).set(bearer).expect(200);
     expect(read.body).toMatchObject({ kind: 'proposal', step: 2, webSearch: false, choice: { model: 'GPT-6.2 Sol', effort: 'medium' } });
     // A typed step 1 that is no list: its links, only the links.
-    expect(read.body.question).toContain('\nmy past project is `https://ref.example/app`');
+    expect(read.body.question).toContain('\n--\nhttps://ref.example/app\n\n');
     expect(read.body.question).not.toContain('nice onboarding');
     expect((await proposalOf(id)).steps[1].status).toBe('working');
 
@@ -506,7 +509,7 @@ describe('the Proposal tab', () => {
     // Use value not clicked: step 2 gets nothing from step 1.
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[1]!.turns[0]!.text).not.toContain('my past project');
+    expect(asked[1]!.turns[0]!.text).not.toContain('\n--\n');
     expect(asked[1]!.turns[0]!.text).not.toContain('github.com/me/dash');
 
     // Use value: step 2 made without it is out of date; then it gets the ticked work's links, only the links.
@@ -514,7 +517,7 @@ describe('the Proposal tab', () => {
     expect(used.body.steps[1]).toMatchObject({ outOfDate: true, staleWhy: ['step 1’s links changed (Use value or the ticks)'] });
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[2]!.turns[0]!.text).toContain('\nmy past project is `https://github.com/me/dash`');
+    expect(asked[2]!.turns[0]!.text).toContain('\n--\nhttps://github.com/me/dash\n\n');
     expect(asked[2]!.turns[0]!.text).not.toContain('**Sales dashboard**');
     expect(asked[2]!.turns[0]!.text).not.toContain('example.com/invoice');
 
@@ -529,7 +532,7 @@ describe('the Proposal tab', () => {
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
     const question = asked[3]!.turns[0]!.text;
-    expect(question).toContain('\nmy past project is `https://github.com/me/dash\nhttps://example.com/crm`');
+    expect(question).toContain('\n--\nhttps://github.com/me/dash\nhttps://example.com/crm\n\n');
     expect(question).not.toContain('CRM sync');
     expect(question).not.toContain('example.com/shop');
     expect(question).not.toContain('example.com/invoice');

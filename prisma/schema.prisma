@@ -159,6 +159,7 @@ model User {
   notificationsSent     Notification[] @relation("NotificationSender")
   /// The Upwork jobs this user saved (each job is shared: `UpworkJob`).
   upworkJobs            UpworkJobUser[]
+  upworkPersonCards     UpworkPersonCard[]
   upworkTokens          UpworkToken[] @relation("UpworkTokenUser")
   upworkTokensCreated   UpworkToken[] @relation("UpworkTokenCreator")
   /// My profile (Upwork): the user's own keys, preferred AI, default service and Telegram.
@@ -327,6 +328,37 @@ model UpworkClient {
 
   @@index([keys], type: Gin)
   @@map("upwork_clients")
+}
+
+/// One user's own person card (Upwork → Person cards, 2026-12-10): a person typed in by hand (a LinkedIn
+/// alone is enough), not tied to a job, and the contact info found for them with a contact service or an
+/// AI's key (`upwork/person-cards.ts`, `contact.service.ts` startCardContact). What the user typed is kept;
+/// a search fills what is empty.
+model UpworkPersonCard {
+  id      String  @id @default(uuid()) @db.Uuid
+  userId  String  @db.Uuid
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name    String  @default("")
+  title   String?
+  company String?
+  website String?
+  city    String?
+  country String?
+  linkedin String?
+  notes   String?
+  /// The contact (`UpworkContact`): emails, phones, LinkedIn, sources; typed ones are `mode: manual`.
+  contact        Json?
+  /// Null: never searched. Else `finding`, `found`, `not_found`, `need_info` or `failed`.
+  contactStatus  String?
+  contactMessage String?
+  contactAt      DateTime?
+  /// The service or AI of the last search ("prospeo", "chatgpt:api").
+  contactBy      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("upwork_person_cards")
 }
 
 /// One user's Upwork job: their own status, notes and Trash for a shared

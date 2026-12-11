@@ -1908,6 +1908,265 @@ async function runService(
   }
 }
 
+// ------------------------------------------------------------------ a person card (Upwork → Person cards)
+
+type CardRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkPersonCard.findUnique>>>;
+
+/** A card as a person for the searches: its own name, title, company and LinkedIn. */
+function cardPerson(card: CardRow): UpworkPerson {
+  return {
+    id: card.id,
+    name: card.name.trim(),
+    title: card.title,
+    role: null,
+    company: card.company,
+    location: [card.city, card.country].filter(Boolean).join(', ') || null,
+    linkedin: card.linkedin,
+    match: 'strong',
+    reason: '',
+    weak: null,
+    source: null,
+    foundBy: 'By hand',
+    right: false,
+    addedAt: card.createdAt.toISOString(),
+    contact: NO_CONTACT,
+  };
+}
+
+/** Marks the card's search started, unless one runs already. */
+async function claimCard(cardId: string, by: string): Promise<{ at: Date; card: CardRow } | null> {
+  const card = await prisma.upworkPersonCard.findUnique({ where: { id: cardId } });
+  if (!card) throw new NotFoundError('No such person card.');
+  if (isRunning({ status: card.contactStatus, message: card.contactMessage, at: card.contactAt, by: card.contactBy })) return null;
+  const at = new Date();
+  const { count } = await prisma.upworkPersonCard.updateMany({
+    where: { id: cardId, contactStatus: card.contactStatus, contactAt: card.contactAt },
+    data: { contactStatus: 'finding', contactMessage: null, contactAt: at, contactBy: by },
+  });
+  return count === 1 ? { at, card } : null;
+}
+
+/**
+ * Ends a card's search (only the one started at `at`: Stop, or a newer search, wins). What was found fills
+ * the card's own empty name, title and LinkedIn (a card made with a LinkedIn alone gets the name).
+ */
+export async function endCard(
+  cardId: string,
+  at: Date | null,
+  outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null },
+): Promise<boolean> {
+  const card = await prisma.upworkPersonCard.findUnique({ where: { id: cardId } });
+  if (!card || card.contactStatus !== 'finding' || (at && card.contactAt?.getTime() !== at.getTime())) return false;
+  const c = outcome.contact;
+  const fill = c
+    ? {
+        ...(!card.name.trim() && c.name ? { name: c.name } : {}),
+        ...(!card.title && c.title ? { title: c.title } : {}),
+        ...(!card.linkedin && c.linkedin ? { linkedin: c.linkedin } : {}),
+      }
+    : {};
+  const { count } = await prisma.upworkPersonCard.updateMany({
+    where: { id: cardId, contactStatus: 'finding', contactAt: card.contactAt },
+    data: {
+      contactStatus: outcome.status,
+      contactMessage: outcome.message,
+      contactBy: outcome.by,
+      contactAt: new Date(),
+      ...(c ? { contact: asJson(c) } : {}),
+      ...fill,
+    },
+  });
+  return count === 1;
+}
+
+/**
+ * Find contact info for one of the user's person cards: a contact service (the same steps as a job's
+ * person: Prospeo, Icypeas and SignalHire read a LinkedIn alone), or an AI on an API key (a card has no
+ * job for betaU's window). Returns at once; the card says where it stands.
+ */
+export async function startCardContact(
+  userId: string,
+  cardId: string,
+  input: { service?: SearchService | null; keyId?: string | null },
+): Promise<Started> {
+  const choices = await upworkChoices(userId);
+  const service = input.service ?? choices.defaultService;
+  if (!service) throw new BadRequestError('Choose a service for Find contact info first.');
+
+  if (isAiSite(service)) {
+    const route = await routeFor(userId, 'contactAi', { site: service, via: 'api', keyId: input.keyId ?? null });
+    if (!route?.key) {
+      throw new BadRequestError(`No ${AI_NAMES[service]} API key on My profile. A person card asks an AI on a key only, or use a contact service.`);
+    }
+    const keyed = route as Route & { key: ResolvedKey };
+    const claimed = await claimCard(cardId, byText(service, 'api'));
+    if (!claimed) return NOTHING_RUNS;
+    const { card, at } = claimed;
+    const before = savedContact(card.contact);
+    const facts: JobFacts = {
+      title: '',
+      description: '',
+      name: card.name.trim() || null,
+      city: card.city,
+      country: card.country,
+      company: card.company,
+      website: card.website,
+      industry: null,
+      companySize: null,
+      memberSince: null,
+    };
+    const question = contactQuestion(facts, { name: card.name.trim(), title: card.title, company: card.company, linkedin: card.linkedin });
+    const done = (async () => {
+      try {
+        const api = keyed.api;
+        const details = await onRouteKeys(keyed, userId, async (key) => {
+          const answer = await askWithWebSearch(service, key.key, [{ role: 'user', text: question }], 'deep', api);
+          const parsed = parseContactAnswer(answer);
+          if (parsed) return parsed;
+          const again = await askWithWebSearch(
+            service,
+            key.key,
+            [
+              { role: 'user', text: question },
+              { role: 'assistant', text: answer },
+              { role: 'user', text: FIX_QUESTION },
+            ],
+            'deep',
+            api,
+          );
+          return parseContactAnswer(again);
+        });
+        afterUse(keyed.key, AI_KEY_SERVICE[service], userId);
+        await reportWorks(userId, service);
+        const by = byText(service, 'api');
+        if (!details) {
+          await endCard(cardId, at, { status: 'failed', message: `${AI_NAMES[service]}’s answer was not the JSON asked for. Try again.`, by });
+          return;
+        }
+        const contact: UpworkContact = { ...EMPTY_CONTACT, ...(before ?? {}), sources: [...(before?.sources ?? [])], mode: before?.mode ?? 'easy' };
+        contact.name ??= card.name.trim() || null;
+        contact.linkedin ??= card.linkedin;
+        const changed = takeDetails(contact, details, service, false);
+        await endCard(cardId, at, {
+          status: reachable(contact) ? 'found' : 'not_found',
+          message: changed ? null : reachable(before) ? `${AI_NAMES[service]} found nothing new.` : `${AI_NAMES[service]} found no contact details on a public page.`,
+          by,
+          contact,
+        });
+      } catch (error) {
+        const keyFailed = error instanceof AiKeyError;
+        const problem = problemOfAiError(error);
+        if (problem) await reportProblem(userId, problem, service);
+        const message = error instanceof AiKeyError || error instanceof AiError ? error.message : 'The search failed. Try again.';
+        if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, cardId }, 'Person card: Find contact info with an AI failed');
+        await endCard(cardId, at, { status: 'failed', message, by: byText(service, keyFailed ? 'key' : 'api') });
+      }
+    })().catch((error: unknown) => logger.error({ err: error, cardId }, 'Person card: the search could not be saved'));
+    return { task: null, done };
+  }
+
+  const owned = await keysToTry(userId, 'upwork', service, input.keyId);
+  const claimed = await claimCard(cardId, service);
+  if (!claimed) return NOTHING_RUNS;
+  const done = runCardService(userId, claimed, service, owned).catch((error: unknown) =>
+    logger.error({ err: error, cardId }, 'Person card: the search could not be saved'),
+  );
+  return { task: null, done };
+}
+
+async function runCardService(userId: string, claimed: { at: Date; card: CardRow }, service: ContactService, keys: ResolvedKey[]) {
+  const { card, at } = claimed;
+  try {
+    const before = savedContact(card.contact);
+    const person = cardPerson(card);
+    const lookup: Lookup = { name: person.name || null, company: card.company, website: card.website, city: card.city, country: card.country, description: '' };
+    let { domain, company } = resolveLookup(lookup);
+    const search: Search = {
+      person,
+      lookup,
+      contact: { ...EMPTY_CONTACT, ...(before ?? {}), sources: [...(before?.sources ?? [])], mode: 'easy', sure: before?.sure ?? true },
+      problems: [],
+      used: false,
+      key: keys[0] ?? null,
+      backups: keys.slice(1),
+      replaced: [],
+    };
+    search.contact.name = person.name || before?.name || null;
+    search.contact.title ??= card.title;
+    // The card's own LinkedIn is the one looked with.
+    search.contact.linkedin = card.linkedin ?? search.contact.linkedin;
+
+    // 1. The company's website, when the card has one: free, once.
+    if (domain && !search.contact.sources.includes('Website')) {
+      const site = await websiteStep(search, userId, domain);
+      company ??= site?.companyName ?? null;
+    }
+
+    // 2. The chosen service, when it has something to look with and to add.
+    const why = missing(service, search, { domain, company });
+    let message: string | null = null;
+    let status: SearchStatus | null = null;
+    if (!search.key) {
+      message = `Add your ${SERVICE_NAMES[service]} key on My profile.`;
+      status = 'need_info';
+    } else if (why) {
+      message = why.replace('the client’s company', 'the company').replace('Add it with the pencil.', 'Add it on the card.');
+      status = 'need_info';
+    } else if (!nothingToAdd(service, search.contact)) {
+      await serviceStep(search, userId, service, { domain, company });
+    } else {
+      message = `${SERVICE_NAMES[service]} was not asked: this card already has all it finds. Nothing spent.`;
+    }
+    if (search.used && search.key) {
+      afterUse(search.key, service, userId);
+      if (!search.keyFailed) await reportWorks(userId, service);
+    }
+    if (search.replaced.length && search.key && !search.keyFailed) {
+      const said = `${SERVICE_NAMES[service]} key ${search.replaced.join(', ')} failed, so key ····${search.key.last4} was used.`;
+      search.note = [search.note, said].filter(Boolean).join(' ');
+    }
+    search.contact.company ??= company;
+    search.contact.website ??= domain ? `https://${domain}` : null;
+    const found = reachable(search.contact);
+    const problems = search.problems.join(' ') || null;
+    const said = [problems, search.note].filter(Boolean).join(' ') || null;
+    status ??= found ? 'found' : problems ? 'failed' : 'not_found';
+    if (status !== 'found' && found) status = 'found';
+    await endCard(card.id, at, { status, message: message ?? said, by: service, contact: keepManual(before, search.contact) });
+  } catch (error) {
+    logger.error({ err: error, cardId: card.id }, 'Person card: Find contact info failed');
+    await endCard(card.id, at, { status: 'failed', message: 'The search failed. Try again.', by: service });
+  }
+}
+
+/**
+ * A card's email and phone typed in by hand: they become the main ones, kept (`mode: manual`), and a
+ * search never writes over them. One cleared: it goes from the lists too. Unchanged: the contact as it was.
+ */
+export function typedCardContact(before: UpworkContact | null, input: { name: string | null; email: string | null; phone: string | null }): UpworkContact | null {
+  const email = input.email ?? null;
+  const phone = input.phone ?? null;
+  if (email === (before?.email ?? null) && phone === (before?.phone ?? null)) return before;
+  const c: UpworkContact = {
+    ...EMPTY_CONTACT,
+    ...(before ?? {}),
+    emails: [...(before?.emails ?? [])],
+    phones: [...(before?.phones ?? [])],
+    sources: [...(before?.sources ?? [])],
+  };
+  if (before?.email && before.email !== email) c.emails = c.emails.filter((e) => e.toLowerCase() !== before.email!.toLowerCase());
+  if (before?.phone && before.phone !== phone) c.phones = c.phones.filter((p) => !samePhone(p, before.phone!));
+  c.email = email;
+  c.phone = phone;
+  c.name ??= input.name;
+  if (email || phone) {
+    c.mode = 'manual';
+    if (!c.sources.includes('By hand')) c.sources.push('By hand');
+  }
+  withAll(c);
+  return c;
+}
+
 // ------------------------------------------------------------------ typed in by hand
 
 const typedContact = (before: UpworkContact | null, input: Partial<UpworkContact>): UpworkContact => ({

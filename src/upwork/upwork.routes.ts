@@ -30,6 +30,12 @@ import {
   MyUpworkSchema,
   PersonContactSchema,
   PersonParamsSchema,
+  PersonCardSchema,
+  PersonCardIdParamsSchema,
+  DeletePersonCardsSchema,
+  FindCardContactSchema,
+  type PersonCardInput,
+  type FindCardContactInput,
   SaveContactSchema,
   SaveKeySchema,
   SaveUpworkJobsSchema,
@@ -75,6 +81,7 @@ import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
 import { modelsForUser } from '../ai/key-models.js';
 import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type MethodInput } from './methods.js';
 import * as proposal from './proposal.service.js';
+import * as cards from './person-cards.js';
 import type { PortfolioItem } from './proposal-text.js';
 
 /**
@@ -106,6 +113,10 @@ import type { PortfolioItem } from './proposal-text.js';
  *   PUT    /jobs/:id/client-person    { name } shows and contacts another of the client's people
  *   DELETE /jobs/:id/people/:personId          removes a suggested person
  *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
+ *   GET    /person-cards   Person cards: { cards (own), fromJobs (the people on own jobs) }
+ *   POST   /person-cards   a new card { name?, title?, company?, website?, city?, country?, linkedin?, email?, phone?, notes?, from? }
+ *   PUT    /person-cards/:cardId  the card as the form says    POST /person-cards/delete { ids }
+ *   POST   /person-cards/:cardId/contact/find { service?, keyId? }    POST /person-cards/:cardId/search/stop
  *   GET    /me             My profile: preferred AI, default service, keys (last 4 characters and credits)
  *   PUT    /me             { preferredAi?, defaultService?, quickFind?, contactScope? }
  *   PUT    /me/keys/:service         { key, accountEmail?, keyId?, add? } saved after its service accepts it
@@ -308,6 +319,44 @@ upworkRouter.put(
     res.json(await upwork.saveJobContact(actor(req), valid.params.id, valid.body));
   },
 );
+
+// ------------------------------------------------------------------ Person cards
+
+const cardInput = ({ from: _from, ...input }: PersonCardInput): cards.CardInput => input;
+
+upworkRouter.get('/person-cards', async (req, res) => {
+  res.json(await cards.listCards(actor(req).id));
+});
+
+upworkRouter.post('/person-cards', validate({ body: PersonCardSchema }), async (req, res) => {
+  const { body } = (req as ValidatedRequest<PersonCardInput>).valid;
+  res.status(201).json(await cards.createCard(actor(req).id, cardInput(body), body.from ?? null));
+});
+
+upworkRouter.post('/person-cards/delete', validate({ body: DeletePersonCardsSchema }), async (req, res) => {
+  const { body } = (req as ValidatedRequest<{ ids: string[] }>).valid;
+  res.json(await cards.deleteCards(actor(req).id, body.ids));
+});
+
+upworkRouter.put('/person-cards/:cardId', validate({ params: PersonCardIdParamsSchema, body: PersonCardSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<PersonCardInput, { cardId: string }>;
+  res.json(await cards.updateCard(actor(req).id, valid.params.cardId, cardInput(valid.body)));
+});
+
+upworkRouter.post(
+  '/person-cards/:cardId/contact/find',
+  validate({ params: PersonCardIdParamsSchema, body: FindCardContactSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<FindCardContactInput, { cardId: string }>;
+    const { card } = await cards.findCardContact(actor(req).id, valid.params.cardId, valid.body);
+    res.status(202).json(card);
+  },
+);
+
+upworkRouter.post('/person-cards/:cardId/search/stop', validate({ params: PersonCardIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { cardId: string }>;
+  res.json(await cards.stopCardSearch(actor(req).id, valid.params.cardId));
+});
 
 // ------------------------------------------------------------------ the Proposal tab (UPWORK-PROPOSAL-PLAN.md)
 

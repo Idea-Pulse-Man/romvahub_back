@@ -253,6 +253,28 @@ export const PersonContactSchema = z.object({
   linkedin: linkedin('in'),
 });
 
+/** Upwork → Person cards: a card typed in by hand (a name, a LinkedIn, an email or a phone at least). */
+export const PersonCardSchema = z.object({
+  name: optional(120),
+  title: optional(150),
+  company: optional(150),
+  website,
+  city: optional(100),
+  country: optional(100),
+  linkedin: linkedin('in'),
+  email,
+  phone,
+  notes: optional(3000),
+  /** A person of one of the user's jobs, copied with what was found for them. */
+  from: z.object({ jobId: z.uuid(), personId }).nullish(),
+});
+export const PersonCardIdParamsSchema = z.object({ cardId: z.uuid('Not a valid card id.') });
+export const DeletePersonCardsSchema = z.object({ ids: z.array(z.uuid()).min(1).max(500) });
+export const FindCardContactSchema = z.object({
+  service: z.enum(SEARCH_SERVICE_VALUES).nullish(),
+  keyId: z.uuid().nullish(),
+});
+
 export const AiTaskParamsSchema = z.object({ id: z.uuid('Not a valid task id.') });
 export const AiTaskAnswerSchema = z.object({ answer: z.string().min(1).max(100_000) });
 export const AiTaskFailedSchema = z.object({ reason: z.string().max(2000).default('') });
@@ -394,6 +416,8 @@ export type FindContactInput = z.infer<typeof FindContactSchema>;
 export type FindLinkedinInput = z.infer<typeof FindLinkedinSchema>;
 export type FindAllContactsInput = z.infer<typeof FindAllContactsSchema>;
 export type PersonContactInput = z.infer<typeof PersonContactSchema>;
+export type PersonCardInput = z.infer<typeof PersonCardSchema>;
+export type FindCardContactInput = z.infer<typeof FindCardContactSchema>;
 export type WatchBeatInput = z.infer<typeof WatchBeatSchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;
 export type SaveKeyInput = z.infer<typeof SaveKeySchema>;

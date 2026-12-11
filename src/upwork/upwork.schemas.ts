@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { domainOf, linkedinUrl } from './contact-text.js';
+import { PROMPT_MAX } from './proposal-text.js';
 
 /** Longest job description kept: the rest is cut, so one job cannot fill the database. */
 export const MAX_DESCRIPTION = 20_000;
@@ -333,9 +334,11 @@ export const MethodsSchema = z.partialRecord(
   }),
 );
 
-const PROMPT_MAX = 8000;
-/** The four proposal prompts; null or "": back to the default. */
-export const PromptsSchema = z.partialRecord(z.enum(['1', '2', '3', '4']), z.string().max(PROMPT_MAX, 'A prompt is 8,000 characters at most.').nullable());
+/** The four proposal prompts; null or "": back to the default. Step 2's default, the proposal rule, is long (2026-12-11). */
+export const PromptsSchema = z.partialRecord(
+  z.enum(['1', '2', '3', '4']),
+  z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
+);
 
 export const PortfolioSchema = z.object({
   items: z

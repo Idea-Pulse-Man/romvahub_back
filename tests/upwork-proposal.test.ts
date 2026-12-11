@@ -9,7 +9,18 @@ import { prisma } from '../src/prisma.js';
 import { providers, type ApiChoice, type AskOptions, type Turn } from '../src/ai/web-search/index.js';
 import { capOf, routeFor } from '../src/upwork/methods.js';
 import { problemHooks } from '../src/upwork/problems.js';
-import { DEFAULT_PROMPTS, proposalCheck, proposalQuestion, proposalResult, referenceItems, referenceLinks, referenceLinksText, splitProposal } from '../src/upwork/proposal-text.js';
+import {
+  ANSWER_FORMAT,
+  DEFAULT_PROMPTS,
+  PROMPT_MAX,
+  proposalCheck,
+  proposalQuestion,
+  proposalResult,
+  referenceItems,
+  referenceLinks,
+  referenceLinksText,
+  splitProposal,
+} from '../src/upwork/proposal-text.js';
 
 const FIVE_WORKS = [
   'Here are the closest:',
@@ -169,6 +180,59 @@ describe('the proposal’s words (no AI)', () => {
     const alone = proposalQuestion(2, 'Write it.', { job, reference: null });
     expect(alone).toContain('jd is `Build a Christian dating app.`');
     expect(alone).not.toContain('\n--\n');
+  });
+
+  it('step 2’s default is the user’s proposal rule made for romva: its skeleton, the "--" links, the jd, the markers and the screening frame', () => {
+    const rule = DEFAULT_PROMPTS[2];
+    // The rule's skeleton and checks (proposal_rule.md, 2026-12-11).
+    expect(rule.startsWith('You are a bid proposal generator')).toBe(true);
+    expect(rule).toContain('🟢 <one very short sentence> 🟢');
+    expect(rule).toContain('Exactly two site lines');
+    expect(rule.split('\n')).toContain('Warm regards from');
+    expect(rule).toContain('## 12. Sites already used');
+    expect(rule).toContain('7daysperformance.co.uk');
+    // Made for the generator: the "--" links are the sites, the jd comes after "jd is", romva's answer format, no code block.
+    expect(rule).toContain('Links under the "--" line come first');
+    expect(rule).toContain('the job description after "jd is"');
+    expect(rule).toContain('No code block');
+    // No line of the rule is "--" and no backtick in it: the links' line and the jd's quotes stay the only ones.
+    expect(rule.split('\n').some((line) => line.trim() === '--')).toBe(false);
+    expect(rule).not.toContain('`');
+    expect(rule).toBe(rule.trim());
+    // The two sites are never claimed as the user's work (left out of the file: "invent credible experience").
+    expect(rule).toContain('Never say or imply that you built them');
+    expect(rule).not.toMatch(/imagine you were one of its developers|invent credible experience|Invented portfolio experience/i);
+    expect(rule.length).toBeLessThanOrEqual(PROMPT_MAX);
+
+    // The question: the rule, "--" and the links, the answer format, then the jd.
+    const job = { ...JOB, description: 'Build a Christian dating app.' };
+    const links = 'https://www.arkdating.app/\nhttps://play.google.com/store/apps/details?id=app.ark.dating';
+    const question = proposalQuestion(2, rule, { job, reference: links });
+    expect(question.startsWith(`${rule}\n--\n${links}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
+    expect(question.endsWith('jd is `Build a Christian dating app.`')).toBe(true);
+    expect(proposalQuestion(2, rule, { job, reference: null }).startsWith(`${rule}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
+
+    // An answer in the rule's skeleton, with its screening answers: Copy final splits the letter from them.
+    const answer = [
+      'API SPRINT',
+      '',
+      '🟢 Streaks computed in UTC. Someone loses theirs at 4pm. 🟢',
+      '',
+      'arkdating.app - Christian dating, swipe and match',
+      'Android: https://play.google.com/store/apps/details?id=app.ark.dating',
+      '',
+      'Body.',
+      '',
+      'Warm regards from',
+      '',
+      '### Screening questions',
+      'Q1: What is your availability?',
+      'Full time.',
+    ].join('\n');
+    const { letter, answers } = splitProposal(proposalResult(`===BEGIN===\n${answer}\n===END===`));
+    expect(letter.startsWith('API SPRINT\n\n🟢')).toBe(true);
+    expect(letter.endsWith('\nWarm regards from')).toBe(true);
+    expect(answers).toEqual([{ n: 1, question: 'What is your availability?', answer: 'Full time.' }]);
   });
 
   it('steps 3–4 keep the screening answers’ frame', () => {
@@ -362,7 +426,9 @@ describe('the Proposal tab', () => {
     expect(question2).toContain('\n--\nhttps://github.com/me/dash\n\n');
     expect(question2).not.toContain('1. Sales dashboard');
     expect(question2).not.toContain('Say I can start Monday.');
-    expect(question2).not.toContain('###');
+    // No data block of romva's after the prompt (the default prompt, the proposal rule, has its own "### Screening questions" line).
+    expect(question2.startsWith(DEFAULT_PROMPTS[2])).toBe(true);
+    expect(question2.slice(DEFAULT_PROMPTS[2].length)).not.toContain('###');
     expect(asked[1]!.options).toEqual({ webSearch: false });
 
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/3/generate`).send({}).expect(200);
@@ -562,6 +628,13 @@ describe('the Proposal tab', () => {
     const reset = await user.agent.put('/api/upwork/me/prompts').send({ '1': null }).expect(200);
     expect(reset.body.prompts['1'].custom).toBe(false);
     await user.agent.put('/api/upwork/me/portfolio').send({ items: [{ title: 'X', link: 'not a link' }] }).expect(400);
+
+    // Step 2's default is the long proposal rule (2026-12-11): it can be saved with one's own lines; saved as it is, it stays the default.
+    const longer = `${DEFAULT_PROMPTS[2]}\nMy rate is $40/hour.`;
+    expect((await user.agent.put('/api/upwork/me/prompts').send({ '2': longer }).expect(200)).body.prompts['2']).toEqual({ text: longer, custom: true });
+    expect((await user.agent.put('/api/upwork/me/prompts').send({ '2': DEFAULT_PROMPTS[2] }).expect(200)).body.prompts['2']).toEqual({ text: DEFAULT_PROMPTS[2], custom: false });
+    const tooLong = await user.agent.put('/api/upwork/me/prompts').send({ '2': 'x'.repeat(PROMPT_MAX + 1) }).expect(400);
+    expect(JSON.stringify(tooLong.body)).toContain('30,000 characters at most');
   });
 
   it('out of date when the prompt or the portfolio changes, and says why; Run all runs it again', async () => {

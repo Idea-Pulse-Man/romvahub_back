@@ -116,7 +116,7 @@ export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: 
 /** betaU 2.3.0+: a watch's job skipped because the quick find (`site`) found nothing about its client. */
 export const QuickFindNobodySchema = z.object({ job: UpworkJobInputSchema, site: z.enum(AI_SITE_VALUES) });
 
-export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'skipped']);
+export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'reply', 'skipped']);
 
 const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.');
 
@@ -146,7 +146,7 @@ export const ListUpworkJobsQuerySchema = z.object({
   /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
   trash: z.enum(['true', 'false']).optional(),
   /**
-   * The list's tabs: `true` only the Applied jobs (the Applied tab), `false` all but them (the Jobs tab).
+   * The list's tabs: `true` only the Applied and Reply jobs (the Applied tab), `false` all but them (the Jobs tab).
    * A `status` asked for wins over `false`. Unset: every status. The Trash holds every status.
    */
   applied: z.enum(['true', 'false']).optional(),

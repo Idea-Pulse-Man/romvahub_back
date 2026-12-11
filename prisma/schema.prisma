@@ -87,6 +87,8 @@ enum UpworkJobStatus {
   NEW     @map("new")
   SAVED   @map("saved")
   APPLIED @map("applied")
+  /// The client replied to the proposal (stays on the Applied tab).
+  REPLY   @map("reply")
   SKIPPED @map("skipped")
 
   @@map("upwork_job_status")

@@ -211,6 +211,25 @@ describe('Upwork jobs', () => {
     expect((await bidder.agent.get('/api/upwork/jobs?applied=false').expect(200)).body.total).toBe(2);
   });
 
+  it('keeps a Reply job on the Applied tab, and counts it on the dashboard', async () => {
+    const bidder = await upworkUser();
+    const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('21'), job('22'), job('23')] }).expect(200);
+    const [x, y] = saved.body.jobs.map((j: { id: string }) => j.id);
+    await bidder.agent.patch(`/api/upwork/jobs/${x}`).send({ status: 'applied' }).expect(200);
+    const replied = await bidder.agent.patch(`/api/upwork/jobs/${y}`).send({ status: 'reply' }).expect(200);
+    expect(replied.body.status).toBe('reply');
+
+    const jobsTab = await bidder.agent.get('/api/upwork/jobs?applied=false').expect(200);
+    expect(jobsTab.body).toMatchObject({ total: 1, appliedCount: 2 });
+    expect((await bidder.agent.get('/api/upwork/jobs?applied=true').expect(200)).body.total).toBe(2);
+    const replyOnly = await bidder.agent.get('/api/upwork/jobs?applied=true&status=reply').expect(200);
+    expect(replyOnly.body.items.map((j: { id: string }) => j.id)).toEqual([y]);
+    expect((await bidder.agent.get('/api/upwork/jobs?applied=true&status=applied').expect(200)).body.total).toBe(1);
+
+    const dashboard = await bidder.agent.get('/api/upwork/dashboard').expect(200);
+    expect(dashboard.body.statuses).toMatchObject({ applied: 1, reply: 1, new: 1 });
+  });
+
   it('moves deleted jobs to the Trash, puts them back, and deletes them for good', async () => {
     const bidder = await upworkUser();
     const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('3'), job('4'), job('5')] }).expect(200);

@@ -20,13 +20,14 @@ import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
-import { clientKey } from './client-key.js';
+import { linkJob } from './clients.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { contactInEnglish, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import { questionsOf } from './proposal-text.js';
+import { reviewsToCopy } from './reviews.js';
 import type {
   FindAllContactsInput,
   FindContactInput,
@@ -51,6 +52,8 @@ const isAdmin = (actor: UpworkActor) => actor.upwork === 'admin';
 /** Days a deleted job stays in the Trash before it is removed for good. */
 export const TRASH_DAYS = 5;
 const TRASH_MS = TRASH_DAYS * 86_400_000;
+/** The Applied tab's statuses: applied to, and a reply came. */
+const APPLIED_TAB: Array<'APPLIED' | 'REPLY'> = ['APPLIED', 'REPLY'];
 
 /** Whose jobs a request reads: the user's own, or (admin) everyone's or one user's. */
 function scopeUserId(actor: UpworkActor, requested?: string): string | null {
@@ -195,8 +198,8 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     ...(full
       ? {
           description: row.description,
-          /** The client's own reviews of their freelancers (betaU 2.2.0+; not shown: the page copies them). */
-          reviewText: row.clientOwnReviewText,
+          /** The freelancers' reviews of the client (not shown: the page copies them; never the client's own of them). */
+          reviewText: reviewsToCopy(row),
           /** The screening questions (null: betaU has not read them yet; []: none). */
           screeningQuestions: questionsOf(row.screeningQuestions),
         }
@@ -245,7 +248,7 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
     people: people.map(personView),
     /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
     reach: { ...reach, person: english(reach.person) },
-    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'skipped',
+    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'skipped',
     notes: link.notes,
     source: link.source,
     /** Read by this user since (null: unread): the list shows it faded. */
@@ -328,7 +331,8 @@ function scraped(job: UpworkJobInput) {
     clientCompanySize: job.clientCompanySize || null,
     clientAbout: job.context?.about?.trim() || null,
     clientReviewText: job.context?.reviews?.trim() || null,
-    clientOwnReviewText: job.context?.clientReviews?.trim() || null,
+    freelancerReviewText: job.context?.freelancerReviews?.trim() || null,
+    clientUpworkId: job.clientUpworkId?.trim() || null,
   };
 }
 
@@ -345,7 +349,7 @@ function known<T extends Record<string, unknown>>(data: T): Partial<T> {
 const isPrismaError = (error: unknown, code: string) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
 
-/** The shared job, made or updated, with its client key up to date. */
+/** The shared job, made or updated, with its client key and client up to date. */
 async function upsertJob(job: UpworkJobInput, betaUVersion: string | null) {
   const data = { ...scraped(job), betaUVersion };
   // Screening questions: a list read now replaces the one known; "none" ([]) only fills a job never read.
@@ -358,9 +362,8 @@ async function upsertJob(job: UpworkJobInput, betaUVersion: string | null) {
   if (questions && !questions.length && row.screeningQuestions === null) {
     row = await prisma.upworkJob.update({ where: { id: row.id }, data: { screeningQuestions: [] } });
   }
-  const key = clientKey(row);
-  if (row.clientKey !== key) await prisma.upworkJob.update({ where: { id: row.id }, data: { clientKey: key } });
-  return row;
+  // Its client (`clients.ts`): what was found for another job of theirs comes onto this one, and the client keeps this job's facts.
+  return linkJob(row);
 }
 
 /** One job of the batch: the shared job, then this user's copy (made, or brought back from the Trash). */
@@ -462,9 +465,10 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     ...(query.status ? { status: query.status.toUpperCase() as 'NEW' } : {}),
     job,
   };
-  // The Applied tab: only Applied jobs; the Jobs tab: all but them (a status asked for wins).
-  if (!trash && query.applied === 'true') where.status = 'APPLIED';
-  else if (!trash && query.applied === 'false' && !query.status) where.status = { not: 'APPLIED' };
+  // The Applied tab: only Applied and Reply jobs (a reply came to one applied to); the Jobs tab: all but them
+  // (a status asked for wins).
+  if (!trash && query.applied === 'true') where.status = query.status === 'reply' || query.status === 'applied' ? where.status : { in: APPLIED_TAB };
+  else if (!trash && query.applied === 'false' && !query.status) where.status = { notIn: APPLIED_TAB };
   if (query.from || query.to) {
     where.createdAt = {
       ...(query.from ? { gte: zonedMidnight(query.from, query.tz) } : {}),
@@ -518,7 +522,7 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
   const [total, trashCount, appliedCount, rows] = await Promise.all([
     prisma.upworkJobUser.count({ where }),
     prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: { not: null } } }),
-    prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: null, status: 'APPLIED' } }),
+    prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: null, status: { in: APPLIED_TAB } } }),
     COMPUTED_SORTS.has(sort)
       ? computedPage(where, sort, way, skip, query.pageSize)
       : prisma.upworkJobUser.findMany({ where, orderBy, include, skip, take: query.pageSize }),
@@ -873,7 +877,7 @@ export async function dashboard(actor: UpworkActor, query: UpworkDashboardQuery)
       WHERE ${scope} AND j."experienceLevel" IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 5`,
   ]);
   const named = (rows: Array<{ name: string; count: bigint }>) => rows.map((row) => ({ name: row.name, count: num(row.count) }));
-  const statusCounts = { new: 0, saved: 0, applied: 0, skipped: 0 };
+  const statusCounts = { new: 0, saved: 0, applied: 0, reply: 0, skipped: 0 };
   for (const row of statuses) statusCounts[row.name as keyof typeof statusCounts] = num(row.count);
 
   let perUser: Array<{ id: string; email: string; name: string; total: number; last7: number; today: number }> | undefined;

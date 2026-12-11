@@ -35,6 +35,8 @@ const TABLES = [
   'maker_computers',
   // Shared by the users who saved them (their copies go with the users).
   'upwork_jobs',
+  // Upwork clients (`upwork/clients.ts`): kept when their jobs go, so cleared on their own.
+  'upwork_clients',
   // Deployment-wide: the backup and Telegram switches.
   'server_settings',
   // Deployment-wide: what Google translated (a test that fakes Google must not leave its words).

@@ -10,7 +10,7 @@ import { fetchJobPage } from '../jobs/fetch-page.js';
 import { readViaReader } from '../jobs/reader.js';
 import { logger } from '../logger.js';
 import { signalhireHook } from './signalhire-callback.js';
-import { goodEmail, goodPhone, linkedinUrl, readPage, rootDomain, titleRank, type PageFacts } from './contact-text.js';
+import { domainOf, goodEmail, goodPhone, linkedinUrl, readPage, rootDomain, titleRank, type PageFacts } from './contact-text.js';
 
 const TIMEOUT_MS = 15_000;
 /** Pages of the client's website read for one search, the first page included. */
@@ -647,6 +647,52 @@ export async function icypeasEmail(key: string, name: string, domainOrCompany: s
     return { email: good, said: good ? '' : `status ${status}${bad.length ? `, emails ${[...new Set(bad)].join('/')}` : ''}` };
   }
   throw new SourceError('Icypeas took too long. Try again in a minute.');
+}
+
+/** A LinkedIn read by Icypeas: who it is, where they work now, and the email or phone on it, if any. */
+export interface IcypeasProfile extends FoundPerson {
+  /** Their current employers: names and websites (for `worksAt`). */
+  employers: string[];
+  /** The current employer's name and website ("icypace.com"). */
+  company: string | null;
+  domain: string | null;
+}
+
+/**
+ * One LinkedIn profile by its address (user, 2026-12-09: "can search with only LinkedIn?"):
+ * GET /api/scrape/profile, answered at once, 1.5 credits when found. Null: Icypeas does not know it.
+ */
+export async function icypeasProfile(key: string, linkedin: string): Promise<IcypeasProfile | null> {
+  const { body } = await call('Icypeas', `https://app.icypeas.com/api/scrape/profile?url=${encodeURIComponent(linkedin)}`, {
+    method: 'GET',
+    headers: { 'content-type': 'application/json', ...icypeasHeaders(key) },
+  });
+  if (body['success'] === false) icypeasFailure(body, 'read this LinkedIn');
+  const result = obj(body['result']);
+  const name = [str(result['firstname']), str(result['lastname'])].filter(Boolean).join(' ');
+  if (str(body['status']) !== 'FOUND' || !name) return null;
+  const jobs = list(result['worksFor']);
+  // Now: no end, or Icypeas' "0000-01-01" for none; else the first one listed.
+  const now = jobs.filter((job) => !str(job['endDate']) || str(job['endDate'])!.startsWith('0000'));
+  const current = now.length ? now : jobs.slice(0, 1);
+  const first = current[0];
+  const firm = obj(first?.['company']);
+  const site = (job: Json) => str(obj(job['company'])['website']);
+  const host = first ? domainOf(site(first)) : null;
+  const domain = host ? rootDomain(host) : null;
+  const contact = obj(result['ContactInfo']);
+  const email = str(result['linkedinEmail']) ?? str(contact['linkedinEmail']);
+  const phone = str(contact['phoneNumber']);
+  return {
+    name,
+    title: str(first?.['jobTitle'], 100) ?? str(result['headline'], 100),
+    email: email ? goodEmail(email) : null,
+    phone: phone ? goodPhone(phone) : null,
+    linkedin: linkedinUrl(str(result['url'], 300) ?? linkedin, 'in') ?? linkedin,
+    employers: [...new Set(current.flatMap((job) => [str(job['name']), str(obj(job['company'])['name']), site(job)]).filter((v): v is string => Boolean(v)))],
+    company: str(firm['name']) ?? str(first?.['name']),
+    domain,
+  };
 }
 
 // ------------------------------------------------------------------ SignalHire

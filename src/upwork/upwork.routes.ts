@@ -30,10 +30,17 @@ import {
   MyUpworkSchema,
   PersonContactSchema,
   PersonParamsSchema,
+  PersonCardSchema,
+  PersonCardIdParamsSchema,
+  DeletePersonCardsSchema,
+  FindCardContactSchema,
+  type PersonCardInput,
+  type FindCardContactInput,
   SaveContactSchema,
   SaveKeySchema,
   SaveUpworkJobsSchema,
   QuickFindQuestionSchema,
+  QuickFindNobodySchema,
   QuickFindRunSchema,
   UpdateUpworkJobSchema,
   UpworkDashboardQuerySchema,
@@ -64,6 +71,7 @@ import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
 import { AI_KEY_SERVICE, AI_SITES, type AiSite } from '../ai/web-search/index.js';
 import { quickFindQuestion, quickFindRun, startQuickFindRun } from './linkedin.service.js';
+import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
@@ -73,6 +81,7 @@ import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
 import { modelsForUser } from '../ai/key-models.js';
 import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type MethodInput } from './methods.js';
 import * as proposal from './proposal.service.js';
+import * as cards from './person-cards.js';
 import type { PortfolioItem } from './proposal-text.js';
 
 /**
@@ -86,6 +95,8 @@ import type { PortfolioItem } from './proposal-text.js';
  *   POST   /quick-find/run       (betaU 1.6.7+, before a save, `why: 'key'` above) { job, backup? } → { run: { id, site } | null, why }:
  *                                romva asks with the user's API key (`backup`: the backup's key); GET /quick-find/run/:id →
  *                                { status: running | done, site, answer?, failed? }
+ *   POST   /quick-find/nobody    (betaU 2.3.0+) { job, site } a watch's job skipped for "found nothing": its client
+ *                                (`clients.ts`) is noted as searched, nobody found → { noted }; its next job gets `why: 'nobody'`
  *   GET    /jobs/ids       the Upwork ids this user already has, the Trash too (the extension skips them)
  *   GET    /jobs/live      (the website's sign-in, the Qt app) a live stream (Server-Sent Events): `event: jobs`
  *                          `{ events: [{ kind: new|updated|trashed|restored|deleted, id, userId }] }` when a job
@@ -102,6 +113,10 @@ import type { PortfolioItem } from './proposal-text.js';
  *   PUT    /jobs/:id/client-person    { name } shows and contacts another of the client's people
  *   DELETE /jobs/:id/people/:personId          removes a suggested person
  *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
+ *   GET    /person-cards   Person cards: { cards (own), fromJobs (the people on own jobs) }
+ *   POST   /person-cards   a new card { name?, title?, company?, website?, city?, country?, linkedin?, email?, phone?, notes?, from? }
+ *   PUT    /person-cards/:cardId  the card as the form says    POST /person-cards/delete { ids }
+ *   POST   /person-cards/:cardId/contact/find { service?, keyId? }    POST /person-cards/:cardId/search/stop
  *   GET    /me             My profile: preferred AI, default service, keys (last 4 characters and credits)
  *   PUT    /me             { preferredAi?, defaultService?, quickFind?, contactScope? }
  *   PUT    /me/keys/:service         { key, accountEmail?, keyId?, add? } saved after its service accepts it
@@ -126,7 +141,7 @@ import type { PortfolioItem } from './proposal-text.js';
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
  *   DELETE /tokens/:id     (Upwork Admin) revoked: it stops working at once
  *
- * An Upwork token opens only POST /jobs, POST /quick-find/question, /quick-find/run, GET /jobs/ids, GET /token, the AI task routes and /watch
+ * An Upwork token opens only POST /jobs, POST /quick-find/question, /quick-find/run, /quick-find/nobody, GET /jobs/ids, GET /token, the AI task routes and /watch
  * (`upwork-tokens.ts`). The keys (/me) are for the website's sign-in only.
  */
 export const upworkRouter: Router = Router();
@@ -162,6 +177,13 @@ upworkRouter.post('/quick-find/question', validate({ body: QuickFindQuestionSche
 upworkRouter.post('/quick-find/run', validate({ body: QuickFindRunSchema }), async (req, res) => {
   const body = (req as ValidatedRequest<{ job: UpworkJobInput; backup?: boolean }>).valid.body;
   res.json(await startQuickFindRun(actor(req).id, body.job, { backup: body.backup === true }));
+});
+
+/** betaU 2.3.0+: a watch's job skipped because its quick find found nothing: the client is not asked about again. */
+upworkRouter.post('/quick-find/nobody', validate({ body: QuickFindNobodySchema }), async (req, res) => {
+  actor(req);
+  const body = (req as ValidatedRequest<{ job: UpworkJobInput; site: AiSite }>).valid.body;
+  res.json(await noteNobody(body.job, body.site));
 });
 
 /** Where that search is: `running`, or `done` with the answer or why there is none; 404 once it is gone (15 minutes). */
@@ -297,6 +319,44 @@ upworkRouter.put(
     res.json(await upwork.saveJobContact(actor(req), valid.params.id, valid.body));
   },
 );
+
+// ------------------------------------------------------------------ Person cards
+
+const cardInput = ({ from: _from, ...input }: PersonCardInput): cards.CardInput => input;
+
+upworkRouter.get('/person-cards', async (req, res) => {
+  res.json(await cards.listCards(actor(req).id));
+});
+
+upworkRouter.post('/person-cards', validate({ body: PersonCardSchema }), async (req, res) => {
+  const { body } = (req as ValidatedRequest<PersonCardInput>).valid;
+  res.status(201).json(await cards.createCard(actor(req).id, cardInput(body), body.from ?? null));
+});
+
+upworkRouter.post('/person-cards/delete', validate({ body: DeletePersonCardsSchema }), async (req, res) => {
+  const { body } = (req as ValidatedRequest<{ ids: string[] }>).valid;
+  res.json(await cards.deleteCards(actor(req).id, body.ids));
+});
+
+upworkRouter.put('/person-cards/:cardId', validate({ params: PersonCardIdParamsSchema, body: PersonCardSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<PersonCardInput, { cardId: string }>;
+  res.json(await cards.updateCard(actor(req).id, valid.params.cardId, cardInput(valid.body)));
+});
+
+upworkRouter.post(
+  '/person-cards/:cardId/contact/find',
+  validate({ params: PersonCardIdParamsSchema, body: FindCardContactSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<FindCardContactInput, { cardId: string }>;
+    const { card } = await cards.findCardContact(actor(req).id, valid.params.cardId, valid.body);
+    res.status(202).json(card);
+  },
+);
+
+upworkRouter.post('/person-cards/:cardId/search/stop', validate({ params: PersonCardIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { cardId: string }>;
+  res.json(await cards.stopCardSearch(actor(req).id, valid.params.cardId));
+});
 
 // ------------------------------------------------------------------ the Proposal tab (UPWORK-PROPOSAL-PLAN.md)
 

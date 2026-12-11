@@ -70,6 +70,8 @@ export const UpworkJobInputSchema = z.object({
   clientHours: z.number().int().min(0).max(1_000_000_000).nullish(),
   clientIndustry: text(100),
   clientCompanySize: text(100),
+  /** betaU 2.3.0+: Upwork's own id of the client's account (`buyer.company.companyId`): the client known again. */
+  clientUpworkId: text(100),
   /**
    * betaU 1.8.5+: the screening questions Upwork asks with a proposal, in order ([]: none).
    * Left out (older betaU, or not read): the ones known stay.
@@ -84,8 +86,9 @@ export const UpworkJobInputSchema = z.object({
    * history (their reviews). Kept on the job (not shown) for Find people and "Copy reviews".
    */
   context: z
-    // betaU 2.2.0+: clientReviews = the client's own reviews of their freelancers ("Copy reviews").
-    .object({ about: text(3_000), reviews: text(10_000), clientReviews: text(10_000) })
+    // betaU 2.3.1+: freelancerReviews = the freelancers' reviews of the client ("Copy reviews").
+    // clientReviews (2.2.0–2.3.0: the client's own reviews of their freelancers) is taken and not kept.
+    .object({ about: text(3_000), reviews: text(10_000), freelancerReviews: text(10_000), clientReviews: text(10_000) })
     .nullish(),
   /**
    * betaU 1.5.0+: the quick find it asked before saving (`POST /quick-find/question`):
@@ -110,8 +113,10 @@ export const SaveUpworkJobsSchema = z.object({
 export const QuickFindQuestionSchema = z.object({ job: UpworkJobInputSchema });
 /** betaU 2.1.0+: `backup` asks with the key on the quick find's backup (its own AI was busy with another job). */
 export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: z.boolean().optional() });
+/** betaU 2.3.0+: a watch's job skipped because the quick find (`site`) found nothing about its client. */
+export const QuickFindNobodySchema = z.object({ job: UpworkJobInputSchema, site: z.enum(AI_SITE_VALUES) });
 
-export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'skipped']);
+export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'reply', 'skipped']);
 
 const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.');
 
@@ -141,7 +146,7 @@ export const ListUpworkJobsQuerySchema = z.object({
   /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
   trash: z.enum(['true', 'false']).optional(),
   /**
-   * The list's tabs: `true` only the Applied jobs (the Applied tab), `false` all but them (the Jobs tab).
+   * The list's tabs: `true` only the Applied and Reply jobs (the Applied tab), `false` all but them (the Jobs tab).
    * A `status` asked for wins over `false`. Unset: every status. The Trash holds every status.
    */
   applied: z.enum(['true', 'false']).optional(),
@@ -248,6 +253,28 @@ export const PersonContactSchema = z.object({
   linkedin: linkedin('in'),
 });
 
+/** Upwork → Person cards: a card typed in by hand (a name, a LinkedIn, an email or a phone at least). */
+export const PersonCardSchema = z.object({
+  name: optional(120),
+  title: optional(150),
+  company: optional(150),
+  website,
+  city: optional(100),
+  country: optional(100),
+  linkedin: linkedin('in'),
+  email,
+  phone,
+  notes: optional(3000),
+  /** A person of one of the user's jobs, copied with what was found for them. */
+  from: z.object({ jobId: z.uuid(), personId }).nullish(),
+});
+export const PersonCardIdParamsSchema = z.object({ cardId: z.uuid('Not a valid card id.') });
+export const DeletePersonCardsSchema = z.object({ ids: z.array(z.uuid()).min(1).max(500) });
+export const FindCardContactSchema = z.object({
+  service: z.enum(SEARCH_SERVICE_VALUES).nullish(),
+  keyId: z.uuid().nullish(),
+});
+
 export const AiTaskParamsSchema = z.object({ id: z.uuid('Not a valid task id.') });
 export const AiTaskAnswerSchema = z.object({ answer: z.string().min(1).max(100_000) });
 export const AiTaskFailedSchema = z.object({ reason: z.string().max(2000).default('') });
@@ -303,8 +330,6 @@ export const MethodsSchema = z.partialRecord(
     ...methodModels,
     /** Proposal step 1 only: the AI looks on the web. */
     webSearch: z.boolean().optional(),
-    /** Proposal step 4 only: by romva's rules (free), an AI, or in step 3's run. */
-    clean: z.enum(['rules', 'ai', 'with3']).optional(),
   }),
 );
 
@@ -339,8 +364,6 @@ export const GenerateStepSchema = z.object({
   site: z.enum(AI_SITE_VALUES).nullish(),
   via,
   keyId: z.uuid().nullish(),
-  /** Step 4: by romva's rules this once (free, no AI). */
-  rules: z.boolean().optional(),
 });
 export const StepTextSchema = z.object({ text: z.string().max(20_000) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */
@@ -393,6 +416,8 @@ export type FindContactInput = z.infer<typeof FindContactSchema>;
 export type FindLinkedinInput = z.infer<typeof FindLinkedinSchema>;
 export type FindAllContactsInput = z.infer<typeof FindAllContactsSchema>;
 export type PersonContactInput = z.infer<typeof PersonContactSchema>;
+export type PersonCardInput = z.infer<typeof PersonCardSchema>;
+export type FindCardContactInput = z.infer<typeof FindCardContactSchema>;
 export type WatchBeatInput = z.infer<typeof WatchBeatSchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;
 export type SaveKeyInput = z.infer<typeof SaveKeySchema>;

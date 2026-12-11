@@ -288,7 +288,8 @@ describe('Find LinkedIn', () => {
     replies.push(answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]));
     await find(await save(user));
     const second = await find(await save(user));
-    expect(second.linkedin).toMatchObject({ status: 'found', message: 'Found for another job of this client.' });
+    // Copied from the client's record when it was saved (`clients.ts`).
+    expect(second.linkedin).toMatchObject({ status: 'found', message: 'Saved for this client: found for another job of theirs.' });
     expect(second.people).toHaveLength(1);
     expect(questions).toHaveLength(1);
   });

@@ -1289,6 +1289,7 @@ model Profile {
   savedAnswers          ProfileSavedAnswer[]
   learnedFields         ProfileLearnedField[]
   questionAnswers       ProfileQuestionAnswer[]
+  questionGenerateJobs  QuestionGenerateJob[]
 
   /// The Profile's Outlook, when connected (Edit Profile → Email).
   mailAccount MailAccount?
@@ -1549,6 +1550,34 @@ model ProfileQuestionAnswer {
 
   @@unique([profileId, groupKey])
   @@map("profile_question_answers")
+}
+
+/// Generate with no API key (QUESTION-GROUPS-PLAN phase 2): a part of the questions (about 40)
+/// waits for betaR on this Profile's token, which asks the chosen AI's browser tab and sends the
+/// answers back.
+model QuestionGenerateJob {
+  id        String    @id @default(uuid()) @db.Uuid
+  profileId String    @db.Uuid
+  profile   Profile   @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  /// The AI's tab: openai (ChatGPT), anthropic (Claude), gemini, deepseek or grok.
+  provider  String
+  /// queued → taken (a betaR asks it) → done / failed.
+  status    String    @default("queued")
+  /// The questions: [{ key, question, choices? }].
+  items     Json
+  /// The whole message for the chat.
+  prompt    String
+  /// Which betaR took it ("chrome · DESKTOP-1").
+  takenBy   String    @default("")
+  takenAt   DateTime?
+  answered  Int       @default(0)
+  error     String    @default("")
+  createdBy String    @default("")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @default(now()) @updatedAt
+
+  @@index([profileId, status])
+  @@map("question_generate_jobs")
 }
 
 /// Grants a User account access to an application Profile.

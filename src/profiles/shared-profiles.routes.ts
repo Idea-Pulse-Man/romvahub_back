@@ -15,6 +15,7 @@ import {
   type ProfileIdParams,
 } from '../admin/profiles.schemas.js';
 import * as profilesService from '../admin/profiles.service.js';
+import { assertProfileAccess } from './profile-prompts.service.js';
 import { z } from 'zod';
 import { currentActor } from '../auth/actor.js';
 import * as promptsService from './profile-prompts.service.js';
@@ -22,9 +23,18 @@ import * as avoidService from './profile-avoid.service.js';
 import * as defaultsService from './apply-defaults.service.js';
 import * as learnedService from './learned-fields.service.js';
 import * as questionsService from './question-groups.service.js';
+import * as questionLive from './question-live.js';
 import {
   JobSitePasswordSchema,
   BetarQuestionsQuerySchema,
+  GenerateJobParamsSchema,
+  GenerateJobResultSchema,
+  GenerateNextQuerySchema,
+  QuestionSaveSchema,
+  type GenerateJobParams,
+  type GenerateJobResultInput,
+  type GenerateNextQuery,
+  type QuestionSaveInput,
   QuestionAnswerSchema,
   QuestionCheckSchema,
   QuestionGenerateSchema,
@@ -335,6 +345,45 @@ sharedProfilesRouter.post('/:id/questions/split', validate({ params: ProfileIdPa
 sharedProfilesRouter.post('/:id/questions/generate', validate({ params: ProfileIdParamsSchema, body: QuestionGenerateSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<QuestionGenerateInput, ProfileIdParams>;
   res.json(await questionsService.generate(currentActor(req), valid.params.id, valid.body));
+});
+
+sharedProfilesRouter.post('/:id/questions/generate/cancel', validate({ params: ProfileIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, ProfileIdParams>;
+  res.json(await questionsService.cancelGenerate(currentActor(req), valid.params.id));
+});
+
+/**
+ * Phase 2 (QUESTION-GROUPS-PLAN): betaR on the Profile's token takes Generate parts for its AI tab
+ * and sends the answers back; saves answers from its Autofill window; and holds the live stream.
+ */
+sharedProfilesRouter.get(
+  '/:id/questions/generate/next',
+  validate({ params: ProfileIdParamsSchema, query: GenerateNextQuerySchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<unknown, ProfileIdParams, GenerateNextQuery>;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await questionsService.nextGenerateJob(currentActor(req), valid.params.id, valid.query.worker));
+  },
+);
+
+sharedProfilesRouter.post(
+  '/:id/questions/generate/:jobId/result',
+  validate({ params: GenerateJobParamsSchema, body: GenerateJobResultSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<GenerateJobResultInput, GenerateJobParams>;
+    res.json(await questionsService.finishGenerateJob(currentActor(req), valid.params.id, valid.params.jobId, valid.body));
+  },
+);
+
+sharedProfilesRouter.post('/:id/questions/save', validate({ params: ProfileIdParamsSchema, body: QuestionSaveSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<QuestionSaveInput, ProfileIdParams>;
+  res.json(await questionsService.saveFromBetar(currentActor(req), valid.params.id, valid.body));
+});
+
+sharedProfilesRouter.get('/:id/questions/live', validate({ params: ProfileIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, ProfileIdParams>;
+  await assertProfileAccess(currentActor(req), valid.params.id);
+  questionLive.openStream(res, valid.params.id);
 });
 
 sharedProfilesRouter.get(

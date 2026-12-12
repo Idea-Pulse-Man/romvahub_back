@@ -180,13 +180,14 @@ export async function resolveAiConfig(userId?: string): Promise<AiConfig> {
  * own key for it first, then the key saved on the AI Settings screen (when it is that platform's),
  * then the environment's. Null: no key for it anywhere (betaR's browser tab is the way then).
  */
-export async function resolveAiConfigFor(provider: AiProvider, userId?: string): Promise<AiConfig | null> {
+export async function resolveAiConfigFor(provider: AiProvider, userId?: string, options: { peek?: boolean } = {}): Promise<AiConfig | null> {
   const row = await readRow();
   const serverProvider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
   const model = provider === serverProvider ? row?.model || env.AI_MODEL || DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
   const own = userId ? await keyToUse(userId, 'remote', provider).catch(() => null) : null;
   if (own) {
-    await markUsed(own.id, userId!);
+    // `peek`: only asking whether a key exists (the AI list's "key" / "tab"), not using it.
+    if (!options.peek) await markUsed(own.id, userId!);
     return { provider, apiKey: own.key, model, timeoutMs: env.AI_REQUEST_TIMEOUT_MS };
   }
   const stored = provider === serverProvider ? decryptSecret(row?.apiKeyEncrypted) : undefined;

@@ -158,8 +158,48 @@ export type QuestionMergeInput = z.infer<typeof QuestionMergeSchema>;
 export const QuestionSplitSchema = z.object({ key: GroupKey });
 export type QuestionSplitInput = z.infer<typeof QuestionSplitSchema>;
 
-export const QuestionGenerateSchema = z.object({ provider: z.enum(['openai', 'anthropic', 'gemini', 'deepseek']).optional() });
+export const QuestionGenerateSchema = z.object({ provider: z.enum(['openai', 'anthropic', 'gemini', 'deepseek', 'grok']).optional() });
 export type QuestionGenerateInput = z.infer<typeof QuestionGenerateSchema>;
 
 export const BetarQuestionsQuerySchema = z.object({ version: z.string().trim().max(64).optional() });
 export type BetarQuestionsQuery = z.infer<typeof BetarQuestionsQuerySchema>;
+
+// ---- Phase 2: Generate in betaR's browser tab, and answers from betaR's Autofill window.
+
+const Worker = z.string().trim().max(120).default('');
+
+export const GenerateNextQuerySchema = z.object({ worker: Worker });
+export type GenerateNextQuery = z.infer<typeof GenerateNextQuerySchema>;
+
+export const GenerateJobParamsSchema = z.object({
+  id: z.uuid('Not a valid profile id.'),
+  jobId: z.uuid('Not a valid Generate part id.'),
+});
+export type GenerateJobParams = z.infer<typeof GenerateJobParamsSchema>;
+
+export const GenerateJobResultSchema = z.object({
+  answers: z.array(z.object({ id: z.string().trim().min(1).max(700), answer: AnswerValueSchema })).max(80).default([]),
+  error: z.string().trim().max(300).default(''),
+  worker: Worker,
+});
+export type GenerateJobResultInput = z.infer<typeof GenerateJobResultSchema>;
+
+export const QuestionSaveSchema = z.object({
+  site: SiteId,
+  job: z.string().trim().max(200).default(''),
+  /** edited: the bidder chose it (over any answer); forms: ChatGPT's, only where there is none. */
+  origin: z.enum(['edited', 'forms']).default('edited'),
+  worker: Worker,
+  items: z
+    .array(
+      z.object({
+        question: z.string().trim().min(1).max(600),
+        answer: AnswerValueSchema,
+        element: z.string().trim().max(40).default(''),
+        options: z.array(z.string().max(300)).max(60).default([]),
+      }),
+    )
+    .min(1)
+    .max(50),
+});
+export type QuestionSaveInput = z.infer<typeof QuestionSaveSchema>;

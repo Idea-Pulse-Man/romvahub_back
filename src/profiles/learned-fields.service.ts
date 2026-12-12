@@ -5,6 +5,7 @@ import { prisma } from '../prisma.js';
 import { questionKey } from './apply-defaults.service.js';
 import type { LearnedBatchInput } from './apply-defaults.schemas.js';
 import { assertProfileAccess } from './profile-prompts.service.js';
+import { publishNewQuestions } from './question-live.js';
 
 /**
  * Study (betaR): every question met on a job site's forms, one row per site and
@@ -118,6 +119,7 @@ export async function addLearned(actor: Actor, profileId: string, input: Learned
   await assertProfileAccess(actor, profileId);
   const now = new Date();
   let learned = 0;
+  let created = 0;
   const seen = new Set<string>();
   for (const field of input.fields) {
     const key = questionKey(field.question);
@@ -162,6 +164,7 @@ export async function addLearned(actor: Actor, profileId: string, input: Learned
         data: { profileId, site: input.site, questionKey: key, ...data, answers: (entry ? [entry] : []) as unknown as Prisma.InputJsonValue, firstSeenAt: now },
       });
       learned += 1;
+      created += 1;
     } catch (error) {
       // The same question from another computer at the same moment: met again on its row.
       if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) throw error;
@@ -169,6 +172,8 @@ export async function addLearned(actor: Actor, profileId: string, input: Learned
       learned += 1;
     }
   }
+  // A new question: every betaR's list may change (QUESTION-GROUPS-PLAN phase 2, live updates).
+  if (created) publishNewQuestions();
   return { study: true, learned };
 }
 

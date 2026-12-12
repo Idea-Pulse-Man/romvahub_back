@@ -41,6 +41,8 @@ const TABLES = [
   'server_settings',
   // Deployment-wide: what Google translated (a test that fakes Google must not leave its words).
   'text_translations',
+  // Deployment-wide: question groups' Move and Merge (QUESTION-GROUPS-PLAN), for every Profile.
+  'question_groups',
 ];
 
 beforeEach(async () => {

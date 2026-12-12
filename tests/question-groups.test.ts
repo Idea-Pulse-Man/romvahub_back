@@ -5,7 +5,7 @@ import * as aiConfig from '../src/ai-config/ai-config.service.js';
 import * as providers from '../src/resume/providers/index.js';
 import { createAdmin, request } from './helpers.js';
 
-/** QUESTION-GROUPS-PLAN phase 1: groups of Study's questions, a Profile's answers, Generate, betaR's download. */
+/** QUESTION-GROUPS-PLAN phases 1 and 2: groups of Study's questions, a Profile's answers, Generate, betaR's download. */
 
 async function standaloneProfile(firstName = 'Avery'): Promise<string> {
   const row = await prisma.profile.create({ data: { firstName, lastName: 'Lane', email: `${firstName.toLowerCase()}@example.com` }, select: { id: true } });
@@ -57,7 +57,7 @@ async function setup() {
 const fakeAi = (answers: (questions: { key: string; question: string }[]) => { key: string; answer: string }[]) => {
   vi.spyOn(aiConfig, 'resolveAiConfigFor').mockResolvedValue({ provider: 'openai', apiKey: 'test-key', model: 'test-model', timeoutMs: 110_000 });
   const generate = vi.fn(async (_config: unknown, request: { user: string }) => {
-    const questions = JSON.parse(request.user.split('The questions:\n')[1]) as { key: string; question: string }[];
+    const questions = JSON.parse(request.user.split('The questions:\n')[1] ?? '[]') as { key: string; question: string }[];
     return { answers: answers(questions) };
   });
   vi.spyOn(providers, 'loadProvider').mockResolvedValue({ generate, chat: async function* () {}, listModels: async () => [] } as never);
@@ -109,16 +109,151 @@ describe('/api/profiles/:id/questions', () => {
     const onCallA = (await admin.agent.get(`/api/profiles/${a}/questions`).expect(200)).body.groups.find((item: Group) => /on.call/i.test(item.title));
     expect(onCallA).toMatchObject({ answer: 'Yes', origin: 'forms' });
     // Technical and from-the-Profile groups never get an answer.
-    const sent = generate.mock.calls.flatMap((call) => JSON.parse((call[1] as { user: string }).user.split('The questions:\n')[1]) as { key: string }[]);
+    const sent = generate.mock.calls.flatMap((call) => JSON.parse((call[1] as { user: string }).user.split('The questions:\n')[1] ?? '[]') as { key: string }[]);
     expect(sent.some((item) => /kafka|profile:/i.test(item.key))).toBe(false);
   });
 
-  it('says so when the chosen AI has no key anywhere (betaR’s tab in phase 2), after copying', async () => {
-    const { admin, b } = await setup();
+  it('no key for the chosen AI: the questions wait for betaR’s tab, which takes a part and sends the answers back', async () => {
+    const { admin, b, group } = await setup();
     vi.spyOn(aiConfig, 'resolveAiConfigFor').mockResolvedValue(null);
     const made = (await admin.agent.post(`/api/profiles/${b}/questions/generate`).send({ provider: 'gemini' }).expect(200)).body;
-    expect(made).toMatchObject({ copied: 2, generated: 0, left: 1, needsKey: true, provider: 'gemini' });
-    expect(made.message).toMatch(/No API key for Gemini/);
+    expect(made).toMatchObject({ copied: 2, generated: 0, left: 1, queued: 1, provider: 'gemini' });
+    expect(made.message).toMatch(/wait for betaR.*Gemini tab/);
+    const page = (await admin.agent.get(`/api/profiles/${b}/questions`).expect(200)).body;
+    expect(page.tab).toMatchObject({ queued: 1, taken: 0, provider: 'gemini', failed: null });
+    expect(page.platforms.map((item: { id: string; way: string }) => `${item.id}:${item.way}`)).toEqual(['openai:tab', 'anthropic:tab', 'gemini:tab', 'deepseek:tab', 'grok:tab']);
+
+    // betaR on the Profile's token takes it: the Gemini tab, the message, the questions by id.
+    const bearer = `Bearer ${await tokenFor(b, admin.id)}`;
+    const { job } = (await request().get(`/api/profiles/${b}/questions/generate/next?worker=chrome%20%C2%B7%20PC-1`).set('authorization', bearer).expect(200)).body;
+    expect(job).toMatchObject({ provider: 'gemini', site: 'gemini', name: 'Gemini' });
+    expect(job.items).toEqual([{ id: expect.stringMatching(/^q:/), question: 'Are you willing to work weekends?', choices: ['Yes', 'No'] }]);
+    expect(job.prompt).toMatch(/Avery|Blake/);
+    expect(job.prompt).toMatch(/"id":"<the question's id>"/);
+    // Taken: nobody else gets it.
+    expect((await request().get(`/api/profiles/${b}/questions/generate/next`).set('authorization', bearer).expect(200)).body).toEqual({ job: null });
+    expect((await admin.agent.get(`/api/profiles/${b}/questions`).expect(200)).body.tab).toMatchObject({ queued: 0, taken: 1, takenBy: 'chrome · PC-1' });
+
+    const done = (await request()
+      .post(`/api/profiles/${b}/questions/generate/${job.id}/result`)
+      .set('authorization', bearer)
+      .send({ answers: [{ id: job.items[0].id, answer: 'Yes' }, { id: 'rule:needsSponsorship', answer: 'Yes' }], worker: 'chrome · PC-1' })
+      .expect(200)).body;
+    // Only the part's own questions; the sponsorship copied from forms stays.
+    expect(done).toEqual({ saved: 1, status: 'done' });
+    expect(await group(b, job.items[0].id)).toMatchObject({ answer: 'Yes', origin: 'ai' });
+    expect(await group(b, 'rule:needsSponsorship')).toMatchObject({ answer: 'No', origin: 'forms' });
+    expect((await admin.agent.get(`/api/profiles/${b}/questions`).expect(200)).body.tab).toMatchObject({ queued: 0, taken: 0, answered: 1, failed: null });
+    // Sent twice: nothing more.
+    expect((await request().post(`/api/profiles/${b}/questions/generate/${job.id}/result`).set('authorization', bearer).send({ answers: [] }).expect(200)).body).toEqual({ saved: 0, status: 'done' });
+  });
+
+  it('a tab that could not answer: the page shows why; Stop drops waiting parts; Grok is always a tab', async () => {
+    const { admin, b } = await setup();
+    vi.spyOn(aiConfig, 'resolveAiConfigFor').mockResolvedValue({ provider: 'openai', apiKey: 'k', model: 'm', timeoutMs: 1000 });
+    expect((await admin.agent.post(`/api/profiles/${b}/questions/generate`).send({ provider: 'grok' }).expect(200)).body).toMatchObject({ queued: 1, provider: 'grok' });
+    const bearer = `Bearer ${await tokenFor(b, admin.id)}`;
+    const { job } = (await request().get(`/api/profiles/${b}/questions/generate/next`).set('authorization', bearer).expect(200)).body;
+    expect(job.site).toBe('grok');
+    await request().post(`/api/profiles/${b}/questions/generate/${job.id}/result`).set('authorization', bearer).send({ error: 'Sign in to Grok.' }).expect(200);
+    expect((await admin.agent.get(`/api/profiles/${b}/questions`).expect(200)).body.tab).toMatchObject({ queued: 0, taken: 0, failed: { error: 'Sign in to Grok.' } });
+
+    // Try again, then Stop.
+    expect((await admin.agent.post(`/api/profiles/${b}/questions/generate`).send({ provider: 'grok' }).expect(200)).body.queued).toBe(1);
+    expect((await admin.agent.post(`/api/profiles/${b}/questions/generate/cancel`).expect(200)).body).toEqual({ stopped: 1 });
+    expect((await request().get(`/api/profiles/${b}/questions/generate/next`).set('authorization', bearer).expect(200)).body).toEqual({ job: null });
+    // Another Profile's token never sees this Profile's parts.
+    const other = await standaloneProfile('Casey');
+    await request().get(`/api/profiles/${b}/questions/generate/next`).set('authorization', `Bearer ${await tokenFor(other, admin.id)}`).expect(403);
+  });
+
+  it('betaR’s Autofill window saves answers: the bidder’s over any answer, ChatGPT’s only where none; never Technical', async () => {
+    const { admin, b, group } = await setup();
+    const bearer = `Bearer ${await tokenFor(b, admin.id)}`;
+    const save = (body: object) => request().post(`/api/profiles/${b}/questions/save`).set('authorization', bearer).send(body).expect(200);
+    await admin.agent.put(`/api/profiles/${b}/questions/answer`).send({ key: 'rule:needsSponsorship', answer: 'No' }).expect(200);
+
+    // ChatGPT's (forms): the sponsorship has an answer, the new question gets one.
+    const first = (await save({ site: 'ashby', job: 'Initech — SWE', origin: 'forms', items: [
+      { question: SPONSOR_2, answer: 'Yes' },
+      { question: 'Can you work from the office 3 days a week?', answer: 'Yes', element: 'radio group', options: ['Yes', 'No'] },
+      { question: 'How many years of Kafka experience do you have?', answer: '7' },
+      { question: 'Email', answer: 'b@example.com' },
+    ] })).body;
+    expect(first.saved).toBe(1);
+    expect(first.skipped.map((item: { why: string }) => item.why).sort()).toEqual(['from the Profile', 'has an answer', 'technical']);
+    expect(await group(b, 'rule:needsSponsorship')).toMatchObject({ answer: 'No', origin: 'edited' });
+    const office = (await admin.agent.get(`/api/profiles/${b}/questions`).expect(200)).body.groups.find((item: Group) => /office 3 days/.test(item.title));
+    expect(office).toMatchObject({ answer: 'Yes', origin: 'forms', checked: false, sites: ['ashby'] });
+
+    // The bidder's own (edited): over the answer, Checked.
+    expect((await save({ site: 'ashby', items: [{ question: SPONSOR_2, answer: 'Yes' }] })).body.saved).toBe(1);
+    expect(await group(b, 'rule:needsSponsorship')).toMatchObject({ answer: 'Yes', origin: 'edited', checked: true });
+    // And betaR's download has it at once.
+    const items = (await request().get(`/api/profiles/${b}/questions/betar`).set('authorization', bearer).expect(200)).body.items;
+    expect(items).toEqual(expect.arrayContaining([{ question: SPONSOR_1, answer: 'Yes', group: 'rule:needsSponsorship' }]));
+  });
+
+  it('live: a change reaches the betaRs of that Profile (a Move, everyone), and the Job sites switches too', async () => {
+    const { admin, a, b, list } = await setup();
+    const live = await import('../src/profiles/question-live.js');
+    live.resetForTests();
+    const stream = (profileId: string) => {
+      const writes: string[] = [];
+      let close = () => {};
+      const res = {
+        status: () => res,
+        setHeader: () => res,
+        flushHeaders: () => undefined,
+        write: (chunk: string) => writes.push(chunk),
+        on: (_event: string, fn: () => void) => (close = fn),
+      };
+      live.openStream(res as never, profileId);
+      return { signals: () => writes.filter((w) => w.startsWith('event:')).map((w) => JSON.parse(w.split('data: ')[1] ?? '{}').signals), close: () => close() };
+    };
+    const sa = stream(a);
+    const sb = stream(b);
+    expect(live.listenerCount(b)).toBe(1);
+
+    await admin.agent.put(`/api/profiles/${b}/questions/answer`).send({ key: 'rule:needsSponsorship', answer: 'No' }).expect(200);
+    live.flushNow();
+    expect(sb.signals()).toEqual([['questions']]);
+    expect(sa.signals()).toEqual([]);
+
+    const weekends = (await list(b)).groups.find((item) => /weekend/i.test(item.title))!;
+    await admin.agent.post(`/api/profiles/${b}/questions/move`).send({ key: weekends.key, kind: 'technical' }).expect(200);
+    live.flushNow();
+    expect(sa.signals()).toEqual([['questions']]);
+    expect(sb.signals()).toHaveLength(2);
+
+    // The Job sites tab saves the shared answers document: "defaults".
+    await admin.agent.put(`/api/profiles/${a}/apply-defaults`).send({ baseVersion: 0, defaults: { schema: 1, sites: { lever: { autoSubmit: 'off' } } }, summary: 'Lever: Off' }).expect(200);
+    live.flushNow();
+    expect(sa.signals().at(-1)).toEqual(['defaults']);
+
+    sa.close();
+    sb.close();
+    expect(live.listenerCount()).toBe(0);
+  });
+
+  it('the token may open its own Profile’s live stream', async () => {
+    const { admin, b } = await setup();
+    const bearer = `Bearer ${await tokenFor(b, admin.id)}`;
+    const { createApp } = await import('../src/app.js');
+    const server = createApp().listen(0);
+    try {
+      const port = (server.address() as { port: number }).port;
+      const abort = new AbortController();
+      const res = await fetch(`http://127.0.0.1:${port}/api/profiles/${b}/questions/live`, { headers: { authorization: bearer }, signal: abort.signal });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toMatch(/text\/event-stream/);
+      const reader = res.body!.getReader();
+      const first = new TextDecoder().decode((await reader.read()).value);
+      expect(first).toMatch(/retry: 5000/);
+      abort.abort();
+    } finally {
+      server.close();
+    }
   });
 
   it('Move to Technical / Personal is for every Profile; Merge joins two groups and moves the answer; Split undoes it', async () => {

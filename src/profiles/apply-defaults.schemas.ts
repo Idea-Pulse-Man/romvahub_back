@@ -110,7 +110,7 @@ export const LearnedFieldSchema = z.object({
   stepTitle: z.string().trim().max(120).default(''),
 });
 
-/** The questions of one page of a form, from betaR while Study is on for its site. */
+/** The questions of one page of a form, from betaR (every site, betaR 2.8.0). */
 export const LearnedBatchSchema = z.object({
   site: SiteId,
   /** The application ("Acme — Backend Engineer"). */

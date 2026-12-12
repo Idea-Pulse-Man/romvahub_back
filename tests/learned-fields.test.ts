@@ -31,23 +31,38 @@ const PAGE = {
 };
 
 describe('/api/profiles/:id/apply-defaults/learned', () => {
-  it('keeps the questions by default, and nothing once Study is switched off for the site (betaR 2.6.0)', async () => {
+  it('keeps the questions of every site, even one whose Study is switched off (betaR 2.8.0)', async () => {
     const admin = await createAdmin();
     const id = await standaloneProfile();
-    // No shared answers yet: kept (Study is on unless switched off).
     const kept = await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(PAGE).expect(200);
     expect(kept.body).toEqual({ study: true, learned: 2 });
 
-    // An older document's "study: false" was only the default: still kept.
-    const old = { schema: 1, sites: { workday: { autoSubmit: 'dry', study: false, answers: {} } } };
-    await admin.agent.put(`/api/profiles/${id}/apply-defaults`).send({ baseVersion: 0, defaults: old }).expect(200);
+    const off = { schema: 1, studyDefault: 'on', sites: { workday: { autoSubmit: 'dry', study: false, answers: {} } } };
+    await admin.agent.put(`/api/profiles/${id}/apply-defaults`).send({ baseVersion: 0, defaults: off }).expect(200);
     expect((await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(PAGE).expect(200)).body).toEqual({ study: true, learned: 2 });
-    const off = { ...old, studyDefault: 'on' };
-    await admin.agent.put(`/api/profiles/${id}/apply-defaults`).send({ baseVersion: 1, defaults: off }).expect(200);
-    const none = await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(PAGE).expect(200);
-    expect(none.body).toEqual({ study: false, learned: 0 });
-    const other = await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send({ ...PAGE, site: 'lever' }).expect(200);
-    expect(other.body).toEqual({ study: true, learned: 2 });
+    expect((await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send({ ...PAGE, site: 'other' }).expect(200)).body).toEqual({ study: true, learned: 2 });
+  });
+
+  it('keeps every answer a question got: one per job and answer, the latest last', async () => {
+    const admin = await createAdmin();
+    const id = await standaloneProfile();
+    const tech = (answer: string, job: string) => ({
+      site: 'greenhouse',
+      job,
+      fields: [{ question: 'Describe your experience with Kafka.', element: 'long text', answer, source: 'ChatGPT' }],
+    });
+    await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(tech('Five years of Kafka.', 'Acme — SRE')).expect(200);
+    await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(tech('Kafka streams at scale.', 'Globex — Data')).expect(200);
+    // The same answer on the same job again (Next, then Submit): not doubled, moved last.
+    await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(tech('Five years of Kafka.', 'Acme — SRE')).expect(200);
+    // Left empty: the answers stay.
+    await admin.agent.post(`/api/profiles/${id}/apply-defaults/learned`).send(tech('', 'Initech — Dev')).expect(200);
+    const [row] = (await admin.agent.get(`/api/profiles/${id}/apply-defaults/learned?site=greenhouse`).expect(200)).body;
+    expect(row).toMatchObject({ seenCount: 4, lastAnswer: null, lastJob: 'Initech — Dev' });
+    expect(row.answers.map((item: { answer: string; job: string; source: string }) => [item.job, item.answer, item.source])).toEqual([
+      ['Globex — Data', 'Kafka streams at scale.', 'ChatGPT'],
+      ['Acme — SRE', 'Five years of Kafka.', 'ChatGPT'],
+    ]);
   });
 
   it('keeps the step (page) a question was on, and its title', async () => {

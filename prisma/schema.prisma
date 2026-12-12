@@ -1467,6 +1467,9 @@ model ProfileLearnedField {
   lastSource  String   @default("")
   /// The last application it was met on ("Acme — Backend Engineer").
   lastJob     String   @default("")
+  /// Every answer it got (2026-12-12, the user: "save all questions and answers"): [{ answer, source,
+  /// job, at }], one per job and answer, the latest last, MAX_ANSWERS_PER_QUESTION at most.
+  answers     Json     @default("[]")
   /// The form's step (page) it was on: 1, 2, 3… (0 = not known), and that step's title ("My Information").
   step        Int      @default(0)
   stepTitle   String   @default("")

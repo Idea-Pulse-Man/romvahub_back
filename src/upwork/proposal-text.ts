@@ -13,6 +13,7 @@
  * email, phone or LinkedIn. A "possible" person gives only the company (answer 6a).
  */
 import type { ProposalStep } from './methods.js';
+import { PROPOSAL_RULE } from './proposal-rule.js';
 
 export const STEP_TITLES: Record<ProposalStep, string> = {
   1: 'Reference work',
@@ -27,9 +28,8 @@ export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
     'or websites people use today (not open-source code, demos or tutorials). If the job is a mobile app (iOS and/or Android), pick ' +
     'apps that are live in the stores and give their Google Play and Apple App Store links as well as their website. For each: its ' +
     'name, what it is and its country, its links, and one short line on why it matches. Only real pages you found: never make up a link.',
-  2:
-    "Write my Upwork proposal for this job, 120–220 words. Start with the client's problem, not \"Dear…\" or \"I am…\". Answer every " +
-    'question the job asks, in order. End with one clear next step. Plain text, no headings, no emoji.',
+  // The user's proposal_rule.md, made for romva (2026-12-11): see proposal-rule.ts.
+  2: PROPOSAL_RULE,
   3:
     'Rewrite this proposal so it reads like I typed it myself: plain words, short and long sentences mixed, no em dashes, no ' +
     '"delve / leverage / I hope this finds you well", no bold, no bullet symbols unless the job asked for a list. Also take out ' +
@@ -42,8 +42,8 @@ export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
     'you can: keep everything else word for word. Return only the proposal.',
 };
 
-/** The longest prompt a user may save. */
-export const PROMPT_MAX = 8000;
+/** The longest prompt a user may save: step 2's default (the proposal rule) is about 17,000 characters, with room for one's own. */
+export const PROMPT_MAX = 30_000;
 
 /** Upwork's cover-letter limit (characters), as the plan has it: to confirm on a live page. */
 export const COVER_LETTER_LIMIT = 5000;
@@ -71,7 +71,7 @@ export interface ProposalJob {
 
 export interface StepData {
   job: ProposalJob;
-  /** Step 2: the links of the step-1 products the user ticked, only when "Use value" is on ("my past project"). */
+  /** Step 2: the links of the step-1 products the user ticked, only when "Use value" is on (after "--" at the prompt's end). */
   reference?: string | null;
   /** Steps 3 and 4: the text to work on (step 2's result, step 3's result). */
   before?: string | null;
@@ -160,13 +160,19 @@ export const REFERENCE_FORMAT =
   '"Website: <link>", and for a mobile app also "Google Play: <link>" and "Apple App Store: <link>" (leave out a store it is not in), ' +
   'then a line "Why: …". One item per product, nothing between the items.';
 
+/** Step 2's data, the user's own base (2026-12-08): the job description. Nothing else. */
+export function stepTwoBase(data: Pick<StepData, 'job'>): string {
+  return `jd is \`${cut(data.job.description, 12_000)}\``;
+}
+
 /**
- * Step 2's data, the user's own base (2026-12-08): the job description, and
- * card 1's links as "my past project" only when Use value is on. Nothing else.
+ * Step 2's prompt (the user, 2026-12-11): when card 1 has ticked works (Use
+ * value on), their links go at the end of the prompt after a "--" line, one a
+ * line, the link only. None: the prompt alone.
  */
-export function stepTwoBase(data: Pick<StepData, 'job' | 'reference'>): string {
-  const jd = `jd is \`${cut(data.job.description, 12_000)}\``;
-  return data.reference?.trim() ? `${jd}\nmy past project is \`${cut(data.reference, 6000)}\`` : jd;
+export function stepTwoPrompt(prompt: string, reference: string | null | undefined): string {
+  const links = String(reference ?? '').trim();
+  return links ? `${prompt.trim()}\n--\n${cut(links, 6000)}` : prompt.trim();
 }
 
 /** How many solutions step 2 may get: the user ticks one or two (the best match is ticked at first). */
@@ -190,7 +196,8 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
   if (step === 1) format.push(REFERENCE_FORMAT);
   if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
   format.push(ANSWER_FORMAT);
-  return [prompt.trim(), ...format, ...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
+  const head = step === 2 ? stepTwoPrompt(prompt, data.reference) : prompt.trim();
+  return [head, ...format,...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
 }
 
 // ------------------------------------------------------------------ step 1's works
@@ -275,9 +282,9 @@ export function referenceLinks(text: string | null | undefined, picks: number[] 
   return links.filter((link, i) => links.findIndex((other) => other.url === link.url) === i);
 }
 
-/** The links as step 2's question has them, one a line: "Google Play: https://…" (null: none). */
+/** The links as step 2's question has them: the link only, one a line (null: none). */
 export function referenceLinksText(links: ReferenceItem['links']): string | null {
-  return links.length ? links.map((link) => (link.label === 'Link' ? link.url : `${link.label}: ${link.url}`)).join('\n') : null;
+  return links.length ? links.map((link) => link.url).join('\n') : null;
 }
 
 /** Asked once more when an answer had nothing in it. */

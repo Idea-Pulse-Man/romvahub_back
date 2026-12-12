@@ -9,7 +9,18 @@ import { prisma } from '../src/prisma.js';
 import { providers, type ApiChoice, type AskOptions, type Turn } from '../src/ai/web-search/index.js';
 import { capOf, routeFor } from '../src/upwork/methods.js';
 import { problemHooks } from '../src/upwork/problems.js';
-import { DEFAULT_PROMPTS, proposalCheck, proposalQuestion, proposalResult, referenceItems, referenceLinks, referenceLinksText, splitProposal } from '../src/upwork/proposal-text.js';
+import {
+  ANSWER_FORMAT,
+  DEFAULT_PROMPTS,
+  PROMPT_MAX,
+  proposalCheck,
+  proposalQuestion,
+  proposalResult,
+  referenceItems,
+  referenceLinks,
+  referenceLinksText,
+  splitProposal,
+} from '../src/upwork/proposal-text.js';
 
 const FIVE_WORKS = [
   'Here are the closest:',
@@ -80,11 +91,11 @@ describe('step 1: Use value gives step 2 only the links', () => {
     ]);
     expect(referenceLinksText(referenceLinks(LIVE_APPS, [1, 2]))).toBe(
       [
-        'Website: https://www.arkdating.app/',
-        'Google Play: https://play.google.com/store/apps/details?id=app.ark.dating',
-        'Apple App Store: https://apps.apple.com/us/app/ark-christian-dating-app/id1671028117',
-        'Website: https://www.be-salt.com/',
-        'Google Play: https://play.google.com/store/apps/details?id=com.besalt.app',
+        'https://www.arkdating.app/',
+        'https://play.google.com/store/apps/details?id=app.ark.dating',
+        'https://apps.apple.com/us/app/ark-christian-dating-app/id1671028117',
+        'https://www.be-salt.com/',
+        'https://play.google.com/store/apps/details?id=com.besalt.app',
       ].join('\n'),
     );
   });
@@ -152,11 +163,13 @@ describe('the proposal’s words (no AI)', () => {
 
   const JOB = { title: 'T', description: 'D', skills: [], pay: null, category: null, experience: null, duration: null, workload: null, location: null };
 
-  it('step 2 is the user’s base: "jd is `…`", and "my past project is `…`" with card 1’s links only when Use value is on', () => {
+  it('step 2 is the user’s base: the prompt, "--" and card 1’s links (only when Use value is on), then "jd is `…`"', () => {
     const job = { ...JOB, title: 'Dating app', description: 'Build a Christian dating app.', skills: ['Flutter'] };
-    const links = 'Website: https://www.arkdating.app/\nGoogle Play: https://play.google.com/store/apps/details?id=app.ark.dating';
+    const links = 'https://www.arkdating.app/\nhttps://play.google.com/store/apps/details?id=app.ark.dating';
     const question = proposalQuestion(2, 'Write it.', { job, reference: links });
-    expect(question).toContain(`jd is \`Build a Christian dating app.\`\nmy past project is \`${links}\``);
+    expect(question.startsWith(`Write it.\n--\n${links}\n\n`)).toBe(true);
+    expect(question).toContain('jd is `Build a Christian dating app.`');
+    expect(question).not.toContain('my past project');
     // Only the description and the links: no title, skills, client, person, note or screening questions.
     expect(question).not.toContain('Dating app');
     expect(question).not.toContain('Flutter');
@@ -166,7 +179,60 @@ describe('the proposal’s words (no AI)', () => {
     // Use value off: the jd only.
     const alone = proposalQuestion(2, 'Write it.', { job, reference: null });
     expect(alone).toContain('jd is `Build a Christian dating app.`');
-    expect(alone).not.toContain('my past project');
+    expect(alone).not.toContain('\n--\n');
+  });
+
+  it('step 2’s default is the user’s proposal rule made for romva: its skeleton, the "--" links, the jd, the markers and the screening frame', () => {
+    const rule = DEFAULT_PROMPTS[2];
+    // The rule's skeleton and checks (proposal_rule.md, 2026-12-11).
+    expect(rule.startsWith('You are a bid proposal generator')).toBe(true);
+    expect(rule).toContain('🟢 <one very short sentence> 🟢');
+    expect(rule).toContain('Exactly two site lines');
+    expect(rule.split('\n')).toContain('Warm regards from');
+    expect(rule).toContain('## 12. Sites already used');
+    expect(rule).toContain('7daysperformance.co.uk');
+    // Made for the generator: the "--" links are the sites, the jd comes after "jd is", romva's answer format, no code block.
+    expect(rule).toContain('Links under the "--" line come first');
+    expect(rule).toContain('the job description after "jd is"');
+    expect(rule).toContain('No code block');
+    // No line of the rule is "--" and no backtick in it: the links' line and the jd's quotes stay the only ones.
+    expect(rule.split('\n').some((line) => line.trim() === '--')).toBe(false);
+    expect(rule).not.toContain('`');
+    expect(rule).toBe(rule.trim());
+    // The two sites are never claimed as the user's work (left out of the file: "invent credible experience").
+    expect(rule).toContain('Never say or imply that you built them');
+    expect(rule).not.toMatch(/imagine you were one of its developers|invent credible experience|Invented portfolio experience/i);
+    expect(rule.length).toBeLessThanOrEqual(PROMPT_MAX);
+
+    // The question: the rule, "--" and the links, the answer format, then the jd.
+    const job = { ...JOB, description: 'Build a Christian dating app.' };
+    const links = 'https://www.arkdating.app/\nhttps://play.google.com/store/apps/details?id=app.ark.dating';
+    const question = proposalQuestion(2, rule, { job, reference: links });
+    expect(question.startsWith(`${rule}\n--\n${links}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
+    expect(question.endsWith('jd is `Build a Christian dating app.`')).toBe(true);
+    expect(proposalQuestion(2, rule, { job, reference: null }).startsWith(`${rule}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
+
+    // An answer in the rule's skeleton, with its screening answers: Copy final splits the letter from them.
+    const answer = [
+      'API SPRINT',
+      '',
+      '🟢 Streaks computed in UTC. Someone loses theirs at 4pm. 🟢',
+      '',
+      'arkdating.app - Christian dating, swipe and match',
+      'Android: https://play.google.com/store/apps/details?id=app.ark.dating',
+      '',
+      'Body.',
+      '',
+      'Warm regards from',
+      '',
+      '### Screening questions',
+      'Q1: What is your availability?',
+      'Full time.',
+    ].join('\n');
+    const { letter, answers } = splitProposal(proposalResult(`===BEGIN===\n${answer}\n===END===`));
+    expect(letter.startsWith('API SPRINT\n\n🟢')).toBe(true);
+    expect(letter.endsWith('\nWarm regards from')).toBe(true);
+    expect(answers).toEqual([{ n: 1, question: 'What is your availability?', answer: 'Full time.' }]);
   });
 
   it('steps 3–4 keep the screening answers’ frame', () => {
@@ -355,11 +421,14 @@ describe('the Proposal tab', () => {
     const question2 = asked[1]!.turns[0]!.text;
     // The user's base (2026-12-08): the jd and card 1's links, nothing else (no note, no client).
     expect(question2).toContain(
-      'jd is `We need a React dashboard for our sales team. Please share relevant references from similar projects.`\nmy past project is `https://github.com/me/dash`',
+      'jd is `We need a React dashboard for our sales team. Please share relevant references from similar projects.`',
     );
+    expect(question2).toContain('\n--\nhttps://github.com/me/dash\n\n');
     expect(question2).not.toContain('1. Sales dashboard');
     expect(question2).not.toContain('Say I can start Monday.');
-    expect(question2).not.toContain('###');
+    // No data block of romva's after the prompt (the default prompt, the proposal rule, has its own "### Screening questions" line).
+    expect(question2.startsWith(DEFAULT_PROMPTS[2])).toBe(true);
+    expect(question2.slice(DEFAULT_PROMPTS[2].length)).not.toContain('###');
     expect(asked[1]!.options).toEqual({ webSearch: false });
 
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/3/generate`).send({}).expect(200);
@@ -438,7 +507,7 @@ describe('the Proposal tab', () => {
     const read = await request().get(`/api/upwork/ai-tasks/${task.id}`).set(bearer).expect(200);
     expect(read.body).toMatchObject({ kind: 'proposal', step: 2, webSearch: false, choice: { model: 'GPT-6.2 Sol', effort: 'medium' } });
     // A typed step 1 that is no list: its links, only the links.
-    expect(read.body.question).toContain('\nmy past project is `https://ref.example/app`');
+    expect(read.body.question).toContain('\n--\nhttps://ref.example/app\n\n');
     expect(read.body.question).not.toContain('nice onboarding');
     expect((await proposalOf(id)).steps[1].status).toBe('working');
 
@@ -506,7 +575,7 @@ describe('the Proposal tab', () => {
     // Use value not clicked: step 2 gets nothing from step 1.
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[1]!.turns[0]!.text).not.toContain('my past project');
+    expect(asked[1]!.turns[0]!.text).not.toContain('\n--\n');
     expect(asked[1]!.turns[0]!.text).not.toContain('github.com/me/dash');
 
     // Use value: step 2 made without it is out of date; then it gets the ticked work's links, only the links.
@@ -514,7 +583,7 @@ describe('the Proposal tab', () => {
     expect(used.body.steps[1]).toMatchObject({ outOfDate: true, staleWhy: ['step 1’s links changed (Use value or the ticks)'] });
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[2]!.turns[0]!.text).toContain('\nmy past project is `https://github.com/me/dash`');
+    expect(asked[2]!.turns[0]!.text).toContain('\n--\nhttps://github.com/me/dash\n\n');
     expect(asked[2]!.turns[0]!.text).not.toContain('**Sales dashboard**');
     expect(asked[2]!.turns[0]!.text).not.toContain('example.com/invoice');
 
@@ -529,7 +598,7 @@ describe('the Proposal tab', () => {
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
     const question = asked[3]!.turns[0]!.text;
-    expect(question).toContain('\nmy past project is `https://github.com/me/dash\nhttps://example.com/crm`');
+    expect(question).toContain('\n--\nhttps://github.com/me/dash\nhttps://example.com/crm\n\n');
     expect(question).not.toContain('CRM sync');
     expect(question).not.toContain('example.com/shop');
     expect(question).not.toContain('example.com/invoice');
@@ -559,6 +628,13 @@ describe('the Proposal tab', () => {
     const reset = await user.agent.put('/api/upwork/me/prompts').send({ '1': null }).expect(200);
     expect(reset.body.prompts['1'].custom).toBe(false);
     await user.agent.put('/api/upwork/me/portfolio').send({ items: [{ title: 'X', link: 'not a link' }] }).expect(400);
+
+    // Step 2's default is the long proposal rule (2026-12-11): it can be saved with one's own lines; saved as it is, it stays the default.
+    const longer = `${DEFAULT_PROMPTS[2]}\nMy rate is $40/hour.`;
+    expect((await user.agent.put('/api/upwork/me/prompts').send({ '2': longer }).expect(200)).body.prompts['2']).toEqual({ text: longer, custom: true });
+    expect((await user.agent.put('/api/upwork/me/prompts').send({ '2': DEFAULT_PROMPTS[2] }).expect(200)).body.prompts['2']).toEqual({ text: DEFAULT_PROMPTS[2], custom: false });
+    const tooLong = await user.agent.put('/api/upwork/me/prompts').send({ '2': 'x'.repeat(PROMPT_MAX + 1) }).expect(400);
+    expect(JSON.stringify(tooLong.body)).toContain('30,000 characters at most');
   });
 
   it('out of date when the prompt or the portfolio changes, and says why; Run all runs it again', async () => {

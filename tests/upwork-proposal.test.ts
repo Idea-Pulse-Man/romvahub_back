@@ -397,8 +397,8 @@ describe('the Proposal tab', () => {
     const id = await save();
     const empty = await proposalOf(id);
     expect(empty).toMatchObject({ mine: true, runAll: false, final: null, portfolioCount: 1 });
-    expect(empty.steps.map((s: { step: number; blocked: boolean }) => [s.step, s.blocked])).toEqual([[1, false], [2, true], [3, true], [4, true]]);
-    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(400);
+    expect(empty.steps.map((s: { step: number; blocked: boolean }) => [s.step, s.blocked])).toEqual([[1, false], [2, false], [3, true], [4, true]]);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/3/generate`).send({}).expect(400);
 
     replies.push('===BEGIN===\n1. Sales dashboard https://github.com/me/dash\n===END===');
     const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);

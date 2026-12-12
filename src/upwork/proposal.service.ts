@@ -286,7 +286,7 @@ export interface StepView {
   outOfDate: boolean;
   /** Why it is out of date: "step 1 changed", "your note changed"… */
   staleWhy: string[];
-  /** The step before has no text yet: this one cannot run. */
+  /** The step before has no text yet: this one cannot run (steps 3 and 4; step 2 runs without step 1). */
   blocked: boolean;
   /** Texts kept for Undo. */
   undo: number;
@@ -431,7 +431,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       startedAt: row?.startedAt?.toISOString() ?? null,
       outOfDate: staleWhy.length > 0,
       staleWhy,
-      blocked: step > 1 && !before?.text,
+      blocked: step > 2 && !before?.text,
       undo: historyOf(row?.history).length,
       task: task ? { id: task.id, site: task.site, auto: task.auto } : null,
       check: step > 1 && row?.text ? proposalCheck(row.text, links) : null,
@@ -540,7 +540,8 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
   const row = rows.get(step);
   const before = step > 1 ? rows.get(step - 1) : undefined;
   if (row && RUNNING.includes(row.status)) throw new ConflictError(`Step ${step} is running. Wait for it, or press Stop.`);
-  if (step > 1 && !before?.text) throw new BadRequestError(`Run step ${step - 1} first.`);
+  // Step 2 reads only the job and card 1's links (2026-12-12): it runs without step 1, with no reference work.
+  if (step > 2 && !before?.text) throw new BadRequestError(`Run step ${step - 1} first.`);
   if (before && RUNNING.includes(before.status)) throw new ConflictError(`Step ${step - 1} is running: this one starts from its text.`);
 
   const ctx = await contextOf(link);

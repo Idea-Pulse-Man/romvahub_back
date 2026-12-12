@@ -28,6 +28,7 @@ import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import { questionsOf } from './proposal-text.js';
 import { reviewsToCopy } from './reviews.js';
+import { keepBeforeRemoving } from './saved-people.js';
 import type {
   FindAllContactsInput,
   FindContactInput,
@@ -760,7 +761,9 @@ export async function removeOrphans(jobIds?: string[]): Promise<number> {
 export async function purgeJobs(actor: UpworkActor, ids: string[], { anywhere = false } = {}) {
   const where = { ...owned(actor, ids), ...(anywhere ? {} : { deletedAt: { not: null } }) };
   const jobs = await prisma.upworkJobUser.findMany({ where, select: { id: true, jobId: true, userId: true } });
-  const { count } = await prisma.upworkJobUser.deleteMany({ where });
+  // Person cards keep the people found on them (a LinkedIn, an email or a phone) after the job is gone.
+  await keepBeforeRemoving(jobs);
+  const { count } = await prisma.upworkJobUser.deleteMany({ where: { id: { in: jobs.map((row) => row.id) } } });
   await removeOrphans(jobs.map((row) => row.jobId));
   publish(jobs.map((row) => ({ kind: 'deleted', id: row.id, userId: row.userId })));
   return { deleted: count };
@@ -768,9 +771,11 @@ export async function purgeJobs(actor: UpworkActor, ids: string[], { anywhere = 
 
 /** Everyone's copies that have been in the Trash for TRASH_DAYS: removed for good, and the jobs nobody has now. */
 export async function purgeExpired(now = new Date()) {
-  const { count } = await prisma.upworkJobUser.deleteMany({
-    where: { deletedAt: { lt: new Date(now.getTime() - TRASH_MS) } },
-  });
+  const where = { deletedAt: { lt: new Date(now.getTime() - TRASH_MS) } };
+  const expired = await prisma.upworkJobUser.findMany({ where, select: { id: true, jobId: true, userId: true } });
+  // Person cards keep the people found on them (a LinkedIn, an email or a phone) after the job is gone.
+  await keepBeforeRemoving(expired);
+  const { count } = expired.length > 0 ? await prisma.upworkJobUser.deleteMany({ where: { id: { in: expired.map((row) => row.id) } } }) : { count: 0 };
   const orphans = await removeOrphans();
   if (orphans > 0) logger.info({ jobs: orphans }, 'Upwork jobs no user has any more were removed');
   return count;

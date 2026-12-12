@@ -508,9 +508,12 @@ export async function withJobLock<T>(jobId: string, work: (tx: Tx, job: JobRow) 
   return result;
 }
 
-/** After a job's people or contact changed: its client keeps them (`clients.ts` sets it). */
-export const jobWriteHooks: { written?: (jobId: string) => Promise<void> } = {};
+/**
+ * After a job's people or contact changed: its client keeps them (`clients.ts` sets `written`), and
+ * the job's users keep each person found with a LinkedIn, an email or a phone (`saved-people.ts` sets `kept`).
+ */
+export const jobWriteHooks: { written?: (jobId: string) => Promise<void>; kept?: (jobId: string) => Promise<void> } = {};
 
 export async function jobWritten(jobId: string): Promise<void> {
-  await jobWriteHooks.written?.(jobId).catch(() => undefined);
+  await Promise.all([jobWriteHooks.written?.(jobId).catch(() => undefined), jobWriteHooks.kept?.(jobId).catch(() => undefined)]);
 }

@@ -162,6 +162,7 @@ model User {
   /// The Upwork jobs this user saved (each job is shared: `UpworkJob`).
   upworkJobs            UpworkJobUser[]
   upworkPersonCards     UpworkPersonCard[]
+  upworkSavedPeople     UpworkSavedPerson[]
   upworkTokens          UpworkToken[] @relation("UpworkTokenUser")
   upworkTokensCreated   UpworkToken[] @relation("UpworkTokenCreator")
   /// My profile (Upwork): the user's own keys, preferred AI, default service and Telegram.
@@ -361,6 +362,33 @@ model UpworkPersonCard {
 
   @@index([userId, createdAt(sort: Desc)])
   @@map("upwork_person_cards")
+}
+
+/// A person found on one of the user's Upwork jobs with something to reach them by (a LinkedIn, an email
+/// or a phone), kept for the Person cards page (2026-12-12, the user: "if the user delete the job, anyway
+/// you must save the personal card"). Written each time the job's people change (`person-cards.ts`
+/// keepJobPeople) and before the user's job is removed for good; a person with only a name and a city is
+/// never kept. `jobId` is the shared `UpworkJob`'s id, on purpose without a relation: the job may go.
+model UpworkSavedPerson {
+  id       String @id @default(uuid()) @db.Uuid
+  userId   String @db.Uuid
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobId    String @db.Uuid
+  personId String
+  jobTitle String @default("")
+  /// The job's client company and place, for a person who has none of their own.
+  clientCompany  String?
+  clientLocation String?
+  /// The person as on the job (`UpworkPerson`), with their contact.
+  person    Json
+  /// Removed from the page by the user: kept hidden, so the job's next change does not bring it back.
+  hiddenAt  DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, jobId, personId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("upwork_saved_people")
 }
 
 /// One user's Upwork job: their own status, notes and Trash for a shared

@@ -266,8 +266,11 @@ export const PersonCardSchema = z.object({
   email,
   phone,
   notes: optional(3000),
-  /** A person of one of the user's jobs, copied with what was found for them. */
-  from: z.object({ jobId: z.uuid(), personId }).nullish(),
+  /** A person kept from one of the user's jobs (`savedId`), or a person of a job, copied with what was found for them. */
+  from: z
+    .object({ savedId: z.uuid().nullish(), jobId: z.uuid().nullish(), personId: personId.nullish() })
+    .refine((from) => from.savedId || (from.jobId && from.personId), 'Say which person to copy.')
+    .nullish(),
 });
 export const PersonCardIdParamsSchema = z.object({ cardId: z.uuid('Not a valid card id.') });
 export const DeletePersonCardsSchema = z.object({ ids: z.array(z.uuid()).min(1).max(500) });

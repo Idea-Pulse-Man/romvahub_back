@@ -11,6 +11,7 @@ import { capOf, routeFor } from '../src/upwork/methods.js';
 import { problemHooks } from '../src/upwork/problems.js';
 import {
   ANSWER_FORMAT,
+  PROPOSAL_ONLY,
   DEFAULT_PROMPTS,
   PROMPT_MAX,
   proposalCheck,
@@ -143,6 +144,8 @@ describe('the proposal’s words (no AI)', () => {
     expect(proposalResult('===BEGIN===\n```\nThe text\n```\n===END===')).toBe('The text');
     expect(proposalResult('"Just the text"')).toBe('Just the text');
     expect(proposalResult('===BEGIN===\n\n===END===')).toBe('');
+    // 2026-12-12: the code box's label and A) B) section headings are taken out; the text stays.
+    expect(proposalResult('Plain text\nA) Hook Sentence\n\nI’d start here.\n\nB) Closing\n\nThanks.')).toBe('I’d start here.\n\nThanks.');
   });
 
   it('the free check finds contact info, other links, placeholders, AI words, em dashes, repeats and caps', () => {
@@ -208,9 +211,9 @@ describe('the proposal’s words (no AI)', () => {
     const job = { ...JOB, description: 'Build a Christian dating app.' };
     const links = 'https://www.arkdating.app/\nhttps://play.google.com/store/apps/details?id=app.ark.dating';
     const question = proposalQuestion(2, rule, { job, reference: links });
-    expect(question.startsWith(`${rule}\n--\n${links}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
+    expect(question.startsWith(`${rule}\n--\n${links}\n\n${PROPOSAL_ONLY}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
     expect(question.endsWith('jd is `Build a Christian dating app.`')).toBe(true);
-    expect(proposalQuestion(2, rule, { job, reference: null }).startsWith(`${rule}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
+    expect(proposalQuestion(2, rule, { job, reference: null }).startsWith(`${rule}\n\n${PROPOSAL_ONLY}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
 
     // An answer in the rule's skeleton, with its screening answers: Copy final splits the letter from them.
     const answer = [

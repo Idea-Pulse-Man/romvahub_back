@@ -1288,6 +1288,7 @@ model Profile {
   applyDefaultsVersions ProfileApplyDefaultsVersion[]
   savedAnswers          ProfileSavedAnswer[]
   learnedFields         ProfileLearnedField[]
+  questionAnswers       ProfileQuestionAnswer[]
 
   /// The Profile's Outlook, when connected (Edit Profile → Email).
   mailAccount MailAccount?
@@ -1502,6 +1503,11 @@ model ProfileLearnedField {
   step        Int      @default(0)
   stepTitle   String   @default("")
   seenCount   Int      @default(1)
+  /// The question's group (QUESTION-GROUPS-PLAN): "profile:<key>" (answered from the Profile),
+  /// "rule:<key>" / "qa:<id>" (a betaR rule or default question answered it), or "" (by its wording).
+  groupKey    String   @default("")
+  /// "personal" or "technical" (a technical question keeps no answer: AI answers it for each job).
+  kind        String   @default("personal")
   /// Hidden from the list (not a question worth an answer).
   dismissed   Boolean  @default(false)
   firstSeenAt DateTime @default(now())
@@ -1510,6 +1516,39 @@ model ProfileLearnedField {
   @@unique([profileId, site, questionKey])
   @@index([profileId, site])
   @@map("profile_learned_fields")
+}
+
+/// A question group's own settings, for every Profile (QUESTION-GROUPS-PLAN): a kind set by
+/// hand (Move to Personal / Technical), or merged into another group (Merge).
+model QuestionGroup {
+  key        String   @id
+  /// "personal" / "technical" set by hand; null: as the questions say.
+  kind       String?
+  /// Merged into this group's key (its questions show there); null: its own group.
+  mergedInto String?
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@map("question_groups")
+}
+
+/// One Profile's answer to a question group (the Profile page's Questions tab; betaR fills
+/// from these first).
+model ProfileQuestionAnswer {
+  id        String   @id @default(uuid()) @db.Uuid
+  profileId String   @db.Uuid
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  groupKey  String
+  /// A string, or a list of choices.
+  answer    Json
+  /// Where it came from: "ai" (Generate), "forms" (copied from a form this Profile filled), "edited".
+  origin    String   @default("ai")
+  /// Someone pressed ✓ (or edited it).
+  checked   Boolean  @default(false)
+  updatedBy String   @default("")
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@unique([profileId, groupKey])
+  @@map("profile_question_answers")
 }
 
 /// Grants a User account access to an application Profile.

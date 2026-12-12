@@ -43,6 +43,8 @@ export interface LearnedFieldView {
   lastSource: string;
   lastJob: string;
   answers: LearnedAnswer[];
+  groupKey: string;
+  kind: string;
   step: number;
   stepTitle: string;
   seenCount: number;
@@ -67,6 +69,8 @@ function view(row: LearnedRow): LearnedFieldView {
     lastSource: row.lastSource,
     lastJob: row.lastJob,
     answers: answerList(row.answers),
+    groupKey: row.groupKey,
+    kind: row.kind,
     step: row.step,
     stepTitle: row.stepTitle,
     seenCount: row.seenCount,
@@ -87,6 +91,8 @@ const SELECT = {
   lastSource: true,
   lastJob: true,
   answers: true,
+  groupKey: true,
+  kind: true,
   step: true,
   stepTitle: true,
   seenCount: true,
@@ -117,7 +123,9 @@ export async function addLearned(actor: Actor, profileId: string, input: Learned
     const key = questionKey(field.question);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    const has = answered(field.answer);
+    // A technical question keeps no answer (the user, 2026-12-12): AI answers it for each job.
+    const technical = field.type === 'technical';
+    const has = !technical && answered(field.answer);
     const entry: LearnedAnswer | null = has ? { answer: field.answer, source: field.source, job: input.job, at: now.toISOString() } : null;
     const data = {
       question: field.question,
@@ -125,8 +133,11 @@ export async function addLearned(actor: Actor, profileId: string, input: Learned
       options: field.options,
       required: field.required,
       lastAnswer: has ? (field.answer as Prisma.InputJsonValue) : Prisma.DbNull,
-      lastSource: field.source,
+      lastSource: technical ? 'Technical: AI each job' : field.source,
       lastJob: input.job,
+      kind: field.type,
+      // The group betaR knows (a rule or the Profile answered it); kept when a later page knows none.
+      ...(field.group ? { groupKey: field.group } : {}),
       // A question met again on another step keeps the step it was last met on.
       ...(field.step ? { step: field.step, stepTitle: field.stepTitle } : {}),
       lastSeenAt: now,
@@ -135,7 +146,7 @@ export async function addLearned(actor: Actor, profileId: string, input: Learned
     const again = async () => {
       const row = await prisma.profileLearnedField.findUnique({ where: unique, select: { answers: true } });
       if (!row) return false;
-      const answers = entry ? withAnswer(answerList(row.answers), entry) : answerList(row.answers);
+      const answers = technical ? [] : entry ? withAnswer(answerList(row.answers), entry) : answerList(row.answers);
       await prisma.profileLearnedField.update({
         where: unique,
         data: { ...data, answers: answers as unknown as Prisma.InputJsonValue, seenCount: { increment: 1 } },

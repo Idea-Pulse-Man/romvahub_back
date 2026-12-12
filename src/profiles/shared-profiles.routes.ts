@@ -21,8 +21,23 @@ import * as promptsService from './profile-prompts.service.js';
 import * as avoidService from './profile-avoid.service.js';
 import * as defaultsService from './apply-defaults.service.js';
 import * as learnedService from './learned-fields.service.js';
+import * as questionsService from './question-groups.service.js';
 import {
   JobSitePasswordSchema,
+  BetarQuestionsQuerySchema,
+  QuestionAnswerSchema,
+  QuestionCheckSchema,
+  QuestionGenerateSchema,
+  QuestionMergeSchema,
+  QuestionMoveSchema,
+  QuestionSplitSchema,
+  type BetarQuestionsQuery,
+  type QuestionAnswerInput,
+  type QuestionCheckInput,
+  type QuestionGenerateInput,
+  type QuestionMergeInput,
+  type QuestionMoveInput,
+  type QuestionSplitInput,
   LearnedBatchSchema,
   LearnedParamsSchema,
   LearnedPatchSchema,
@@ -270,6 +285,57 @@ sharedProfilesRouter.put(
     res.json(await defaultsService.setJobSitePassword(currentActor(req), valid.params.id, valid.body.password));
   },
 );
+
+/**
+ * Question groups (QUESTION-GROUPS-PLAN.md): every question Study met, grouped, with this
+ * Profile's answers (Edit Profile → Questions); betaR downloads the answers. See
+ * question-groups.service.ts.
+ */
+sharedProfilesRouter.get('/:id/questions', validate({ params: ProfileIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, ProfileIdParams>;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await questionsService.listQuestions(currentActor(req), valid.params.id));
+});
+
+sharedProfilesRouter.get(
+  '/:id/questions/betar',
+  validate({ params: ProfileIdParamsSchema, query: BetarQuestionsQuerySchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<unknown, ProfileIdParams, BetarQuestionsQuery>;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await questionsService.forBetar(currentActor(req), valid.params.id, valid.query.version));
+  },
+);
+
+sharedProfilesRouter.put('/:id/questions/answer', validate({ params: ProfileIdParamsSchema, body: QuestionAnswerSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<QuestionAnswerInput, ProfileIdParams>;
+  res.json(await questionsService.setAnswer(currentActor(req), valid.params.id, valid.body));
+});
+
+sharedProfilesRouter.put('/:id/questions/check', validate({ params: ProfileIdParamsSchema, body: QuestionCheckSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<QuestionCheckInput, ProfileIdParams>;
+  res.json(await questionsService.setChecked(currentActor(req), valid.params.id, valid.body));
+});
+
+sharedProfilesRouter.post('/:id/questions/move', validate({ params: ProfileIdParamsSchema, body: QuestionMoveSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<QuestionMoveInput, ProfileIdParams>;
+  res.json(await questionsService.moveGroup(currentActor(req), valid.params.id, valid.body));
+});
+
+sharedProfilesRouter.post('/:id/questions/merge', validate({ params: ProfileIdParamsSchema, body: QuestionMergeSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<QuestionMergeInput, ProfileIdParams>;
+  res.json(await questionsService.mergeGroups(currentActor(req), valid.params.id, valid.body));
+});
+
+sharedProfilesRouter.post('/:id/questions/split', validate({ params: ProfileIdParamsSchema, body: QuestionSplitSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<QuestionSplitInput, ProfileIdParams>;
+  res.json(await questionsService.splitGroup(currentActor(req), valid.params.id, valid.body));
+});
+
+sharedProfilesRouter.post('/:id/questions/generate', validate({ params: ProfileIdParamsSchema, body: QuestionGenerateSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<QuestionGenerateInput, ProfileIdParams>;
+  res.json(await questionsService.generate(currentActor(req), valid.params.id, valid.body));
+});
 
 sharedProfilesRouter.get(
   '/:id',

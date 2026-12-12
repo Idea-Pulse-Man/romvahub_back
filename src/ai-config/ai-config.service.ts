@@ -176,6 +176,31 @@ export async function resolveAiConfig(userId?: string): Promise<AiConfig> {
 }
 
 /**
+ * One chosen platform's config (QUESTION-GROUPS-PLAN: the AI list next to Generate): the user's
+ * own key for it first, then the key saved on the AI Settings screen (when it is that platform's),
+ * then the environment's. Null: no key for it anywhere (betaR's browser tab is the way then).
+ */
+export async function resolveAiConfigFor(provider: AiProvider, userId?: string): Promise<AiConfig | null> {
+  const row = await readRow();
+  const serverProvider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
+  const model = provider === serverProvider ? row?.model || env.AI_MODEL || DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
+  const own = userId ? await keyToUse(userId, 'remote', provider).catch(() => null) : null;
+  if (own) {
+    await markUsed(own.id, userId!);
+    return { provider, apiKey: own.key, model, timeoutMs: env.AI_REQUEST_TIMEOUT_MS };
+  }
+  const stored = provider === serverProvider ? decryptSecret(row?.apiKeyEncrypted) : undefined;
+  const apiKey = stored ?? envKeyFor(provider);
+  return apiKey ? { provider, apiKey, model, timeoutMs: env.AI_REQUEST_TIMEOUT_MS } : null;
+}
+
+/** The platform AI Settings uses (the default of the AI list next to Generate). */
+export async function serverAiProvider(): Promise<AiProvider> {
+  const row = await readRow();
+  return (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
+}
+
+/**
  * The user's own AI for Remote (plan 1.5): the AI they picked (`users.remoteAi`,
  * else the server's), with the key they chose for it — their own, or one a
  * Remote Admin provides. Null: they have no key for it, and the server's AI

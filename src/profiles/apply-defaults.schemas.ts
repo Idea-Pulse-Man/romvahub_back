@@ -108,6 +108,15 @@ export const LearnedFieldSchema = z.object({
   /** The form's step (page) it was on: 1, 2, 3… (0 = not known), and the step's title (betaR 2.6.0). */
   step: z.number().int().min(0).max(50).default(0),
   stepTitle: z.string().trim().max(120).default(''),
+  /** Its group (QUESTION-GROUPS-PLAN): "profile:<key>", "rule:<key>", "qa:<id>", or "" (by its wording). */
+  group: z
+    .string()
+    .trim()
+    .max(120)
+    .regex(/^((profile|rule|qa):[A-Za-z0-9_.-]{1,100})?$/, 'Not a question group.')
+    .default(''),
+  /** "technical": the question is kept without its answer (AI answers it for each job). */
+  type: z.enum(['personal', 'technical']).default('personal'),
 });
 
 /** The questions of one page of a form, from betaR (every site, betaR 2.8.0). */
@@ -129,3 +138,28 @@ export const LearnedParamsSchema = z.object({
 export type LearnedParams = z.infer<typeof LearnedParamsSchema>;
 
 export const LearnedPatchSchema = z.object({ dismissed: z.boolean() });
+
+// ---- Question groups (QUESTION-GROUPS-PLAN): Edit Profile → Questions, and betaR's download.
+
+const GroupKey = z.string().trim().min(3).max(700);
+
+export const QuestionAnswerSchema = z.object({ key: GroupKey, answer: AnswerValueSchema });
+export type QuestionAnswerInput = z.infer<typeof QuestionAnswerSchema>;
+
+export const QuestionCheckSchema = z.object({ key: GroupKey, checked: z.boolean() });
+export type QuestionCheckInput = z.infer<typeof QuestionCheckSchema>;
+
+export const QuestionMoveSchema = z.object({ key: GroupKey, kind: z.enum(['personal', 'technical']) });
+export type QuestionMoveInput = z.infer<typeof QuestionMoveSchema>;
+
+export const QuestionMergeSchema = z.object({ from: GroupKey, into: GroupKey });
+export type QuestionMergeInput = z.infer<typeof QuestionMergeSchema>;
+
+export const QuestionSplitSchema = z.object({ key: GroupKey });
+export type QuestionSplitInput = z.infer<typeof QuestionSplitSchema>;
+
+export const QuestionGenerateSchema = z.object({ provider: z.enum(['openai', 'anthropic', 'gemini', 'deepseek']).optional() });
+export type QuestionGenerateInput = z.infer<typeof QuestionGenerateSchema>;
+
+export const BetarQuestionsQuerySchema = z.object({ version: z.string().trim().max(64).optional() });
+export type BetarQuestionsQuery = z.infer<typeof BetarQuestionsQuerySchema>;

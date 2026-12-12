@@ -588,7 +588,6 @@ describe('the Proposal tab', () => {
     expect(asked[2]!.turns[0]!.text).not.toContain('example.com/invoice');
 
     // Ticking changes step 1 for the steps after it.
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [] }).expect(400);
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [9] }).expect(400);
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [1, 2, 3] }).expect(400);
     const ticked = await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [3, 1] }).expect(200);
@@ -604,6 +603,12 @@ describe('the Proposal tab', () => {
     expect(question).not.toContain('example.com/invoice');
     seen = await proposalOf(id);
     expect(seen.steps[1].outOfDate).toBe(false);
+
+    // Nothing ticked (2026-12-12): step 2 writes without reference work.
+    const none = await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [] }).expect(200);
+    expect(none.body.steps[0]).toMatchObject({ picked: [], valueLinks: [] });
+    expect(none.body.steps[1].outOfDate).toBe(true);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [1, 3] }).expect(200);
 
     // Use value off again: nothing from step 1, and step 2 is out of date.
     const off = await user.agent.put(`/api/upwork/jobs/${id}/proposal/use-links`).send({ use: false }).expect(200);

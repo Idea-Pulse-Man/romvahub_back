@@ -373,7 +373,7 @@ export const GenerateStepSchema = z.object({
 });
 export const StepTextSchema = z.object({ text: z.string().max(20_000) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */
-export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).min(1, 'Tick at least one work.').max(99) });
+export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).max(99) });
 export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });
 /** "Use value" on card 1: step 2 gets step 1's links (only the links), or nothing from step 1. */
 export const ProposalUseLinksSchema = z.object({ use: z.boolean() });

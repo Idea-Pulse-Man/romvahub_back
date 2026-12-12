@@ -468,12 +468,11 @@ async function ownLink(actor: UpworkActor, id: string): Promise<LinkRow> {
   return link;
 }
 
-/** The works ticked on card 1, for its text as it is now; null: none chosen (the first counts). */
+/** The works ticked on card 1, for its text as it is now; null: never chosen (the first counts); []: the user unticked all (no reference work). */
 function picksOf(row: Pick<StepRow, 'picks' | 'version'> | null | undefined): number[] | null {
   const saved = obj(row?.picks);
   if (!row || saved['version'] !== row.version || !Array.isArray(saved['items'])) return null;
-  const items = saved['items'].filter((n): n is number => Number.isInteger(n));
-  return items.length ? items : null;
+  return saved['items'].filter((n): n is number => Number.isInteger(n));
 }
 
 function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'picked' | 'valueLinks'> {
@@ -803,8 +802,9 @@ export async function undoStep(actor: UpworkActor, id: string, step: ProposalSte
 
 /** The note for this job's proposal, given to step 2. */
 /**
- * Step 1: ticks the solutions step 2 takes ideas from (one or two). It is a
- * change of step 1 for the steps after it: step 2 made before is out of date.
+ * Step 1: ticks the solutions step 2 takes ideas from (none, one or two; none:
+ * step 2 writes without reference work, 2026-12-12). It is a change of step 1
+ * for the steps after it: step 2 made before is out of date.
  */
 export async function savePicks(actor: UpworkActor, id: string, picks: number[]): Promise<ProposalView> {
   const link = await ownLink(actor, id);
@@ -812,8 +812,8 @@ export async function savePicks(actor: UpworkActor, id: string, picks: number[])
   if (row && RUNNING.includes(row.status)) throw new ConflictError('Step 1 is running. Wait for it, or press Stop.');
   const items = referenceItems(row?.text);
   if (!row || !items.length) throw new BadRequestError('Step 1 has no list of solutions to pick from.');
-  const chosen = [...new Set(picks)].filter((n) => items.some((item) => item.n === n)).sort((a, b) => a - b);
-  if (!chosen.length) throw new BadRequestError('Tick at least one solution.');
+  if (picks.some((n) => !items.some((item) => item.n === n))) throw new BadRequestError('There is no such solution in step 1’s list.');
+  const chosen = [...new Set(picks)].sort((a, b) => a - b);
   if (chosen.length > PICKS_MAX) throw new BadRequestError(`Tick ${PICKS_MAX} solutions at most.`);
   const now = pickedNumbers(items, picksOf(row));
   if (chosen.join(',') === now.join(',')) return view(link, actor.id);

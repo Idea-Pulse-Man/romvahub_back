@@ -187,7 +187,28 @@ export const ANSWER_FORMAT = 'Answer with the result only, between a line ===BEG
  */
 export const PROPOSAL_ONLY =
   'The result is only the proposal, exactly as the client will read it: no section letters or headings (like "A) Hook Sentence" or ' +
-  '"B) Past Projects"), no notes, comments or explanations to me.';
+  '"B) Past Projects"), no notes, comments or explanations to me. The proposal ends with a sign-off line such as "Best Regards".';
+
+/** What romva adds when a proposal has no sign-off (the user, 2026-12-12). */
+export const SIGN_OFF = 'Best Regards';
+
+/** The letter's last line is a sign-off: "Best Regards", "Warm regards from", "Kind regards,", "Sincerely", "Thanks,"… */
+const SIGN_OFF_LINE = /^[ \t]*[*_]*(?:(?:best|warm|warmest|kind|kindest)(?: regards| wishes)?|regards|sincerely|cheers|thanks|thank you|many thanks|all the best|respectfully)\b[^\n]{0,40}$/i;
+
+/**
+ * Steps 2–4: the cover letter ends with a sign-off; none there, romva adds
+ * "Best Regards" (before the screening answers, which stay after it).
+ */
+export function withSignOff(text: string): string {
+  const value = text.replace(/\r\n?/g, '\n').trim();
+  if (!value) return value;
+  const heading = HEADING_LINE.exec(value);
+  const letter = (heading ? value.slice(0, heading.index) : value).trimEnd();
+  const rest = heading ? value.slice(heading.index) : '';
+  const last = letter.split('\n').filter((line) => line.trim()).pop() ?? '';
+  if (SIGN_OFF_LINE.test(last)) return value;
+  return `${letter}\n\n${SIGN_OFF}${rest ? `\n\n${rest}` : ''}`;
+}
 
 /** The question for one step: the user's instruction, how to answer, then the data. */
 export function proposalQuestion(step: ProposalStep, prompt: string, data: StepData): string {

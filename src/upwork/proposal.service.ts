@@ -38,6 +38,7 @@ import {
   referenceItems,
   referenceLinks,
   referenceLinksText,
+  withSignOff,
   splitProposal,
   STEP_TITLES,
   type PortfolioItem,
@@ -646,7 +647,8 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
     await tx.upworkProposalStep.update({
       where: { id: row.id },
       data: {
-        text: outcome.text,
+        // Steps 2–4: the proposal ends with a sign-off ("Best Regards" when the AI left it out).
+        text: step >= 2 ? withSignOff(outcome.text) : outcome.text,
         history: asJson(pushed(row)),
         version: row.version + 1,
         basedOn: row.runBasedOn,

@@ -183,7 +183,14 @@ export function reachOf(people: UpworkPerson[], contact: UpworkContact | null) {
 }
 
 /** One user's job as the API sends it: the shared job, with this user's status, notes and Trash. */
-function toJob(link: LinkRow, { full }: { full: boolean }) {
+function toJob(link: LinkRow, opts: { full: true }): ReturnType<typeof jobView>;
+function toJob(link: ListRow, opts: { full: false }): ReturnType<typeof jobView>;
+function toJob(link: LinkRow | ListRow, { full }: { full: boolean }) {
+  return jobView(link as LinkRow, full);
+}
+
+/** One job as the API sends it; a list row (`full: false`) is never asked for the texts it was read without. */
+function jobView(link: LinkRow, full: boolean) {
   const row: JobRow = link.job;
   const name = [link.user.profile?.firstName, link.user.profile?.lastName].filter(Boolean).join(' ');
   const contact = contactView(row);
@@ -270,7 +277,9 @@ function toJob(link: LinkRow, { full }: { full: boolean }) {
  * Before `toJob`: the English of what the jobs' people cards and contact show
  * when an AI wrote it in another script (the user reads English only).
  */
-async function learnJobsEnglish(rows: Array<{ job: JobRow }>): Promise<void> {
+async function learnJobsEnglish(
+  rows: Array<{ job: Pick<JobRow, 'contact' | 'people' | 'clientName' | 'clientNames' | 'clientCompany'> }>,
+): Promise<void> {
   await learnEnglish(
     rows.flatMap(({ job }) => {
       const info = savedContact(job.contact);
@@ -291,6 +300,16 @@ const include = {
   job: true,
   user: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
 } as const;
+
+/**
+ * The list's read: the long texts only the job's own page shows (the client's About box, the reviews,
+ * the screening questions) are left in the database, so a page of jobs comes back light.
+ */
+const listInclude = {
+  ...include,
+  job: { omit: { clientAbout: true, clientReviewText: true, freelancerReviewText: true, screeningQuestions: true } },
+} as const;
+type ListRow = Prisma.UpworkJobUserGetPayload<{ include: typeof listInclude }>;
 
 /** The scraped fields (not a user's own status and notes, which a new scrape leaves alone). */
 function scraped(job: UpworkJobInput) {
@@ -526,7 +545,7 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: null, status: { in: APPLIED_TAB } } }),
     COMPUTED_SORTS.has(sort)
       ? computedPage(where, sort, way, skip, query.pageSize)
-      : prisma.upworkJobUser.findMany({ where, orderBy, include, skip, take: query.pageSize }),
+      : prisma.upworkJobUser.findMany({ where, orderBy, include: listInclude, skip, take: query.pageSize }),
   ]);
   await learnJobsEnglish(rows);
   return {
@@ -614,7 +633,7 @@ async function computedPage(
     return b.row.createdAt.getTime() - a.row.createdAt.getTime() || (a.row.id < b.row.id ? 1 : -1);
   });
   const ids = ranked.slice(skip, skip + take).map((r) => r.row.id);
-  const rows = await prisma.upworkJobUser.findMany({ where: { id: { in: ids } }, include });
+  const rows = await prisma.upworkJobUser.findMany({ where: { id: { in: ids } }, include: listInclude });
   const byId = new Map(rows.map((row) => [row.id, row]));
   return ids.map((id) => byId.get(id)).filter((row): row is (typeof rows)[number] => row !== undefined);
 }

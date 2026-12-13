@@ -22,6 +22,20 @@ const viaTransactionPooler = (() => {
   }
 })();
 
+/**
+ * The VPS: one server running all day (not Vercel, not a desktop copy, not the
+ * tests). The database is far away (Supabase Tokyo), so a new connection costs
+ * several round trips (TCP, TLS, sign-in) before the first query; closing them
+ * 5s after use made the first click after any pause wait for that, and three
+ * connections queued a page's dozen queries (2026-12-12, "loading is very
+ * slow"). Here a few stay open and more may be used at once — well inside the
+ * session pooler's 15 seats, with room for the backups and migrations.
+ */
+const longRunning = env.NODE_ENV === 'production' && !process.env.VERCEL && process.env.ROMVA_SPACE_DESKTOP !== '1';
+const poolMax =
+  Number(process.env.DATABASE_POOL_MAX) || (process.env.VERCEL ? (viaTransactionPooler ? 3 : 1) : longRunning ? 8 : 3);
+const poolMin = longRunning ? Math.min(3, poolMax) : 0;
+
 const pool = new pg.Pool({
   connectionString: env.DATABASE_URL,
   // On Vercel each concurrent request can land in its own function instance,
@@ -31,16 +45,29 @@ const pool = new pg.Pool({
   // Locally, a few: Supabase's session pooler allows 15 clients in all, shared
   // with every Vercel instance and any other local API — ten here alone ran it
   // out ("max clients reached in session mode"). DATABASE_POOL_MAX overrides.
-  max: Number(process.env.DATABASE_POOL_MAX) || (process.env.VERCEL ? (viaTransactionPooler ? 3 : 1) : 3),
+  max: poolMax,
+  // The VPS keeps this many open between requests (pg-pool drops one the
+  // server closes, so a dead one is never handed out); elsewhere none.
+  min: poolMin,
   // A connection the pooler or the network dropped is noticed and replaced,
   // rather than handed to the next query ("Connection terminated unexpectedly")
   // — which a long-running local API, waiting minutes on ChatGPT, runs into.
+  // On the VPS the probes start after 10s idle, so a silently lost one is found soon.
   keepAlive: true,
+  keepAliveInitialDelayMillis: longRunning ? 10_000 : 0,
   // Unused connections are closed here first, after a few seconds, so none is
   // handed out after the pooler has already closed it ("Server has closed the
   // connection") — the local API polls every 15s and sat on idle ones.
-  idleTimeoutMillis: 5_000,
+  // On the VPS: the ones above `min` after a minute, and each renewed every half hour.
+  idleTimeoutMillis: longRunning ? 60_000 : 5_000,
+  maxLifetimeSeconds: longRunning ? 1_800 : 0,
 });
+
+// The kept connections are opened at start (pg-pool opens them only on use),
+// so even the first page after a restart does not wait for them.
+if (poolMin > 0) {
+  void Promise.all(Array.from({ length: poolMin }, () => pool.query('SELECT 1'))).catch(() => undefined);
+}
 
 // On Vercel a function instance is paused between requests, and a paused
 // instance cannot run the idle timer above: its connections stayed open,

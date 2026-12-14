@@ -73,6 +73,8 @@ describe('reading an AI’s answer', () => {
     ]);
     expect(parseLinkedinAnswer('I could not find anyone.')).toBeNull();
     expect(parseLinkedinAnswer('{"people": []}')?.people).toEqual([]);
+    // Gemini's wrapper (2026-12-14): the answer inside is taken.
+    expect(parseLinkedinAnswer('Gemini said { "answer_format": { "people": [] } }')?.people).toEqual([]);
   });
 });
 

@@ -361,6 +361,25 @@ describe('Find contact info', () => {
     expect(contact.message).toContain('Icypeas read this LinkedIn: Darnell Cameron at IcyPace, no email on it. Icypeas found darnell@icypace.com for Darnell Cameron at icypace.com.');
   });
 
+  it('Icypeas: the LinkedIn’s full name (nickname left out) replaces a short card name, and its company without a website is asked', async () => {
+    await giveKey(user.id, 'icypeas');
+    const linkedin = 'https://www.linkedin.com/in/abharris';
+    const id = await addJob({ description: 'Plan my tours.', clientName: 'Ab' });
+    const jobId = await jobOf(id);
+    const ab = { id: 'ab', name: 'Ab', title: 'Job poster', company: null, location: null, linkedin, match: 'strong', reason: null, source: null, foundBy: 'ChatGPT', right: true, addedAt: new Date().toISOString() };
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { people: [{ ...ab, contact: { status: 'none', message: null, at: null, by: null, info: null } }] } });
+    answers['app.icypeas.com/api/scrape/profile'] = {
+      body: { success: true, status: 'FOUND', result: { firstname: 'Abby "Ab Traxx"', lastname: 'Harris', worksFor: [{ endDate: '0000-01-01T00:00:00.000Z', company: { name: 'Astor Row Tour' } }] } },
+    };
+    answers['app.icypeas.com/api/email-search'] = { body: { success: true, item: { _id: 'abc', status: 'NONE' } } };
+    answers['app.icypeas.com/api/bulk-single-searchs/read'] = { body: { success: true, items: [{ status: 'NOT_FOUND', results: { emails: [] } }] } };
+    await (await startContact(user.id, jobId, { service: 'icypeas', personId: 'ab' })).done;
+    const person = (await view(id)).people[0];
+    expect(sent['app.icypeas.com/api/email-search']).toEqual({ firstname: 'Abby', lastname: 'Harris', domainOrCompany: 'Astor Row Tour' });
+    expect(person.name).toBe('Abby Harris');
+    expect(person.contact.message).toContain('Icypeas read this LinkedIn: Abby Harris at Astor Row Tour, no email on it.');
+  });
+
   it('Icypeas: an email on the LinkedIn itself ends the search', async () => {
     await giveKey(user.id, 'icypeas');
     const linkedin = 'https://www.linkedin.com/in/darnellcameron';

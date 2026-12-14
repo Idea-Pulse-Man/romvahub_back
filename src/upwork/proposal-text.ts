@@ -265,17 +265,69 @@ function linksOf(lines: string[], labelFrom = 1): ReferenceItem['links'] {
   return out;
 }
 
+/** A line that names a work (a heading, "**Acme Builders**"): no link, not a field ("Description: …"), short. */
+function nameOf(line: string): string | null {
+  const field = LABELED.exec(line);
+  if (field && line.slice(field[0].length).trim()) return null;
+  const name = line
+    .replace(/^[ \t]*(?:[-*•#>]+[ \t]*)*/, '')
+    .replace(/[*_]{1,2}/g, '')
+    .replace(/[\s:]+$/, '')
+    .trim();
+  return name && name.length <= 100 ? name : null;
+}
+
+/**
+ * Not numbered (2026-12-14, the user: "how can I select links"): each name line
+ * and the links under it is one work, so it can be ticked as a numbered one is.
+ */
+function looseItems(lines: string[]): ReferenceItem[] {
+  const groups: Array<{ name: string | null; lines: string[] }> = [];
+  let name: string | null = null;
+  let open: { name: string | null; lines: string[] } | null = null;
+  for (const line of lines) {
+    if (!line.trim()) {
+      // A blank line ends a work.
+      name = null;
+      open = null;
+      continue;
+    }
+    if (!line.match(URL)) {
+      const named = nameOf(line);
+      if (named) {
+        name = named;
+        open = null;
+      }
+      continue;
+    }
+    // Links under one name are one work (a second "Website:" is the next one); links with no name above are one each.
+    const label = linksOf([line], 0)[0]!.label;
+    const again: boolean = open ? linksOf(open.lines, 0).some((link) => link.label === label) : false;
+    if (open && open.name !== null && !again) open.lines.push(line);
+    else groups.push((open = { name: again ? null : name, lines: [line] }));
+  }
+  return groups.map((group, i) => {
+    const links = linksOf(group.lines, 0);
+    const site = links[0]?.url.replace(/^https?:[/][/](www[.])?/i, '').replace(/[/]$/, '');
+    const title = group.name ?? site ?? `Work ${i + 1}`;
+    const text = [group.name, ...group.lines].filter(Boolean).join('\n');
+    return { n: i + 1, title: title.slice(0, 200), link: links[0]?.url ?? null, links, text };
+  });
+}
+
 /**
  * The works in step 1's text: each numbered item ("1. Title — link" and its
- * lines), in order. Text before the first item (a heading) is left out. None:
- * the text is not a list ("none fits", or typed by hand).
+ * lines), in order. Text before the first item (a heading) is left out. Not
+ * numbered: each name with its links (looseItems). None: no links ("none fits").
  */
 export function referenceItems(text: string | null | undefined): ReferenceItem[] {
   const items: string[][] = [];
-  for (const line of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+  const all = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  for (const line of all) {
     if (ITEM_START.test(line)) items.push([line]);
     else if (items.length) items[items.length - 1]!.push(line);
   }
+  if (!items.length) return looseItems(all);
   return items.map((lines, i) => {
     const body = lines.join('\n').trim();
     const first = lines[0]!.replace(ITEM_START, '').replace(/[*_]{1,2}/g, '').trim();
@@ -297,18 +349,13 @@ export function pickedNumbers(items: ReferenceItem[], picks: number[] | null): n
 
 /**
  * "Use value" (2026-12-08): what step 2 gets from step 1, only the links: those
- * of the solutions ticked (the first when `picks` is null), else, when the text
- * is not a list (typed by hand), every link in it.
+ * of the solutions ticked (the first when `picks` is null). A text that is not
+ * numbered is ticked by its names and links too (2026-12-14).
  */
 export function referenceLinks(text: string | null | undefined, picks: number[] | null): ReferenceItem['links'] {
   const items = referenceItems(text);
-  let links: ReferenceItem['links'];
-  if (items.length) {
-    const chosen = pickedNumbers(items, picks);
-    links = items.filter((item) => chosen.includes(item.n)).flatMap((item) => item.links);
-  } else {
-    links = linksOf(String(text ?? '').replace(/\r\n?/g, '\n').split('\n'), 0);
-  }
+  const chosen = pickedNumbers(items, picks);
+  const links = items.filter((item) => chosen.includes(item.n)).flatMap((item) => item.links);
   return links.filter((link, i) => links.findIndex((other) => other.url === link.url) === i);
 }
 

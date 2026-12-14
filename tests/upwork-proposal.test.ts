@@ -102,12 +102,15 @@ describe('step 1: Use value gives step 2 only the links', () => {
     );
   });
 
-  it('a text that is no list (typed by hand): every link in it; none: nothing', () => {
-    const typed = 'Like these:\nhttps://ref.example/app\nStore: https://play.google.com/x\nAgain https://ref.example/app';
-    expect(referenceLinks(typed, null)).toEqual([
-      { label: 'Link', url: 'https://ref.example/app' },
-      { label: 'Store', url: 'https://play.google.com/x' },
+  it('a text that is not numbered: each name with its links can be ticked; none: nothing', () => {
+    const loose = '**Hansa Group**\nWebsite: https://hansagroup.co.uk/\nDescription: UK builders.\n\nB2 Builders\nWebsite: https://b2builders.com/\nLinkedIn: https://linkedin.com/company/b2\nWebsite: https://harperconstruction.com/';
+    expect(referenceItems(loose).map((item) => [item.title, item.links.length])).toEqual([
+      ['Hansa Group', 1],
+      ['B2 Builders', 2],
+      ['harperconstruction.com', 1],
     ]);
+    expect(referenceLinks(loose, null)).toEqual([{ label: 'Website', url: 'https://hansagroup.co.uk/' }]);
+    expect(referenceLinks('https://a.example/\nhttps://b.example/', [2])).toEqual([{ label: 'Link', url: 'https://b.example/' }]);
     expect(referenceLinks('None of my projects fits.', [1])).toEqual([]);
     expect(referenceLinksText([])).toBeNull();
   });

@@ -657,6 +657,18 @@ describe('each person once', () => {
     const other = { ...poster, id: 'other', name: 'Jane Cameron', role: null };
     expect(peopleOf(JSON.parse(JSON.stringify([poster, other, guess])))).toHaveLength(2);
   });
+
+  it('the poster "Berlin" and ChatGPT’s "Daniel Berlin" on linkedin.com/in/dirtygutdan, with daniel@dirtygut.com: one card', () => {
+    const linkedin = 'https://www.linkedin.com/in/dirtygutdan';
+    const info = { ...EMPTY_CONTACT, linkedin, email: 'daniel@dirtygut.com', warning: 'The same LinkedIn (linkedin.com/in/dirtygutdan) is on Daniel Berlin’s card too: it can be only one person’s.', sources: ['ChatGPT'] };
+    const poster = addPeople([], [profile('Berlin', 'poster', { linkedin })], 'Job page')[0]!;
+    poster.contact = { status: 'found', message: null, at: null, by: null, info };
+    const guess = addPeople([], [profile('Daniel Berlin', 'founder', { title: 'Founder, DIRTY GUT', linkedin, email: 'daniel@dirtygut.com', match: 'possible' })], 'ChatGPT')[0]!;
+    const read = peopleOf(JSON.parse(JSON.stringify([poster, guess])));
+    expect(read).toHaveLength(1);
+    expect(read[0]).toMatchObject({ id: poster.id, name: 'Daniel Berlin', role: 'poster' });
+    expect(read[0]!.contact.info?.warning ?? null).toBeNull();
+  });
 });
 
 describe('LinkedIn from the AI’s answer', () => {

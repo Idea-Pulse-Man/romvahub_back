@@ -316,6 +316,10 @@ const nameInLinkedin = (person: UpworkPerson, slug: string) => {
  */
 export function oneLinkedinEach(people: UpworkPerson[]): UpworkPerson[] {
   const linkedinOf = (person: UpworkPerson) => person.linkedin ?? person.contact.info?.linkedin ?? null;
+  // "The same LinkedIn … on X's card too" is worked out again below: one saved before (X's card since merged) goes.
+  for (const person of people) {
+    if (person.contact.info?.warning?.startsWith('The same LinkedIn (')) person.contact.info.warning = null;
+  }
   const groups = new Map<string, UpworkPerson[]>();
   for (const person of people) {
     const url = linkedinOf(person);
@@ -372,7 +376,12 @@ const sameLinkedinCard = (a: UpworkPerson, b: UpworkPerson) => {
   // Every name word in the address ("darnellcameron"): never "Jane Cameron" on Darnell's LinkedIn.
   const address = squash(slug);
   const words = nameWords(fuller(a.name, b.name)).map(squash).filter((word) => word.length >= 2);
-  return words.length > 0 && words.every((word) => address.includes(word));
+  if (words.length > 0 && words.every((word) => address.includes(word))) return true;
+  // 2026-12-14 (real job: the poster "Berlin" and ChatGPT's "Daniel Berlin", both on linkedin.com/in/dirtygutdan):
+  // an address without the name, the first name in an email on the cards (daniel@dirtygut.com).
+  const first = words[0];
+  const emails = [a, b].flatMap((person) => [person.contact.info?.email, ...(person.contact.info?.emails ?? [])]);
+  return Boolean(first && first.length >= 3 && emails.some((email) => email && squash(email.split('@')[0]!).includes(first)));
 };
 
 /** Each person once: a first-name card and the full-name card of the same person are one. */

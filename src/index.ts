@@ -33,7 +33,7 @@ const server = app.listen(env.PORT, () => {
   startMailSync();
   // Telegram alerts: the bot's messages (a Profile's person pressing Start). Off without TELEGRAM_BOT_TOKEN.
   startTelegramBot();
-  // Every hour: Upwork jobs in the Trash for 5 days are removed for good.
+  // Every hour: Upwork jobs in the Trash for 10 days are removed for good.
   startUpworkTrash();
   // betaU watches with no word for 15 minutes: "betaU stopped" (Telegram).
   startWatchCheck();

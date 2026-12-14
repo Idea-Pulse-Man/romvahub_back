@@ -144,7 +144,7 @@ export const ListUpworkJobsQuerySchema = z.object({
   verified: z.enum(['true', 'false']).optional(),
   /** Upwork Admin: one user's jobs. */
   userId: z.uuid().optional(),
-  /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
+  /** `true`: the jobs in the Trash (removed for good 10 days after they were deleted). */
   trash: z.enum(['true', 'false']).optional(),
   /**
    * The list's tabs: `true` only the Applied and Reply jobs (the Applied tab), `false` all but them (the Jobs tab).

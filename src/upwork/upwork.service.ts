@@ -51,7 +51,7 @@ export interface UpworkActor {
 const isAdmin = (actor: UpworkActor) => actor.upwork === 'admin';
 
 /** Days a deleted job stays in the Trash before it is removed for good. */
-export const TRASH_DAYS = 5;
+export const TRASH_DAYS = 10;
 const TRASH_MS = TRASH_DAYS * 86_400_000;
 /** The Applied tab's statuses: applied to, and a reply came. */
 const APPLIED_TAB: Array<'APPLIED' | 'REPLY'> = ['APPLIED', 'REPLY'];

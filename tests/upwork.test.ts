@@ -237,14 +237,14 @@ describe('Upwork jobs', () => {
 
     await bidder.agent.delete(`/api/upwork/jobs/${x}`).expect(204);
     const bulk = await bidder.agent.post('/api/upwork/jobs/delete').send({ ids: [y, z] }).expect(200);
-    expect(bulk.body).toEqual({ trashed: 2, trashDays: 5 });
+    expect(bulk.body).toEqual({ trashed: 2, trashDays: 10 });
 
     const list = await bidder.agent.get('/api/upwork/jobs').expect(200);
     expect(list.body).toMatchObject({ total: 0, trashCount: 3 });
     const trash = await bidder.agent.get('/api/upwork/jobs?trash=true').expect(200);
     expect(trash.body.total).toBe(3);
     const item = trash.body.items[0];
-    expect(Date.parse(item.purgeAt) - Date.parse(item.deletedAt)).toBe(5 * 86_400_000);
+    expect(Date.parse(item.purgeAt) - Date.parse(item.deletedAt)).toBe(10 * 86_400_000);
     const dash = await bidder.agent.get('/api/upwork/dashboard?tz=UTC').expect(200);
     expect(dash.body.totals.all).toBe(0);
     // Still skipped by the extension while in the Trash.
@@ -277,13 +277,13 @@ describe('Upwork jobs', () => {
     expect(await prisma.upworkJobUser.count({ where: { id: y } })).toBe(0);
   });
 
-  it('removes jobs from the Trash for good after 5 days', async () => {
+  it('removes jobs from the Trash for good after 10 days', async () => {
     const bidder = await upworkUser();
     const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('21'), job('22')] }).expect(200);
     const [old, recent] = saved.body.jobs.map((j: { id: string }) => j.id);
     const now = Date.now();
-    await prisma.upworkJobUser.update({ where: { id: old }, data: { deletedAt: new Date(now - 5 * 86_400_000 - 60_000) } });
-    await prisma.upworkJobUser.update({ where: { id: recent }, data: { deletedAt: new Date(now - 4 * 86_400_000) } });
+    await prisma.upworkJobUser.update({ where: { id: old }, data: { deletedAt: new Date(now - 10 * 86_400_000 - 60_000) } });
+    await prisma.upworkJobUser.update({ where: { id: recent }, data: { deletedAt: new Date(now - 9 * 86_400_000) } });
 
     expect(await purgeExpired(new Date(now))).toBe(1);
     expect(await prisma.upworkJobUser.count({ where: { id: old } })).toBe(0);

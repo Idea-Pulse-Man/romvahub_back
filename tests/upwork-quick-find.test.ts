@@ -619,6 +619,9 @@ describe('each person once', () => {
     expect(samePerson('jorge', 'JORGE')).toBe(true);
     expect(samePerson('Jorge', 'Carlos Conde')).toBe(false);
     expect(samePerson('Jorge Smith', 'Jorge Conde')).toBe(false);
+    // 2026-12-15: the poster "Roger" and "Rogers" on one job: one card, named "Roger".
+    expect(samePerson('Roger', 'Rogers')).toBe(true);
+    expect(addPeople([], [profile('Rogers', 'poster'), profile('Roger', 'poster')], 'Job page').map((p) => p.name)).toEqual(['Roger']);
   });
 
   it('the job page’s poster and the AI’s CEO are one card: full name, poster, CEO title, the AI’s contact', () => {

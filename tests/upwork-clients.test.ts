@@ -175,4 +175,17 @@ describe('the Upwork client record', () => {
     await find(first.jobId);
     expect((await view(earlier.id)).linkedin).toMatchObject({ status: 'found', message: FOUND_BEFORE });
   });
+
+  it('2026-12-15: a job with no city, join date or Upwork id is known by the full name and country; one searched before takes the people', async () => {
+    const belinda = { clientUpworkId: null, clientName: 'Belinda Bodmer', clientCity: null, clientMemberSince: null, clientCountry: 'Switzerland' };
+    const lonely = await save({ ...belinda, description: 'Wrap a web app with Capacitor.' });
+    await find(lonely.jobId);
+    expect((await view(lonely.id)).linkedin.status).toBe('not_found');
+    replies.push(answer([{ ...JUSTIN, name: 'Belinda Bodmer', linkedin: 'https://www.linkedin.com/in/belinda-bodmer' }]));
+    const first = await save({ ...belinda, description: 'Another app.' });
+    await find(first.jobId, { again: true });
+    // The job searched first (nobody) now has her too, and her next job asks nothing.
+    expect((await view(lonely.id)).people).toEqual([expect.objectContaining({ name: 'Belinda Bodmer' })]);
+    expect(await question({ ...belinda, description: 'A third app.' })).toMatchObject({ ask: null, why: 'known' });
+  });
 });

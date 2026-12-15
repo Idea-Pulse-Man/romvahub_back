@@ -301,7 +301,7 @@ export async function findWithoutAi(jobId: string): Promise<void> {
  * theirs, kept for good): onto the job, at no cost. True: nothing more to do.
  */
 async function fromClient(job: JobRow): Promise<boolean> {
-  const client = (job.clientId ? await prisma.upworkClient.findUnique({ where: { id: job.clientId } }) : null) ?? (await findClient(job.clientUpworkId, job.clientKey || clientKey(job)));
+  const client = (job.clientId ? await prisma.upworkClient.findUnique({ where: { id: job.clientId } }) : null) ?? (await findClient(job.clientUpworkId, job.clientKey || clientKey(job), job));
   if (!client || (client.peopleStatus !== 'found' && client.peopleStatus !== 'not_found')) return false;
   return withJobLock(job.id, async (tx, row) => {
     if (isRunning({ status: row.linkedinStatus, message: row.linkedinMessage, at: row.linkedinAt, by: row.linkedinBy })) return true;

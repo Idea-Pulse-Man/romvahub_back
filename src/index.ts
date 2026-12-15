@@ -12,6 +12,7 @@ import { startUpworkTrash } from './upwork/trash.js';
 import { startWatchCheck } from './upwork/watch.js';
 import { startUpworkAlerts } from './telegram/upwork-alerts.js';
 import { startQuickFind } from './upwork/linkedin.service.js';
+import { startClientRelink } from './upwork/clients.js';
 
 const app = createApp();
 
@@ -41,6 +42,8 @@ const server = app.listen(env.PORT, () => {
   startUpworkAlerts();
   // Each job a user saves: the people known without AI, then a quick (light) AI search.
   startQuickFind();
+  // A minute after start: the last 30 days' Upwork jobs linked to their clients again (same person, same post).
+  startClientRelink();
 });
 
 /**

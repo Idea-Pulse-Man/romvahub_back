@@ -227,6 +227,12 @@ const nameWords = (name: string) =>
     .split(/\s+/)
     .filter(Boolean);
 
+/** "Rogers" / "Roger's" → "roger" (2026-12-15: the poster "Roger" and "Rogers" on one job, one client); else the word. */
+const withoutS = (word: string) => (word.length >= 4 && /\p{L}'?s$/u.test(word) ? word.replace(/'?s$/, '') : word);
+
+/** The same first name, or one with an "s" on the end ("Roger", "Rogers", "Roger's"). */
+const sameFirst = (a: string, b: string) => a === b || withoutS(a) === b || a === withoutS(b);
+
 /** "Justin T." → the initial "t"; a full word → null. */
 const initialOf = (word: string | undefined) => (word && /^\p{L}\.?$/u.test(word) ? word[0]! : null);
 
@@ -242,7 +248,7 @@ export function samePerson(a: string, b: string): boolean {
   if (x.length === 0 || y.length === 0) return false;
   if (x.join(' ') === y.join(' ')) return true;
   const [short, long] = x.length <= y.length ? [x, y] : [y, x];
-  if (short[0] !== long[0]) return false;
+  if (!sameFirst(short[0]!, long[0]!)) return false;
   if (short.length === 1) return true;
   // "Justin T." and "Justin Reed": the initial is the last name's.
   const initial = initialOf(short[1]);
@@ -252,8 +258,13 @@ export function samePerson(a: string, b: string): boolean {
 const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'>) =>
   Boolean(a.linkedin && b.linkedin && a.linkedin.toLowerCase() === b.linkedin.toLowerCase()) || samePerson(a.name, b.name);
 
-/** The fuller of two names of the same person ("Jorge" → "Jorge Conde-Berrocal"). */
-const fuller = (a: string, b: string) => (nameWords(b).length > nameWords(a).length ? b : a);
+/** The fuller of two names of the same person ("Jorge" → "Jorge Conde-Berrocal"); "Roger" over "Rogers". */
+const fuller = (a: string, b: string) => {
+  const x = nameWords(a);
+  const y = nameWords(b);
+  if (y.length !== x.length) return y.length > x.length ? b : a;
+  return x.length === 1 && withoutS(x[0]!) === y[0] ? b : a;
+};
 
 const ROLE_TITLE: Partial<Record<PersonRole, string>> = { ceo: 'CEO', founder: 'Founder', cofounder: 'Co-founder', owner: 'Owner' };
 /** The person's title, else their role as one ("CEO"); never "poster". */

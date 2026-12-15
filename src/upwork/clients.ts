@@ -19,9 +19,10 @@
  */
 import { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
+import { logger } from '../logger.js';
 import { AI_NAMES, type AiSite } from '../ai/web-search/index.js';
-import { clientKey } from './client-key.js';
-import { realCompany } from './contact-text.js';
+import { clientKey, weakKeys, type ClientFacts } from './client-key.js';
+import { realCompany, squash, squashCompany } from './contact-text.js';
 import { NO_CONTACT, byText, jobWriteHooks, peopleJson, peopleOf, samePerson, type UpworkPerson } from './people.js';
 import type { UpworkJobInput } from './upwork.schemas.js';
 
@@ -41,20 +42,45 @@ const isP2002 = (error: unknown) => error instanceof Prisma.PrismaClientKnownReq
 export const sameAccount = (upworkId: string | null | undefined): Prisma.UpworkJobWhereInput =>
   upworkId ? { OR: [{ clientUpworkId: null }, { clientUpworkId: upworkId }] } : {};
 
-/** The client this Upwork id or key names, if known (never made here). */
-export async function findClient(upworkId: string | null | undefined, key: string | null | undefined): Promise<ClientRow | null> {
+/** The facts a client is known by, from a job saved or read. */
+type KnownBy = ClientFacts & { clientUpworkId?: string | null };
+
+/**
+ * A client found only by a weak key (`weakKeys`: full name + country, or the same post) who
+ * differs from the job in city, join date or company: someone else of the same name.
+ */
+export function conflicts(client: Pick<ClientRow, 'city' | 'memberSince' | 'company'>, job: ClientFacts): boolean {
+  const differ = (a: string | null | undefined, b: string | null | undefined) => Boolean(squash(a) && squash(b) && squash(a) !== squash(b));
+  if (differ(client.city, job.clientCity)) return true;
+  if (differ(client.memberSince, job.clientMemberSince)) return true;
+  const company = realCompany(job.clientCompany, job.title);
+  return Boolean(company && client.company && squashCompany(company) !== squashCompany(client.company));
+}
+
+/**
+ * The client this Upwork id or key names, if known (never made here). `facts`: the job's,
+ * so its weak keys (full name + country, the same post) are tried last.
+ */
+export async function findClient(upworkId: string | null | undefined, key: string | null | undefined, facts?: ClientFacts | null): Promise<ClientRow | null> {
   const id = upworkId?.trim() || null;
   if (id) {
     const byId = await prisma.upworkClient.findUnique({ where: { upworkId: id } });
     if (byId) return byId;
   }
-  if (!key) return null;
   // With an Upwork id, a client of the same key but another id is someone else ("Anna", Paris, the same month).
-  return prisma.upworkClient.findFirst({
-    where: { keys: { has: key }, ...(id ? { upworkId: null } : {}) },
-    orderBy: { updatedAt: 'desc' },
-  });
+  const notOther: Prisma.UpworkClientWhereInput = id ? { upworkId: null } : {};
+  if (key) {
+    const byKey = await prisma.upworkClient.findFirst({ where: { keys: { has: key }, ...notOther }, orderBy: { updatedAt: 'desc' } });
+    if (byKey) return byKey;
+  }
+  const weak = facts ? weakKeys(facts).filter((k) => k !== key) : [];
+  if (!facts || weak.length === 0) return null;
+  const hits = await prisma.upworkClient.findMany({ where: { keys: { hasSome: weak }, ...notOther }, orderBy: { updatedAt: 'desc' }, take: 5 });
+  return hits.find((client) => !conflicts(client, facts)) ?? null;
 }
+
+/** The job's client, as `findClient` finds them from the job itself. */
+const clientOfJob = (job: KnownBy, key?: string | null) => findClient(job.clientUpworkId ?? null, key ?? clientKey(job), job);
 
 /** The client's people for a job: nobody marked "Right person", no search left running. */
 function peopleForJob(people: UpworkPerson[]): UpworkPerson[] {
@@ -83,7 +109,8 @@ export function fillFromClient(job: JobRow, client: ClientRow): JobFill {
   if (!job.clientIndustry && client.industry) data.clientIndustry = client.industry;
   if (!job.clientCompanySize && client.companySize) data.clientCompanySize = client.companySize;
 
-  const unsearched = !job.linkedinStatus || job.linkedinStatus === 'need_info';
+  // Never searched, or its own search found nobody while another job of the client's found people.
+  const unsearched = !job.linkedinStatus || job.linkedinStatus === 'need_info' || (job.linkedinStatus === 'not_found' && client.peopleStatus === 'found');
   if (unsearched && isFinal(client.peopleStatus)) {
     const known = peopleForJob(peopleOf(client.people));
     // The job's own (the poster from its page, the website's people) stay, after the client's.
@@ -94,7 +121,8 @@ export function fillFromClient(job: JobRow, client: ClientRow): JobFill {
     data.linkedinBy = client.peopleBy;
     data.linkedinAt = new Date();
   }
-  if ((!job.contactStatus || job.contactStatus === 'need_info') && isFinal(client.contactStatus) && client.contact) {
+  const noContact = !job.contactStatus || job.contactStatus === 'need_info' || (job.contactStatus === 'not_found' && client.contactStatus === 'found');
+  if (noContact && isFinal(client.contactStatus) && client.contact) {
     data.contact = client.contact as Prisma.InputJsonValue;
     data.contactStatus = client.contactStatus;
     data.contactMessage = client.contactStatus === 'found' ? FOUND_BEFORE : NOBODY_BEFORE;
@@ -107,7 +135,7 @@ export function fillFromClient(job: JobRow, client: ClientRow): JobFill {
 /** A job just saved: its client's facts and finds onto it, and the client updated (made when new). */
 export async function linkJob(row: JobRow): Promise<JobRow> {
   const key = clientKey(row);
-  const client = (row.clientId ? await prisma.upworkClient.findUnique({ where: { id: row.clientId } }) : null) ?? (await findClient(row.clientUpworkId, key));
+  const client = (row.clientId ? await prisma.upworkClient.findUnique({ where: { id: row.clientId } }) : null) ?? (await clientOfJob(row, key));
   const fill = client ? fillFromClient(row, client) : {};
   const merged = { ...row, ...(fill as Partial<JobRow>) };
   const newKey = clientKey(merged) || key;
@@ -175,26 +203,35 @@ export async function rememberClient(jobId: string): Promise<void> {
     const job = await prisma.upworkJob.findUnique({ where: { id: jobId } });
     if (!job) return;
     const key = clientKey(job) || job.clientKey || '';
+    const keys = [...new Set([key, ...weakKeys(job)].filter(Boolean))];
     let client = job.clientId ? await prisma.upworkClient.findUnique({ where: { id: job.clientId } }) : null;
     // A job of another Upwork account than its client's (a key matched once, the id came later): not theirs.
     if (client && job.clientUpworkId && client.upworkId && client.upworkId !== job.clientUpworkId) client = null;
-    client ??= await findClient(job.clientUpworkId, key);
-    if (!client && !job.clientUpworkId && !key) return;
+    client ??= await clientOfJob(job, key);
+    if (!client && !job.clientUpworkId && keys.length === 0) return;
+    // The same client kept twice (one job with Upwork's id, one without; one with the full name only): one now.
+    let merged = false;
+    if (client) {
+      const before = client;
+      client = await mergeTwins(client, job, keys);
+      merged = client !== before;
+    }
 
     const finds = findsOf(job, client);
     const data: Partial<ClientData> = { ...factsOf(job), ...finds };
-    if (key && !client?.keys.includes(key)) data.keys = [...(client?.keys ?? []), key];
+    const newKeys = keys.filter((k) => !client?.keys.includes(k));
+    if (newKeys.length > 0) data.keys = [...(client?.keys ?? []), ...newKeys];
     if (job.clientUpworkId && !client?.upworkId) data.upworkId = job.clientUpworkId;
 
     if (!client) {
       try {
-        client = await prisma.upworkClient.create({ data: { ...data, keys: key ? [key] : [] } });
+        client = await prisma.upworkClient.create({ data: { ...data, keys } });
       } catch (error) {
         // Another save made them at the same moment: theirs is used.
         if (!isP2002(error)) throw error;
-        client = await findClient(job.clientUpworkId, key);
+        client = await clientOfJob(job, key);
         if (!client) return;
-        await prisma.upworkClient.update({ where: { id: client.id }, data: { ...data, keys: [...new Set([...client.keys, ...(key ? [key] : [])])] } });
+        await prisma.upworkClient.update({ where: { id: client.id }, data: { ...data, keys: [...new Set([...client.keys, ...keys])] } });
       }
     } else if (Object.keys(data).length > 0) {
       try {
@@ -206,17 +243,70 @@ export async function rememberClient(jobId: string): Promise<void> {
         client = await prisma.upworkClient.update({ where: { id: client.id }, data });
       }
     }
-    if (job.clientId !== client.id) await prisma.upworkJob.update({ where: { id: job.id }, data: { clientId: client.id } });
-    if (finds.people !== undefined || finds.contact !== undefined) await shareWithJobs(client, job.id);
+    const linked = job.clientId !== client.id;
+    if (linked) await prisma.upworkJob.update({ where: { id: job.id }, data: { clientId: client.id } });
+    // Newly linked or merged: this job too may get what the client has.
+    if (linked || merged || finds.people !== undefined || finds.contact !== undefined) await shareWithJobs(client);
   } catch {
     // Kept for next time: the next save or search of this client remembers it.
   }
 }
 
-/** The client's other jobs never searched get the people and the contact found now (not over a search running). */
-async function shareWithJobs(client: ClientRow, fromJobId: string): Promise<void> {
+/** A client as the facts `conflicts` compares. */
+const factsOfClient = (client: ClientRow): ClientFacts => ({
+  description: '',
+  title: null,
+  clientName: client.name,
+  clientCompany: client.company,
+  clientCity: client.city,
+  clientCountry: client.country,
+  clientMemberSince: client.memberSince,
+});
+
+/**
+ * Other client rows that are this job's client too (a key of the job on them, no other Upwork
+ * account, nothing that differs): merged into `client` — keys, facts it lacks, people and
+ * contact when it has none (or nobody, and the twin found people) — and their jobs moved over.
+ */
+async function mergeTwins(client: ClientRow, job: JobRow, keys: string[]): Promise<ClientRow> {
+  if (keys.length === 0) return client;
+  const twins = await prisma.upworkClient.findMany({ where: { id: { not: client.id }, keys: { hasSome: keys } }, orderBy: { createdAt: 'asc' }, take: 5 });
+  let into = client;
+  for (const twin of twins) {
+    if (twin.upworkId && (into.upworkId || (job.clientUpworkId && twin.upworkId !== job.clientUpworkId))) continue;
+    if (conflicts(twin, job) || conflicts(twin, factsOfClient(into))) continue;
+    const data: Prisma.UpworkClientUncheckedUpdateInput = { keys: [...new Set([...into.keys, ...twin.keys])] };
+    for (const field of ['name', 'company', 'city', 'country', 'memberSince', 'industry', 'companySize'] as const) {
+      if (!into[field] && twin[field]) data[field] = twin[field];
+    }
+    if (into.names.length === 0 && twin.names.length > 0) data.names = twin.names;
+    if (twin.upworkId && !into.upworkId) data.upworkId = twin.upworkId;
+    const better = (mine: string | null, theirs: string | null) => isFinal(theirs) && (!isFinal(mine) || (mine === 'not_found' && theirs === 'found'));
+    if (better(into.peopleStatus, twin.peopleStatus)) {
+      Object.assign(data, { people: (twin.people ?? []) as Prisma.InputJsonValue, peopleStatus: twin.peopleStatus, peopleMessage: twin.peopleMessage, peopleBy: twin.peopleBy, peopleAt: twin.peopleAt });
+    }
+    if (better(into.contactStatus, twin.contactStatus) && twin.contact) {
+      Object.assign(data, { contact: twin.contact as Prisma.InputJsonValue, contactStatus: twin.contactStatus, contactBy: twin.contactBy, contactAt: twin.contactAt });
+    }
+    const target = into;
+    into = await prisma.$transaction(async (tx) => {
+      await tx.upworkJob.updateMany({ where: { clientId: twin.id }, data: { clientId: target.id } });
+      // Deleted first: its Upwork id moves to the one kept.
+      await tx.upworkClient.delete({ where: { id: twin.id } });
+      return tx.upworkClient.update({ where: { id: target.id }, data });
+    });
+  }
+  return into;
+}
+
+/**
+ * The client's jobs never searched (or whose own search found nobody, when the client has
+ * people) get the people and the contact the client has (never over a search running).
+ */
+async function shareWithJobs(client: ClientRow): Promise<void> {
+  const open = ['need_info', 'not_found'];
   const others = await prisma.upworkJob.findMany({
-    where: { clientId: client.id, id: { not: fromJobId }, OR: [{ linkedinStatus: null }, { linkedinStatus: 'need_info' }, { contactStatus: null }, { contactStatus: 'need_info' }] },
+    where: { clientId: client.id, OR: [{ linkedinStatus: null }, { linkedinStatus: { in: open } }, { contactStatus: null }, { contactStatus: { in: open } }] },
   });
   for (const other of others) {
     const fill = fillFromClient(other, client);
@@ -239,7 +329,12 @@ async function shareWithJobs(client: ClientRow, fromJobId: string): Promise<void
 
 /** A job betaU has read (not saved yet): its client, if known. */
 export function clientOfInput(job: UpworkJobInput): Promise<ClientRow | null> {
-  const key = clientKey({
+  return clientOfJob(factsOfInput(job));
+}
+
+/** A job betaU has read, as the client facts the keys need. */
+function factsOfInput(job: UpworkJobInput): KnownBy {
+  return {
     description: job.description ?? '',
     clientCompany: job.clientCompany ?? null,
     title: job.title ?? null,
@@ -247,8 +342,8 @@ export function clientOfInput(job: UpworkJobInput): Promise<ClientRow | null> {
     clientCity: job.clientCity ?? null,
     clientCountry: job.clientCountry ?? null,
     clientMemberSince: job.clientMemberSince ?? null,
-  });
-  return findClient(job.clientUpworkId ?? null, key);
+    clientUpworkId: job.clientUpworkId ?? null,
+  };
 }
 
 /**
@@ -257,24 +352,18 @@ export function clientOfInput(job: UpworkJobInput): Promise<ClientRow | null> {
  * asked about again. Needs Upwork's id of the client or a key; people found before stay.
  */
 export async function noteNobody(job: UpworkJobInput, site: AiSite): Promise<{ noted: boolean }> {
-  const key = clientKey({
-    description: job.description ?? '',
-    clientCompany: job.clientCompany ?? null,
-    title: job.title ?? null,
-    clientName: job.clientName ?? null,
-    clientCity: job.clientCity ?? null,
-    clientCountry: job.clientCountry ?? null,
-    clientMemberSince: job.clientMemberSince ?? null,
-  });
+  const facts = factsOfInput(job);
+  const key = clientKey(facts);
+  const keys = [...new Set([key, ...weakKeys(facts)].filter(Boolean))];
   const upworkId = job.clientUpworkId?.trim() || null;
-  if (!upworkId && !key) return { noted: false };
-  const client = await findClient(upworkId, key);
-  const facts: Partial<ClientData> = {};
-  if (has(job.clientCity)) facts.city = job.clientCity;
-  if (has(job.clientCountry)) facts.country = job.clientCountry;
-  if (has(job.clientMemberSince)) facts.memberSince = job.clientMemberSince;
-  if (has(job.clientIndustry)) facts.industry = job.clientIndustry;
-  if (has(job.clientCompanySize)) facts.companySize = job.clientCompanySize;
+  if (!upworkId && keys.length === 0) return { noted: false };
+  const client = await findClient(upworkId, key, facts);
+  const told: Partial<ClientData> = {};
+  if (has(job.clientCity)) told.city = job.clientCity;
+  if (has(job.clientCountry)) told.country = job.clientCountry;
+  if (has(job.clientMemberSince)) told.memberSince = job.clientMemberSince;
+  if (has(job.clientIndustry)) told.industry = job.clientIndustry;
+  if (has(job.clientCompanySize)) told.companySize = job.clientCompanySize;
   const nobody: Partial<ClientData> =
     client?.peopleStatus === 'found'
       ? {}
@@ -287,7 +376,7 @@ export async function noteNobody(job: UpworkJobInput, site: AiSite): Promise<{ n
         };
   if (!client) {
     try {
-      await prisma.upworkClient.create({ data: { ...facts, ...nobody, upworkId, keys: key ? [key] : [] } });
+      await prisma.upworkClient.create({ data: { ...told, ...nobody, upworkId, keys } });
     } catch (error) {
       if (!isP2002(error)) throw error;
       return noteNobody(job, site);
@@ -297,13 +386,57 @@ export async function noteNobody(job: UpworkJobInput, site: AiSite): Promise<{ n
   await prisma.upworkClient.update({
     where: { id: client.id },
     data: {
-      ...facts,
+      ...told,
       ...nobody,
-      ...(key && !client.keys.includes(key) ? { keys: [...client.keys, key] } : {}),
+      ...(keys.some((k) => !client.keys.includes(k)) ? { keys: [...new Set([...client.keys, ...keys])] } : {}),
       ...(upworkId && !client.upworkId ? { upworkId } : {}),
     },
   });
   return { noted: true };
+}
+
+/**
+ * Once at each start (2026-12-15, weak keys): the last 30 days' jobs that may still gain
+ * (no client, or never searched, or their own search found nobody) are linked again, so a
+ * client kept twice is one and their jobs get the people and contact found for another job.
+ */
+export async function relinkRecent(days = 30): Promise<number> {
+  const since = new Date(Date.now() - days * 24 * 60 * 60_000);
+  const open = ['need_info', 'not_found'];
+  let cursor: string | null = null;
+  let count = 0;
+  for (;;) {
+    const page: { id: string }[] = await prisma.upworkJob.findMany({
+      where: {
+        createdAt: { gte: since },
+        OR: [{ clientId: null }, { linkedinStatus: null }, { linkedinStatus: { in: open } }, { contactStatus: null }, { contactStatus: { in: open } }],
+      },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+      take: 200,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    if (page.length === 0) return count;
+    for (const { id } of page) {
+      try {
+        const row = await prisma.upworkJob.findUnique({ where: { id } });
+        if (row) await linkJob(row);
+        count += 1;
+      } catch {
+        // The next save or search of this job links it.
+      }
+    }
+    cursor = page[page.length - 1]!.id;
+  }
+}
+
+export function startClientRelink(): void {
+  const timer = setTimeout(() => {
+    relinkRecent()
+      .then((count) => logger.info({ count }, 'Upwork clients: recent jobs linked again'))
+      .catch((err) => logger.error({ err }, 'Upwork clients: could not link recent jobs again'));
+  }, 60_000);
+  timer.unref();
 }
 
 jobWriteHooks.written = rememberClient;

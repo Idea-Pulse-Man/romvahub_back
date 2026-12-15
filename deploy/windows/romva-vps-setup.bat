@@ -286,11 +286,26 @@ if (-not (Test-Path $EnvFile)) {
   Set-Content -Path $EnvFile -Value $lines -Encoding ascii
   Ok 'Settings file kept (database address and folders updated for this computer).'
 }
-# Old Resumes kept as files (they could not be turned into JSON) come along in the kit.
-if ($Kit -and (Test-Path "$Kit\kept") -and -not (Test-Path "$Root\files\kept")) {
+# The Resume folder comes along in the kit (older kits: only the kept old Resumes).
+if ($Kit -and (Test-Path "$Kit\files")) {
+  $resumeTo = "$Root\files"
+  if (Test-Path "$Kit\resume-folder.txt") {
+    $was = (Get-Content "$Kit\resume-folder.txt" -Raw).Trim()
+    $drive = ''; try { $drive = Split-Path -Qualifier $was -ErrorAction Stop } catch { }
+    if ($was -and $drive -and (Test-Path $drive)) { $resumeTo = $was }
+    elseif ($was -and ($was -ne $resumeTo)) { Warn "The Resume folder was $was (no such drive here): it goes to $resumeTo. Choose it on the Storage page." }
+  }
+  robocopy "$Kit\files" $resumeTo /E /XC /XN /XO /COPY:DAT /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
+  if ($LASTEXITCODE -lt 8) { Ok "Resume folder copied to $resumeTo." } else { Warn "The Resume folder could not be copied to $resumeTo (robocopy code $LASTEXITCODE)." }
+} elseif ($Kit -and (Test-Path "$Kit\kept") -and -not (Test-Path "$Root\files\kept")) {
   New-Item -ItemType Directory -Force -Path "$Root\files" | Out-Null
   Copy-Item "$Kit\kept" "$Root\files\kept" -Recurse -Force
   Ok 'Kept old Resumes copied to C:\romva\files\kept.'
+}
+# The backups come along too (files already here are not overwritten).
+if ($Kit -and (Test-Path "$Kit\backups")) {
+  robocopy "$Kit\backups" "$Root\backups" /E /XC /XN /XO /COPY:DAT /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
+  if ($LASTEXITCODE -lt 8) { Ok 'Backups copied to C:\romva\backups.' } else { Warn "The backups could not be copied (robocopy code $LASTEXITCODE)." }
 }
 
 Push-Location "$Root\backend"
@@ -407,10 +422,11 @@ $kitScript = @(
 Set-Content -Path "$Root\make-move-kit.ps1" -Value $kitScript -Encoding ascii
 }
 icacls "$Root\make-move-kit.ps1" /inheritance:r /grant:r 'Administrators:F' 'SYSTEM:F' | Out-Null
+$kitPs1 = if ($OnSupabase) { "$Root\backend\deploy\windows\make-move-kit.ps1" } else { "$Root\make-move-kit.ps1" }
 Set-Content -Path "$Root\make-move-kit.bat" -Encoding ascii -Value @(
   '@echo off',
-  'rem Saves the whole database + settings into C:\romva\romva-move-kit (run as administrator).',
-  'powershell -NoProfile -ExecutionPolicy Bypass -File C:\romva\make-move-kit.ps1',
+  'rem Saves everything a new VPS needs (on Supabase: one zip in C:\romva). Run as administrator.',
+  "powershell -NoProfile -ExecutionPolicy Bypass -File $kitPs1",
   'pause'
 )
 Ok 'Done. (To keep a copy on your PC or move to a new VPS: run C:\romva\make-move-kit.bat)'

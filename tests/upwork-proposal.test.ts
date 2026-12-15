@@ -11,6 +11,8 @@ import { capOf, routeFor } from '../src/upwork/methods.js';
 import { problemHooks } from '../src/upwork/problems.js';
 import {
   ANSWER_FORMAT,
+  PROPOSAL_ONLY,
+  withSignOff,
   DEFAULT_PROMPTS,
   PROMPT_MAX,
   proposalCheck,
@@ -100,12 +102,15 @@ describe('step 1: Use value gives step 2 only the links', () => {
     );
   });
 
-  it('a text that is no list (typed by hand): every link in it; none: nothing', () => {
-    const typed = 'Like these:\nhttps://ref.example/app\nStore: https://play.google.com/x\nAgain https://ref.example/app';
-    expect(referenceLinks(typed, null)).toEqual([
-      { label: 'Link', url: 'https://ref.example/app' },
-      { label: 'Store', url: 'https://play.google.com/x' },
+  it('a text that is not numbered: each name with its links can be ticked; none: nothing', () => {
+    const loose = '**Hansa Group**\nWebsite: https://hansagroup.co.uk/\nDescription: UK builders.\n\nB2 Builders\nWebsite: https://b2builders.com/\nLinkedIn: https://linkedin.com/company/b2\nWebsite: https://harperconstruction.com/';
+    expect(referenceItems(loose).map((item) => [item.title, item.links.length])).toEqual([
+      ['Hansa Group', 1],
+      ['B2 Builders', 2],
+      ['harperconstruction.com', 1],
     ]);
+    expect(referenceLinks(loose, null)).toEqual([{ label: 'Website', url: 'https://hansagroup.co.uk/' }]);
+    expect(referenceLinks('https://a.example/\nhttps://b.example/', [2])).toEqual([{ label: 'Link', url: 'https://b.example/' }]);
     expect(referenceLinks('None of my projects fits.', [1])).toEqual([]);
     expect(referenceLinksText([])).toBeNull();
   });
@@ -143,6 +148,11 @@ describe('the proposal’s words (no AI)', () => {
     expect(proposalResult('===BEGIN===\n```\nThe text\n```\n===END===')).toBe('The text');
     expect(proposalResult('"Just the text"')).toBe('Just the text');
     expect(proposalResult('===BEGIN===\n\n===END===')).toBe('');
+    // 2026-12-12: the code box's label and A) B) section headings are taken out; the text stays.
+    expect(proposalResult('Plain text\nA) Hook Sentence\n\nI’d start here.\n\nB) Closing\n\nThanks.')).toBe('I’d start here.\n\nThanks.');
+    // A sign-off at the end: kept, else "Best Regards" before the screening answers.
+    expect(withSignOff('Hi.\n\nWarm regards from')).toBe('Hi.\n\nWarm regards from');
+    expect(withSignOff('Hi.\n\n### Screening questions\nQ1: Why?\nBecause.')).toBe('Hi.\n\nBest Regards\n\n### Screening questions\nQ1: Why?\nBecause.');
   });
 
   it('the free check finds contact info, other links, placeholders, AI words, em dashes, repeats and caps', () => {
@@ -208,9 +218,9 @@ describe('the proposal’s words (no AI)', () => {
     const job = { ...JOB, description: 'Build a Christian dating app.' };
     const links = 'https://www.arkdating.app/\nhttps://play.google.com/store/apps/details?id=app.ark.dating';
     const question = proposalQuestion(2, rule, { job, reference: links });
-    expect(question.startsWith(`${rule}\n--\n${links}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
+    expect(question.startsWith(`${rule}\n--\n${links}\n\n${PROPOSAL_ONLY}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
     expect(question.endsWith('jd is `Build a Christian dating app.`')).toBe(true);
-    expect(proposalQuestion(2, rule, { job, reference: null }).startsWith(`${rule}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
+    expect(proposalQuestion(2, rule, { job, reference: null }).startsWith(`${rule}\n\n${PROPOSAL_ONLY}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
 
     // An answer in the rule's skeleton, with its screening answers: Copy final splits the letter from them.
     const answer = [
@@ -397,8 +407,8 @@ describe('the Proposal tab', () => {
     const id = await save();
     const empty = await proposalOf(id);
     expect(empty).toMatchObject({ mine: true, runAll: false, final: null, portfolioCount: 1 });
-    expect(empty.steps.map((s: { step: number; blocked: boolean }) => [s.step, s.blocked])).toEqual([[1, false], [2, true], [3, true], [4, true]]);
-    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(400);
+    expect(empty.steps.map((s: { step: number; blocked: boolean }) => [s.step, s.blocked])).toEqual([[1, false], [2, false], [3, true], [4, true]]);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/3/generate`).send({}).expect(400);
 
     replies.push('===BEGIN===\n1. Sales dashboard https://github.com/me/dash\n===END===');
     const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
@@ -440,7 +450,7 @@ describe('the Proposal tab', () => {
     // Step 4: its prompt and step 3's result only.
     expect(asked[3]!.turns[0]!.text).toContain(`### The proposal\n${seen.steps[2].text}`);
     expect(asked[3]!.turns[0]!.text).not.toContain('Links I may keep');
-    expect(seen.final).toBe('Final text, email me at a@b.com');
+    expect(seen.final).toBe('Final text, email me at a@b.com\n\nBest Regards');
     expect(seen.steps[3].check.issues.map((i: { kind: string }) => i.kind)).toContain('contact');
     expect(seen.steps.every((s: { outOfDate: boolean }) => !s.outOfDate)).toBe(true);
 
@@ -463,7 +473,7 @@ describe('the Proposal tab', () => {
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
     await settle(id);
     let seen = await proposalOf(id);
-    expect(seen.steps.map((s: { text: string }) => s.text)).toEqual(['Text 1', 'Text 2', 'Text 3', 'Text 4']);
+    expect(seen.steps.map((s: { text: string }) => s.text)).toEqual(['Text 1', 'Text 2\n\nBest Regards', 'Text 3\n\nBest Regards', 'Text 4\n\nBest Regards']);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(400);
 
     // A hand edit of step 2: steps 3 and 4 run again; 1 and 2 stay.
@@ -476,16 +486,16 @@ describe('the Proposal tab', () => {
     await settle(id);
     seen = await proposalOf(id);
     expect(asked[4]!.turns[0]!.text).toContain('### The proposal\nMy own step 2');
-    expect(seen.steps[2]).toMatchObject({ text: 'Step 3 from my text', outOfDate: false });
+    expect(seen.steps[2]).toMatchObject({ text: 'Step 3 from my text\n\nBest Regards', outOfDate: false });
     // Step 4 answered nothing twice: failed, its old text kept, Run all off.
     expect(asked[5]!.turns).toHaveLength(1);
     expect(asked[6]!.turns.map((t) => t.role)).toEqual(['user', 'assistant', 'user']);
-    expect(seen.steps[3]).toMatchObject({ status: 'failed', text: 'Text 4', outOfDate: true });
+    expect(seen.steps[3]).toMatchObject({ status: 'failed', text: 'Text 4\n\nBest Regards', outOfDate: true });
     expect(seen.runAll).toBe(false);
 
     // Undo: the text before comes back.
     const undone = await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/undo`).send({}).expect(200);
-    expect(undone.body.steps[1]).toMatchObject({ text: 'Text 2', via: 'api', undo: 0 });
+    expect(undone.body.steps[1]).toMatchObject({ text: 'Text 2\n\nBest Regards', via: 'api', undo: 0 });
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/undo`).send({}).expect(400);
   });
 
@@ -515,7 +525,7 @@ describe('the Proposal tab', () => {
     expect(again.body).toMatchObject({ again: true });
     const done = await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: '===BEGIN===\nHi Justin, …\n===END===' }).expect(200);
     expect(done.body).toMatchObject({ done: true });
-    expect((await proposalOf(id)).steps[1]).toMatchObject({ text: 'Hi Justin, …', status: 'done', via: 'tab', model: 'GPT-6.2 Sol' });
+    expect((await proposalOf(id)).steps[1]).toMatchObject({ text: 'Hi Justin, …\n\nBest Regards', status: 'done', via: 'tab', model: 'GPT-6.2 Sol' });
     expect(asked).toHaveLength(0);
   });
 
@@ -588,7 +598,6 @@ describe('the Proposal tab', () => {
     expect(asked[2]!.turns[0]!.text).not.toContain('example.com/invoice');
 
     // Ticking changes step 1 for the steps after it.
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [] }).expect(400);
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [9] }).expect(400);
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [1, 2, 3] }).expect(400);
     const ticked = await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [3, 1] }).expect(200);
@@ -604,6 +613,12 @@ describe('the Proposal tab', () => {
     expect(question).not.toContain('example.com/invoice');
     seen = await proposalOf(id);
     expect(seen.steps[1].outOfDate).toBe(false);
+
+    // Nothing ticked (2026-12-12): step 2 writes without reference work.
+    const none = await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [] }).expect(200);
+    expect(none.body.steps[0]).toMatchObject({ picked: [], valueLinks: [] });
+    expect(none.body.steps[1].outOfDate).toBe(true);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/picks`).send({ picks: [1, 3] }).expect(200);
 
     // Use value off again: nothing from step 1, and step 2 is out of date.
     const off = await user.agent.put(`/api/upwork/jobs/${id}/proposal/use-links`).send({ use: false }).expect(200);
@@ -690,8 +705,8 @@ describe('the Proposal tab', () => {
     expect(four!.startsWith(DEFAULT_PROMPTS[4])).toBe(true);
     expect(four).toContain('### The proposal\nHi Justin, rewritten by hand.');
     const seen = await proposalOf(id);
-    expect(seen.steps[3]).toMatchObject({ title: 'Anti-spam', text: 'Hi Justin, rewritten by hand, no spam.', via: 'api', outOfDate: false });
-    expect(seen).toMatchObject({ final: 'Hi Justin, rewritten by hand, no spam.', finalStep: 4, runAll: false });
+    expect(seen.steps[3]).toMatchObject({ title: 'Anti-spam', text: 'Hi Justin, rewritten by hand, no spam.\n\nBest Regards', via: 'api', outOfDate: false });
+    expect(seen).toMatchObject({ final: 'Hi Justin, rewritten by hand, no spam.\n\nBest Regards', finalStep: 4, runAll: false });
     expect(seen).not.toHaveProperty('clean');
 
     // The user's own step-4 prompt: step 4 is out of date, and its next question starts with it.
@@ -734,7 +749,7 @@ describe('the Proposal tab', () => {
     // Step 2 is the jd (and card 1's links) only since 2026-12-08: no screening questions.
     expect(asked[0]!.turns[0]!.text).not.toContain('What is your availability?');
     const seen = await proposalOf(id);
-    expect(seen).toMatchObject({ questions, final: 'Hi Justin,\nI built it.', finalStep: 2 });
+    expect(seen).toMatchObject({ questions, final: 'Hi Justin,\nI built it.\n\nBest Regards', finalStep: 2 });
     expect(seen.finalAnswers).toEqual([
       { n: 1, question: 'Describe your recent experience with similar projects', answer: 'A sales dashboard.' },
       { n: 2, question: 'What is your availability?', answer: '30 hours a week.' },

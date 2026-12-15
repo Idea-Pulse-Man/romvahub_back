@@ -1738,7 +1738,7 @@ retryInTab }`; `status` is `none`, `finding`, `found`, `not_found`, `need_info` 
 (romva refused its token). Each user chooses which; all are on at first.
 
 **The Trash.** A delete sets `deletedAt`. Every hour `src/upwork/trash.ts` removes the jobs
-that have been in the Trash for 5 days (`TRASH_DAYS`) for good. Nothing is archived. Postgres
+that have been in the Trash for 10 days (`TRASH_DAYS`) for good. Nothing is archived. Postgres
 reuses the room at once. Storage → **Compact Upwork jobs** (`POST
 /api/admin/storage/upwork/compact`, `VACUUM FULL`) gives it back to the database.
 

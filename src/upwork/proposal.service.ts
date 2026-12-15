@@ -38,6 +38,7 @@ import {
   referenceItems,
   referenceLinks,
   referenceLinksText,
+  withSignOff,
   splitProposal,
   STEP_TITLES,
   type PortfolioItem,
@@ -286,7 +287,7 @@ export interface StepView {
   outOfDate: boolean;
   /** Why it is out of date: "step 1 changed", "your note changed"… */
   staleWhy: string[];
-  /** The step before has no text yet: this one cannot run. */
+  /** The step before has no text yet: this one cannot run (steps 3 and 4; step 2 runs without step 1). */
   blocked: boolean;
   /** Texts kept for Undo. */
   undo: number;
@@ -431,7 +432,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       startedAt: row?.startedAt?.toISOString() ?? null,
       outOfDate: staleWhy.length > 0,
       staleWhy,
-      blocked: step > 1 && !before?.text,
+      blocked: step > 2 && !before?.text,
       undo: historyOf(row?.history).length,
       task: task ? { id: task.id, site: task.site, auto: task.auto } : null,
       check: step > 1 && row?.text ? proposalCheck(row.text, links) : null,
@@ -468,12 +469,11 @@ async function ownLink(actor: UpworkActor, id: string): Promise<LinkRow> {
   return link;
 }
 
-/** The works ticked on card 1, for its text as it is now; null: none chosen (the first counts). */
+/** The works ticked on card 1, for its text as it is now; null: never chosen (the first counts); []: the user unticked all (no reference work). */
 function picksOf(row: Pick<StepRow, 'picks' | 'version'> | null | undefined): number[] | null {
   const saved = obj(row?.picks);
   if (!row || saved['version'] !== row.version || !Array.isArray(saved['items'])) return null;
-  const items = saved['items'].filter((n): n is number => Number.isInteger(n));
-  return items.length ? items : null;
+  return saved['items'].filter((n): n is number => Number.isInteger(n));
 }
 
 function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'picked' | 'valueLinks'> {
@@ -541,7 +541,8 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
   const row = rows.get(step);
   const before = step > 1 ? rows.get(step - 1) : undefined;
   if (row && RUNNING.includes(row.status)) throw new ConflictError(`Step ${step} is running. Wait for it, or press Stop.`);
-  if (step > 1 && !before?.text) throw new BadRequestError(`Run step ${step - 1} first.`);
+  // Step 2 reads only the job and card 1's links (2026-12-12): it runs without step 1, with no reference work.
+  if (step > 2 && !before?.text) throw new BadRequestError(`Run step ${step - 1} first.`);
   if (before && RUNNING.includes(before.status)) throw new ConflictError(`Step ${step - 1} is running: this one starts from its text.`);
 
   const ctx = await contextOf(link);
@@ -646,7 +647,8 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
     await tx.upworkProposalStep.update({
       where: { id: row.id },
       data: {
-        text: outcome.text,
+        // Steps 2–4: the proposal ends with a sign-off ("Best Regards" when the AI left it out).
+        text: step >= 2 ? withSignOff(outcome.text) : outcome.text,
         history: asJson(pushed(row)),
         version: row.version + 1,
         basedOn: row.runBasedOn,
@@ -803,8 +805,9 @@ export async function undoStep(actor: UpworkActor, id: string, step: ProposalSte
 
 /** The note for this job's proposal, given to step 2. */
 /**
- * Step 1: ticks the solutions step 2 takes ideas from (one or two). It is a
- * change of step 1 for the steps after it: step 2 made before is out of date.
+ * Step 1: ticks the solutions step 2 takes ideas from (none, one or two; none:
+ * step 2 writes without reference work, 2026-12-12). It is a change of step 1
+ * for the steps after it: step 2 made before is out of date.
  */
 export async function savePicks(actor: UpworkActor, id: string, picks: number[]): Promise<ProposalView> {
   const link = await ownLink(actor, id);
@@ -812,8 +815,8 @@ export async function savePicks(actor: UpworkActor, id: string, picks: number[])
   if (row && RUNNING.includes(row.status)) throw new ConflictError('Step 1 is running. Wait for it, or press Stop.');
   const items = referenceItems(row?.text);
   if (!row || !items.length) throw new BadRequestError('Step 1 has no list of solutions to pick from.');
-  const chosen = [...new Set(picks)].filter((n) => items.some((item) => item.n === n)).sort((a, b) => a - b);
-  if (!chosen.length) throw new BadRequestError('Tick at least one solution.');
+  if (picks.some((n) => !items.some((item) => item.n === n))) throw new BadRequestError('There is no such solution in step 1’s list.');
+  const chosen = [...new Set(picks)].sort((a, b) => a - b);
   if (chosen.length > PICKS_MAX) throw new BadRequestError(`Tick ${PICKS_MAX} solutions at most.`);
   const now = pickedNumbers(items, picksOf(row));
   if (chosen.join(',') === now.join(',')) return view(link, actor.id);

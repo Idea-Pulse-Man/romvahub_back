@@ -227,6 +227,12 @@ const nameWords = (name: string) =>
     .split(/\s+/)
     .filter(Boolean);
 
+/** "Rogers" / "Roger's" → "roger" (2026-12-15: the poster "Roger" and "Rogers" on one job, one client); else the word. */
+const withoutS = (word: string) => (word.length >= 4 && /\p{L}'?s$/u.test(word) ? word.replace(/'?s$/, '') : word);
+
+/** The same first name, or one with an "s" on the end ("Roger", "Rogers", "Roger's"). */
+const sameFirst = (a: string, b: string) => a === b || withoutS(a) === b || a === withoutS(b);
+
 /** "Justin T." → the initial "t"; a full word → null. */
 const initialOf = (word: string | undefined) => (word && /^\p{L}\.?$/u.test(word) ? word[0]! : null);
 
@@ -242,7 +248,7 @@ export function samePerson(a: string, b: string): boolean {
   if (x.length === 0 || y.length === 0) return false;
   if (x.join(' ') === y.join(' ')) return true;
   const [short, long] = x.length <= y.length ? [x, y] : [y, x];
-  if (short[0] !== long[0]) return false;
+  if (!sameFirst(short[0]!, long[0]!)) return false;
   if (short.length === 1) return true;
   // "Justin T." and "Justin Reed": the initial is the last name's.
   const initial = initialOf(short[1]);
@@ -252,8 +258,13 @@ export function samePerson(a: string, b: string): boolean {
 const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'>) =>
   Boolean(a.linkedin && b.linkedin && a.linkedin.toLowerCase() === b.linkedin.toLowerCase()) || samePerson(a.name, b.name);
 
-/** The fuller of two names of the same person ("Jorge" → "Jorge Conde-Berrocal"). */
-const fuller = (a: string, b: string) => (nameWords(b).length > nameWords(a).length ? b : a);
+/** The fuller of two names of the same person ("Jorge" → "Jorge Conde-Berrocal"); "Roger" over "Rogers". */
+const fuller = (a: string, b: string) => {
+  const x = nameWords(a);
+  const y = nameWords(b);
+  if (y.length !== x.length) return y.length > x.length ? b : a;
+  return x.length === 1 && withoutS(x[0]!) === y[0] ? b : a;
+};
 
 const ROLE_TITLE: Partial<Record<PersonRole, string>> = { ceo: 'CEO', founder: 'Founder', cofounder: 'Co-founder', owner: 'Owner' };
 /** The person's title, else their role as one ("CEO"); never "poster". */
@@ -316,6 +327,10 @@ const nameInLinkedin = (person: UpworkPerson, slug: string) => {
  */
 export function oneLinkedinEach(people: UpworkPerson[]): UpworkPerson[] {
   const linkedinOf = (person: UpworkPerson) => person.linkedin ?? person.contact.info?.linkedin ?? null;
+  // "The same LinkedIn … on X's card too" is worked out again below: one saved before (X's card since merged) goes.
+  for (const person of people) {
+    if (person.contact.info?.warning?.startsWith('The same LinkedIn (')) person.contact.info.warning = null;
+  }
   const groups = new Map<string, UpworkPerson[]>();
   for (const person of people) {
     const url = linkedinOf(person);
@@ -372,7 +387,12 @@ const sameLinkedinCard = (a: UpworkPerson, b: UpworkPerson) => {
   // Every name word in the address ("darnellcameron"): never "Jane Cameron" on Darnell's LinkedIn.
   const address = squash(slug);
   const words = nameWords(fuller(a.name, b.name)).map(squash).filter((word) => word.length >= 2);
-  return words.length > 0 && words.every((word) => address.includes(word));
+  if (words.length > 0 && words.every((word) => address.includes(word))) return true;
+  // 2026-12-14 (real job: the poster "Berlin" and ChatGPT's "Daniel Berlin", both on linkedin.com/in/dirtygutdan):
+  // an address without the name, the first name in an email on the cards (daniel@dirtygut.com).
+  const first = words[0];
+  const emails = [a, b].flatMap((person) => [person.contact.info?.email, ...(person.contact.info?.emails ?? [])]);
+  return Boolean(first && first.length >= 3 && emails.some((email) => email && squash(email.split('@')[0]!).includes(first)));
 };
 
 /** Each person once: a first-name card and the full-name card of the same person are one. */
@@ -508,9 +528,12 @@ export async function withJobLock<T>(jobId: string, work: (tx: Tx, job: JobRow) 
   return result;
 }
 
-/** After a job's people or contact changed: its client keeps them (`clients.ts` sets it). */
-export const jobWriteHooks: { written?: (jobId: string) => Promise<void> } = {};
+/**
+ * After a job's people or contact changed: its client keeps them (`clients.ts` sets `written`), and
+ * the job's users keep each person found with a LinkedIn, an email or a phone (`saved-people.ts` sets `kept`).
+ */
+export const jobWriteHooks: { written?: (jobId: string) => Promise<void>; kept?: (jobId: string) => Promise<void> } = {};
 
 export async function jobWritten(jobId: string): Promise<void> {
-  await jobWriteHooks.written?.(jobId).catch(() => undefined);
+  await Promise.all([jobWriteHooks.written?.(jobId).catch(() => undefined), jobWriteHooks.kept?.(jobId).catch(() => undefined)]);
 }

@@ -2,8 +2,9 @@
  * Upwork → Person cards (2026-12-10, the user: "user can make own card … only linkedin and save and then
  * user can find another contact info"): each user's own cards, typed in by hand (a LinkedIn alone is
  * enough), and the contact info found for them (`contact.service.ts` startCardContact). The page also
- * lists the people found on the user's own jobs, read from the jobs (`upwork_jobs.people`), with a link
- * to their job; one can be copied to a card of its own.
+ * lists the people of the user's own jobs that were found with a LinkedIn, an email or a phone, kept in
+ * `upwork_saved_people` (`saved-people.ts`) also after the job is deleted (2026-12-12); a person with only
+ * a name and a city is not listed. One can be copied to a card of its own.
  */
 import { Prisma } from '../generated/prisma/client.js';
 import { BadRequestError, NotFoundError } from '../http/errors.js';
@@ -12,6 +13,7 @@ import { EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
 import { endCard, reachable, savedContact, startCardContact, typedCardContact } from './contact.service.js';
 import { peopleOf, personView, searchView, shownTexts } from './people.js';
 import { learnEnglish } from './translate.js';
+import { savedPeopleOf, savedPerson } from './saved-people.js';
 import type { SearchService } from './upwork-settings.js';
 
 export interface CardInput {
@@ -27,7 +29,7 @@ export interface CardInput {
   notes: string | null;
 }
 
-/** People shown from the user's jobs: their newest jobs this many. */
+/** Jobs read to bring the kept people up to date: the user's newest this many. */
 const JOBS_READ = 1_000;
 
 type CardRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkPersonCard.findUnique>>>;
@@ -63,35 +65,47 @@ async function ownCard(userId: string, id: string): Promise<CardRow> {
 
 const something = (input: CardInput) => Boolean(input.name || input.linkedin || input.email || input.phone);
 
-/** The user's cards, newest first, and the people found on their own jobs (not in the Trash). */
+/**
+ * The user's cards, newest first, and the people kept from their jobs (`saved-people.ts`): `jobId` is the
+ * user's job while they still have it, `jobState` says whether it is in the Trash or deleted.
+ */
 export async function listCards(userId: string) {
   const [cards, links] = await Promise.all([
     prisma.upworkPersonCard.findMany({ where: { userId }, orderBy: { createdAt: 'desc' } }),
     prisma.upworkJobUser.findMany({
-      where: { userId, deletedAt: null, job: { people: { not: Prisma.DbNull } } },
+      where: { userId, job: { people: { not: Prisma.DbNull } } },
       orderBy: { createdAt: 'desc' },
       take: JOBS_READ,
-      select: { id: true, job: { select: { title: true, people: true, clientCity: true, clientCountry: true, clientCompany: true } } },
+      select: { job: { select: { id: true, title: true, people: true, clientCompany: true, clientCity: true, clientCountry: true } } },
     }),
   ]);
-  const people = links.flatMap((link) =>
-    peopleOf(link.job.people).map((person) => ({ link, person })),
-  );
+  const saved = (await savedPeopleOf(userId, links.map((link) => link.job))).filter((row) => !row.hiddenAt);
+  const jobs = await prisma.upworkJobUser.findMany({
+    where: { userId, jobId: { in: [...new Set(saved.map((row) => row.jobId))] } },
+    select: { id: true, jobId: true, deletedAt: true },
+  });
+  const jobOf = new Map(jobs.map((job) => [job.jobId, job]));
+  const people = saved.flatMap((row) => {
+    const person = savedPerson(row);
+    return person ? [{ row, person }] : [];
+  });
   await learnEnglish(people.flatMap(({ person }) => shownTexts(person)));
   return {
     cards: cards.map(cardView),
-    fromJobs: people.map(({ link, person }) => {
+    fromJobs: people.map(({ row, person }) => {
       const view = personView(person);
+      const job = jobOf.get(row.jobId);
       return {
         kind: 'job' as const,
-        id: `${link.id}:${person.id}`,
-        jobId: link.id,
+        id: row.id,
+        jobId: job?.id ?? null,
+        jobState: !job ? ('deleted' as const) : job.deletedAt ? ('trash' as const) : ('live' as const),
         personId: person.id,
-        jobTitle: link.job.title,
+        jobTitle: row.jobTitle,
         name: view.name,
         title: view.title,
-        company: view.company ?? link.job.clientCompany,
-        location: view.location ?? ([link.job.clientCity, link.job.clientCountry].filter(Boolean).join(', ') || null),
+        company: view.company ?? row.clientCompany,
+        location: view.location ?? row.clientLocation,
         linkedin: view.linkedin,
         match: view.match,
         weak: view.weak,
@@ -104,17 +118,20 @@ export async function listCards(userId: string) {
   };
 }
 
+/** People kept from the user's jobs taken off the page; kept hidden, so the job's next change does not bring them back. */
+export async function hideSavedPeople(userId: string, ids: string[]) {
+  const { count } = await prisma.upworkSavedPerson.updateMany({ where: { userId, id: { in: ids }, hiddenAt: null }, data: { hiddenAt: new Date() } });
+  return { removed: count };
+}
+
 /**
  * A new card. `from`: a person of one of the user's jobs, copied with the contact info found for them
  * (what the form says comes first).
  */
-export async function createCard(userId: string, input: CardInput, from?: { jobId: string; personId: string } | null) {
+export async function createCard(userId: string, input: CardInput, from?: { savedId?: string | null; jobId?: string | null; personId?: string | null } | null) {
   let contact: UpworkContact | null = null;
   if (from) {
-    const link = await prisma.upworkJobUser.findUnique({ where: { id: from.jobId }, select: { userId: true, job: { select: { people: true } } } });
-    if (!link || link.userId !== userId) throw new NotFoundError('No such Upwork job.');
-    const person = peopleOf(link.job.people).find((p) => p.id === from.personId);
-    if (!person) throw new NotFoundError('No such person on this job.');
+    const person = from.savedId ? await keptPerson(userId, from.savedId) : await jobPerson(userId, from.jobId, from.personId);
     contact = person.contact.info ? { ...EMPTY_CONTACT, ...person.contact.info } : null;
   }
   if (!something(input) && !reachable(contact)) throw new BadRequestError('Give the card a name, a LinkedIn, an email or a phone.');
@@ -134,6 +151,23 @@ export async function createCard(userId: string, input: CardInput, from?: { jobI
     },
   });
   return cardView(row);
+}
+
+/** A person kept from one of the user's jobs (the job may be deleted). */
+async function keptPerson(userId: string, id: string) {
+  const row = await prisma.upworkSavedPerson.findUnique({ where: { id } });
+  const person = row && row.userId === userId ? savedPerson(row) : null;
+  if (!person) throw new NotFoundError('No such person.');
+  return person;
+}
+
+/** A person of one of the user's jobs. */
+async function jobPerson(userId: string, jobId: string | null | undefined, personId: string | null | undefined) {
+  const link = jobId ? await prisma.upworkJobUser.findUnique({ where: { id: jobId }, select: { userId: true, job: { select: { people: true } } } }) : null;
+  if (!link || link.userId !== userId) throw new NotFoundError('No such Upwork job.');
+  const person = peopleOf(link.job.people).find((p) => p.id === personId);
+  if (!person) throw new NotFoundError('No such person on this job.');
+  return person;
 }
 
 /** The card as the form says: every field, empty ones cleared. Email and phone typed are kept by searches. */

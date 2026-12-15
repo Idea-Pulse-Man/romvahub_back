@@ -181,6 +181,35 @@ export const PICKS_MAX = 2;
 /** How every answer must be given: the result alone, between two lines romva finds. */
 export const ANSWER_FORMAT = 'Answer with the result only, between a line ===BEGIN=== and a line ===END===. Nothing before or after them.';
 
+/**
+ * Steps 2–4 (the user, 2026-12-12: "I only want the proposal"): the result is the
+ * letter the client reads, even when a prompt asks for parts or sections.
+ */
+export const PROPOSAL_ONLY =
+  'The result is only the proposal, exactly as the client will read it: no section letters or headings (like "A) Hook Sentence" or ' +
+  '"B) Past Projects"), no notes, comments or explanations to me. The proposal ends with a sign-off line such as "Best Regards".';
+
+/** What romva adds when a proposal has no sign-off (the user, 2026-12-12). */
+export const SIGN_OFF = 'Best Regards';
+
+/** The letter's last line is a sign-off: "Best Regards", "Warm regards from", "Kind regards,", "Sincerely", "Thanks,"… */
+const SIGN_OFF_LINE = /^[ \t]*[*_]*(?:(?:best|warm|warmest|kind|kindest)(?: regards| wishes)?|regards|sincerely|cheers|thanks|thank you|many thanks|all the best|respectfully)\b[^\n]{0,40}$/i;
+
+/**
+ * Steps 2–4: the cover letter ends with a sign-off; none there, romva adds
+ * "Best Regards" (before the screening answers, which stay after it).
+ */
+export function withSignOff(text: string): string {
+  const value = text.replace(/\r\n?/g, '\n').trim();
+  if (!value) return value;
+  const heading = HEADING_LINE.exec(value);
+  const letter = (heading ? value.slice(0, heading.index) : value).trimEnd();
+  const rest = heading ? value.slice(heading.index) : '';
+  const last = letter.split('\n').filter((line) => line.trim()).pop() ?? '';
+  if (SIGN_OFF_LINE.test(last)) return value;
+  return `${letter}\n\n${SIGN_OFF}${rest ? `\n\n${rest}` : ''}`;
+}
+
 /** The question for one step: the user's instruction, how to answer, then the data. */
 export function proposalQuestion(step: ProposalStep, prompt: string, data: StepData): string {
   const blocks: Array<string | null> = [];
@@ -194,6 +223,7 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
   }
   const format: string[] = [];
   if (step === 1) format.push(REFERENCE_FORMAT);
+  if (step >= 2) format.push(PROPOSAL_ONLY);
   if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
   format.push(ANSWER_FORMAT);
   const head = step === 2 ? stepTwoPrompt(prompt, data.reference) : prompt.trim();
@@ -235,17 +265,69 @@ function linksOf(lines: string[], labelFrom = 1): ReferenceItem['links'] {
   return out;
 }
 
+/** A line that names a work (a heading, "**Acme Builders**"): no link, not a field ("Description: …"), short. */
+function nameOf(line: string): string | null {
+  const field = LABELED.exec(line);
+  if (field && line.slice(field[0].length).trim()) return null;
+  const name = line
+    .replace(/^[ \t]*(?:[-*•#>]+[ \t]*)*/, '')
+    .replace(/[*_]{1,2}/g, '')
+    .replace(/[\s:]+$/, '')
+    .trim();
+  return name && name.length <= 100 ? name : null;
+}
+
+/**
+ * Not numbered (2026-12-14, the user: "how can I select links"): each name line
+ * and the links under it is one work, so it can be ticked as a numbered one is.
+ */
+function looseItems(lines: string[]): ReferenceItem[] {
+  const groups: Array<{ name: string | null; lines: string[] }> = [];
+  let name: string | null = null;
+  let open: { name: string | null; lines: string[] } | null = null;
+  for (const line of lines) {
+    if (!line.trim()) {
+      // A blank line ends a work.
+      name = null;
+      open = null;
+      continue;
+    }
+    if (!line.match(URL)) {
+      const named = nameOf(line);
+      if (named) {
+        name = named;
+        open = null;
+      }
+      continue;
+    }
+    // Links under one name are one work (a second "Website:" is the next one); links with no name above are one each.
+    const label = linksOf([line], 0)[0]!.label;
+    const again: boolean = open ? linksOf(open.lines, 0).some((link) => link.label === label) : false;
+    if (open && open.name !== null && !again) open.lines.push(line);
+    else groups.push((open = { name: again ? null : name, lines: [line] }));
+  }
+  return groups.map((group, i) => {
+    const links = linksOf(group.lines, 0);
+    const site = links[0]?.url.replace(/^https?:[/][/](www[.])?/i, '').replace(/[/]$/, '');
+    const title = group.name ?? site ?? `Work ${i + 1}`;
+    const text = [group.name, ...group.lines].filter(Boolean).join('\n');
+    return { n: i + 1, title: title.slice(0, 200), link: links[0]?.url ?? null, links, text };
+  });
+}
+
 /**
  * The works in step 1's text: each numbered item ("1. Title — link" and its
- * lines), in order. Text before the first item (a heading) is left out. None:
- * the text is not a list ("none fits", or typed by hand).
+ * lines), in order. Text before the first item (a heading) is left out. Not
+ * numbered: each name with its links (looseItems). None: no links ("none fits").
  */
 export function referenceItems(text: string | null | undefined): ReferenceItem[] {
   const items: string[][] = [];
-  for (const line of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+  const all = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  for (const line of all) {
     if (ITEM_START.test(line)) items.push([line]);
     else if (items.length) items[items.length - 1]!.push(line);
   }
+  if (!items.length) return looseItems(all);
   return items.map((lines, i) => {
     const body = lines.join('\n').trim();
     const first = lines[0]!.replace(ITEM_START, '').replace(/[*_]{1,2}/g, '').trim();
@@ -267,18 +349,13 @@ export function pickedNumbers(items: ReferenceItem[], picks: number[] | null): n
 
 /**
  * "Use value" (2026-12-08): what step 2 gets from step 1, only the links: those
- * of the solutions ticked (the first when `picks` is null), else, when the text
- * is not a list (typed by hand), every link in it.
+ * of the solutions ticked (the first when `picks` is null). A text that is not
+ * numbered is ticked by its names and links too (2026-12-14).
  */
 export function referenceLinks(text: string | null | undefined, picks: number[] | null): ReferenceItem['links'] {
   const items = referenceItems(text);
-  let links: ReferenceItem['links'];
-  if (items.length) {
-    const chosen = pickedNumbers(items, picks);
-    links = items.filter((item) => chosen.includes(item.n)).flatMap((item) => item.links);
-  } else {
-    links = linksOf(String(text ?? '').replace(/\r\n?/g, '\n').split('\n'), 0);
-  }
+  const chosen = pickedNumbers(items, picks);
+  const links = items.filter((item) => chosen.includes(item.n)).flatMap((item) => item.links);
   return links.filter((link, i) => links.findIndex((other) => other.url === link.url) === i);
 }
 
@@ -310,8 +387,32 @@ export function proposalResult(answer: string): string {
   // A code block or quotes around the whole result.
   const fence = /^```[\w-]*\n([\s\S]*?)\n```$/.exec(out);
   if (fence) out = (fence[1] ?? '').trim();
+  // The label of the AI page's code box, read with its text ("Plain text", "Copy code"…).
+  while (CODE_BOX_LABEL.test(out)) out = out.replace(CODE_BOX_LABEL, '').trim();
   if (/^["“][\s\S]*["”]$/.test(out) && !/["“”]/.test(out.slice(1, -1))) out = out.slice(1, -1).trim();
+  out = withoutSectionLabels(out);
   return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
+}
+
+const CODE_BOX_LABEL = /^(?:plain ?text|text|plaintext|markdown|md|copy(?: code)?|edit)[ \t]*\n/i;
+
+/** A section heading line: "A) Hook Sentence", "**B. Past Projects**", "C) Why I Am a Strong Fit". */
+const SECTION_LABEL = /^[ \t]*[*_#]*[ \t]*([A-H])[).][ \t]+[^\n.!?]{2,60}?[*_]*[ \t]*:?[ \t]*$/;
+
+/**
+ * The user wants only the proposal (2026-12-12): lines that are section
+ * headings A), B), C)… in order are taken out, the text under them kept. Two
+ * or more in a row from A, else nothing is touched (a lone "A) …" may be text).
+ */
+export function withoutSectionLabels(text: string): string {
+  const rows = text.split('\n');
+  const labels = rows.map((row, i) => [i, SECTION_LABEL.exec(row)?.[1]] as const).filter((x): x is readonly [number, string] => Boolean(x[1]));
+  if (labels.length < 2 || labels[0]![1] !== 'A' || labels[1]![1] !== 'B') return text;
+  const drop = new Set(labels.map(([i]) => i));
+  return rows
+    .filter((_, i) => !drop.has(i))
+    .join('\n')
+    .trim();
 }
 
 // ------------------------------------------------------------------ the free check

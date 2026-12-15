@@ -5,12 +5,15 @@ import { prisma } from '../prisma.js';
 import { questionKey } from './apply-defaults.service.js';
 import type { LearnedBatchInput } from './apply-defaults.schemas.js';
 import { assertProfileAccess } from './profile-prompts.service.js';
+import { publishNewQuestions } from './question-live.js';
 
 /**
- * Study (betaR): the questions auto apply meets on a job site's forms while
- * Study is on for that site (`sites.<site>.study` in the Profile's shared
- * answers), one row per site and question (worded alike: questionKey), with
- * the latest wording, the form's choices and the answer betaR gave.
+ * Study (betaR): every question met on a job site's forms, one row per site and
+ * question (worded alike: questionKey), with the latest wording, the form's
+ * choices, the last answer and every answer it got (`answers`). Since betaR
+ * 2.8.0 (the user, 2026-12-12: "save all questions and answers on supabase …
+ * every platform") it is kept for every site, whatever the site's Study switch
+ * says, and with no limit on the number of questions.
  *
  * They are possible Q&A for the site's default form, listed on the Profile's
  * Job sites page (romva.space) and betaR's Defaults tab; a question is used to
@@ -19,8 +22,16 @@ import { assertProfileAccess } from './profile-prompts.service.js';
  * with, and the Profile's token.
  */
 
-/** Most questions kept per Profile and site. */
-export const MAX_LEARNED_PER_SITE = 400;
+/** Most answers kept per question (the latest; one per job and answer). */
+export const MAX_ANSWERS_PER_QUESTION = 200;
+
+/** One answer a question got: what went in, from where, on which job, when. */
+export interface LearnedAnswer {
+  answer: string | string[];
+  source: string;
+  job: string;
+  at: string;
+}
 
 export interface LearnedFieldView {
   id: string;
@@ -32,6 +43,9 @@ export interface LearnedFieldView {
   lastAnswer: unknown;
   lastSource: string;
   lastJob: string;
+  answers: LearnedAnswer[];
+  groupKey: string;
+  kind: string;
   step: number;
   stepTitle: string;
   seenCount: number;
@@ -40,7 +54,9 @@ export interface LearnedFieldView {
   lastSeenAt: string;
 }
 
-type LearnedRow = Omit<LearnedFieldView, 'firstSeenAt' | 'lastSeenAt'> & { firstSeenAt: Date; lastSeenAt: Date };
+type LearnedRow = Omit<LearnedFieldView, 'firstSeenAt' | 'lastSeenAt' | 'answers'> & { answers: unknown; firstSeenAt: Date; lastSeenAt: Date };
+
+const answerList = (value: unknown): LearnedAnswer[] => (Array.isArray(value) ? (value as LearnedAnswer[]) : []);
 
 function view(row: LearnedRow): LearnedFieldView {
   return {
@@ -53,6 +69,9 @@ function view(row: LearnedRow): LearnedFieldView {
     lastAnswer: row.lastAnswer ?? null,
     lastSource: row.lastSource,
     lastJob: row.lastJob,
+    answers: answerList(row.answers),
+    groupKey: row.groupKey,
+    kind: row.kind,
     step: row.step,
     stepTitle: row.stepTitle,
     seenCount: row.seenCount,
@@ -72,6 +91,9 @@ const SELECT = {
   lastAnswer: true,
   lastSource: true,
   lastJob: true,
+  answers: true,
+  groupKey: true,
+  kind: true,
   step: true,
   stepTitle: true,
   seenCount: true,
@@ -80,67 +102,78 @@ const SELECT = {
   lastSeenAt: true,
 } as const;
 
-/**
- * Whether Study is on for `site` in the Profile's saved shared answers. From betaR 2.6.0 (the user,
- * 2026-12-01: "save the step and questions … all case of question") it is on unless someone switched
- * it off for that site (`study: false` in a document with `studyDefault: 'on'`); a Profile without
- * shared answers yet, or with an older document, keeps them too.
- */
-export async function studyOn(profileId: string, site: string): Promise<boolean> {
-  const row = await prisma.profileApplyDefaults.findUnique({ where: { profileId }, select: { data: true, version: true } });
-  const data = row?.data as { studyDefault?: unknown; sites?: Record<string, { study?: unknown } | undefined> } | null;
-  // A document from before betaR 2.6.0 (no studyDefault) said "off" for every site never switched on.
-  if (data?.studyDefault !== 'on') return true;
-  return data.sites?.[site]?.study !== false;
+const answered = (answer: string | string[]) => (Array.isArray(answer) ? answer.length > 0 : answer.trim() !== '');
+const sameAnswer = (a: string | string[], b: string | string[]) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The answers with this one added: the same answer on the same job is met again (moved last), never doubled. */
+function withAnswer(list: LearnedAnswer[], next: LearnedAnswer): LearnedAnswer[] {
+  const kept = list.filter((item) => !(item.job === next.job && sameAnswer(item.answer, next.answer)));
+  return [...kept, next].slice(-MAX_ANSWERS_PER_QUESTION);
 }
 
-const answered = (answer: string | string[]) => (Array.isArray(answer) ? answer.length > 0 : answer.trim() !== '');
-
 /**
- * One page's questions from betaR: each kept (a new row) or counted again (its row, with
- * the latest wording, choices and answer). Nothing is kept while Study is off for the site.
+ * One page's questions from betaR: each kept (a new row) or met again (its row, with the latest
+ * wording, choices and answer, and the answer added to its answers). Every site, every question.
  */
 export async function addLearned(actor: Actor, profileId: string, input: LearnedBatchInput): Promise<{ study: boolean; learned: number }> {
   await assertProfileAccess(actor, profileId);
-  if (!(await studyOn(profileId, input.site))) return { study: false, learned: 0 };
   const now = new Date();
-  let room = MAX_LEARNED_PER_SITE - (await prisma.profileLearnedField.count({ where: { profileId, site: input.site } }));
   let learned = 0;
+  let created = 0;
   const seen = new Set<string>();
   for (const field of input.fields) {
     const key = questionKey(field.question);
     if (!key || seen.has(key)) continue;
     seen.add(key);
+    // A technical question keeps no answer (the user, 2026-12-12): AI answers it for each job.
+    const technical = field.type === 'technical';
+    const has = !technical && answered(field.answer);
+    const entry: LearnedAnswer | null = has ? { answer: field.answer, source: field.source, job: input.job, at: now.toISOString() } : null;
     const data = {
       question: field.question,
       element: field.element,
       options: field.options,
       required: field.required,
-      lastAnswer: answered(field.answer) ? (field.answer as Prisma.InputJsonValue) : Prisma.DbNull,
-      lastSource: field.source,
+      lastAnswer: has ? (field.answer as Prisma.InputJsonValue) : Prisma.DbNull,
+      lastSource: technical ? 'Technical: AI each job' : field.source,
       lastJob: input.job,
+      kind: field.type,
+      // The group betaR knows (a rule or the Profile answered it); kept when a later page knows none.
+      ...(field.group ? { groupKey: field.group } : {}),
       // A question met again on another step keeps the step it was last met on.
       ...(field.step ? { step: field.step, stepTitle: field.stepTitle } : {}),
       lastSeenAt: now,
     };
-    const where = { profileId, site: input.site, questionKey: key };
-    const again = () => prisma.profileLearnedField.updateMany({ where, data: { ...data, seenCount: { increment: 1 } } });
-    if ((await again()).count) {
+    const unique = { profileId_site_questionKey: { profileId, site: input.site, questionKey: key } };
+    const again = async () => {
+      const row = await prisma.profileLearnedField.findUnique({ where: unique, select: { answers: true } });
+      if (!row) return false;
+      const answers = technical ? [] : entry ? withAnswer(answerList(row.answers), entry) : answerList(row.answers);
+      await prisma.profileLearnedField.update({
+        where: unique,
+        data: { ...data, answers: answers as unknown as Prisma.InputJsonValue, seenCount: { increment: 1 } },
+      });
+      return true;
+    };
+    if (await again()) {
       learned += 1;
       continue;
     }
-    if (room <= 0) continue;
     try {
-      await prisma.profileLearnedField.create({ data: { profileId, site: input.site, questionKey: key, ...data, firstSeenAt: now } });
-      room -= 1;
+      await prisma.profileLearnedField.create({
+        data: { profileId, site: input.site, questionKey: key, ...data, answers: (entry ? [entry] : []) as unknown as Prisma.InputJsonValue, firstSeenAt: now },
+      });
       learned += 1;
+      created += 1;
     } catch (error) {
-      // The same question from another computer at the same moment: counted on its row.
+      // The same question from another computer at the same moment: met again on its row.
       if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) throw error;
       await again();
       learned += 1;
     }
   }
+  // A new question: every betaR's list may change (QUESTION-GROUPS-PLAN phase 2, live updates).
+  if (created) publishNewQuestions();
   return { study: true, learned };
 }
 
@@ -150,7 +183,7 @@ export async function listLearned(actor: Actor, profileId: string, site?: string
   const rows = await prisma.profileLearnedField.findMany({
     where: { profileId, ...(site ? { site } : {}) },
     orderBy: [{ dismissed: 'asc' }, { lastSeenAt: 'desc' }],
-    take: 2000,
+    take: 20000,
     select: SELECT,
   });
   return rows.map(view);

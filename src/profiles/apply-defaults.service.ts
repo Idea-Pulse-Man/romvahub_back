@@ -4,6 +4,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { assertProfileAccess } from './profile-prompts.service.js';
+import { publish } from './question-live.js';
 import {
   MAX_DEFAULTS_BYTES,
   type ApplyDefaultsDoc,
@@ -139,6 +140,17 @@ function conflict(row: { version: number; savedAt: Date; savedBy: string; data: 
  * with the current version (`error.data`), for the client to review.
  */
 export async function saveApplyDefaults(
+  actor: Actor,
+  profileId: string,
+  input: SaveApplyDefaultsInput,
+): Promise<{ version: number; savedAt: string; savedBy: string }> {
+  const saved = await saveApplyDefaultsNow(actor, profileId, input);
+  // Every betaR on the Profile loads the new version at once (the Job sites tab's switches).
+  publish(profileId, 'defaults');
+  return saved;
+}
+
+async function saveApplyDefaultsNow(
   actor: Actor,
   profileId: string,
   input: SaveApplyDefaultsInput,

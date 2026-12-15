@@ -144,7 +144,7 @@ export const ListUpworkJobsQuerySchema = z.object({
   verified: z.enum(['true', 'false']).optional(),
   /** Upwork Admin: one user's jobs. */
   userId: z.uuid().optional(),
-  /** `true`: the jobs in the Trash (removed for good 5 days after they were deleted). */
+  /** `true`: the jobs in the Trash (removed for good 10 days after they were deleted). */
   trash: z.enum(['true', 'false']).optional(),
   /**
    * The list's tabs: `true` only the Applied and Reply jobs (the Applied tab), `false` all but them (the Jobs tab).
@@ -266,8 +266,11 @@ export const PersonCardSchema = z.object({
   email,
   phone,
   notes: optional(3000),
-  /** A person of one of the user's jobs, copied with what was found for them. */
-  from: z.object({ jobId: z.uuid(), personId }).nullish(),
+  /** A person kept from one of the user's jobs (`savedId`), or a person of a job, copied with what was found for them. */
+  from: z
+    .object({ savedId: z.uuid().nullish(), jobId: z.uuid().nullish(), personId: personId.nullish() })
+    .refine((from) => from.savedId || (from.jobId && from.personId), 'Say which person to copy.')
+    .nullish(),
 });
 export const PersonCardIdParamsSchema = z.object({ cardId: z.uuid('Not a valid card id.') });
 export const DeletePersonCardsSchema = z.object({ ids: z.array(z.uuid()).min(1).max(500) });
@@ -370,7 +373,7 @@ export const GenerateStepSchema = z.object({
 });
 export const StepTextSchema = z.object({ text: z.string().max(20_000) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */
-export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).min(1, 'Tick at least one work.').max(99) });
+export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).max(99) });
 export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });
 /** "Use value" on card 1: step 2 gets step 1's links (only the links), or nothing from step 1. */
 export const ProposalUseLinksSchema = z.object({ use: z.boolean() });

@@ -162,6 +162,7 @@ model User {
   /// The Upwork jobs this user saved (each job is shared: `UpworkJob`).
   upworkJobs            UpworkJobUser[]
   upworkPersonCards     UpworkPersonCard[]
+  upworkSavedPeople     UpworkSavedPerson[]
   upworkTokens          UpworkToken[] @relation("UpworkTokenUser")
   upworkTokensCreated   UpworkToken[] @relation("UpworkTokenCreator")
   /// My profile (Upwork): the user's own keys, preferred AI, default service and Telegram.
@@ -361,6 +362,33 @@ model UpworkPersonCard {
 
   @@index([userId, createdAt(sort: Desc)])
   @@map("upwork_person_cards")
+}
+
+/// A person found on one of the user's Upwork jobs with something to reach them by (a LinkedIn, an email
+/// or a phone), kept for the Person cards page (2026-12-12, the user: "if the user delete the job, anyway
+/// you must save the personal card"). Written each time the job's people change (`person-cards.ts`
+/// keepJobPeople) and before the user's job is removed for good; a person with only a name and a city is
+/// never kept. `jobId` is the shared `UpworkJob`'s id, on purpose without a relation: the job may go.
+model UpworkSavedPerson {
+  id       String @id @default(uuid()) @db.Uuid
+  userId   String @db.Uuid
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobId    String @db.Uuid
+  personId String
+  jobTitle String @default("")
+  /// The job's client company and place, for a person who has none of their own.
+  clientCompany  String?
+  clientLocation String?
+  /// The person as on the job (`UpworkPerson`), with their contact.
+  person    Json
+  /// Removed from the page by the user: kept hidden, so the job's next change does not bring it back.
+  hiddenAt  DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, jobId, personId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("upwork_saved_people")
 }
 
 /// One user's Upwork job: their own status, notes and Trash for a shared
@@ -1260,6 +1288,8 @@ model Profile {
   applyDefaultsVersions ProfileApplyDefaultsVersion[]
   savedAnswers          ProfileSavedAnswer[]
   learnedFields         ProfileLearnedField[]
+  questionAnswers       ProfileQuestionAnswer[]
+  questionGenerateJobs  QuestionGenerateJob[]
 
   /// The Profile's Outlook, when connected (Edit Profile → Email).
   mailAccount MailAccount?
@@ -1467,10 +1497,18 @@ model ProfileLearnedField {
   lastSource  String   @default("")
   /// The last application it was met on ("Acme — Backend Engineer").
   lastJob     String   @default("")
+  /// Every answer it got (2026-12-12, the user: "save all questions and answers"): [{ answer, source,
+  /// job, at }], one per job and answer, the latest last, MAX_ANSWERS_PER_QUESTION at most.
+  answers     Json     @default("[]")
   /// The form's step (page) it was on: 1, 2, 3… (0 = not known), and that step's title ("My Information").
   step        Int      @default(0)
   stepTitle   String   @default("")
   seenCount   Int      @default(1)
+  /// The question's group (QUESTION-GROUPS-PLAN): "profile:<key>" (answered from the Profile),
+  /// "rule:<key>" / "qa:<id>" (a betaR rule or default question answered it), or "" (by its wording).
+  groupKey    String   @default("")
+  /// "personal" or "technical" (a technical question keeps no answer: AI answers it for each job).
+  kind        String   @default("personal")
   /// Hidden from the list (not a question worth an answer).
   dismissed   Boolean  @default(false)
   firstSeenAt DateTime @default(now())
@@ -1479,6 +1517,67 @@ model ProfileLearnedField {
   @@unique([profileId, site, questionKey])
   @@index([profileId, site])
   @@map("profile_learned_fields")
+}
+
+/// A question group's own settings, for every Profile (QUESTION-GROUPS-PLAN): a kind set by
+/// hand (Move to Personal / Technical), or merged into another group (Merge).
+model QuestionGroup {
+  key        String   @id
+  /// "personal" / "technical" set by hand; null: as the questions say.
+  kind       String?
+  /// Merged into this group's key (its questions show there); null: its own group.
+  mergedInto String?
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@map("question_groups")
+}
+
+/// One Profile's answer to a question group (the Profile page's Questions tab; betaR fills
+/// from these first).
+model ProfileQuestionAnswer {
+  id        String   @id @default(uuid()) @db.Uuid
+  profileId String   @db.Uuid
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  groupKey  String
+  /// A string, or a list of choices.
+  answer    Json
+  /// Where it came from: "ai" (Generate), "forms" (copied from a form this Profile filled), "edited".
+  origin    String   @default("ai")
+  /// Someone pressed ✓ (or edited it).
+  checked   Boolean  @default(false)
+  updatedBy String   @default("")
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@unique([profileId, groupKey])
+  @@map("profile_question_answers")
+}
+
+/// Generate with no API key (QUESTION-GROUPS-PLAN phase 2): a part of the questions (about 40)
+/// waits for betaR on this Profile's token, which asks the chosen AI's browser tab and sends the
+/// answers back.
+model QuestionGenerateJob {
+  id        String    @id @default(uuid()) @db.Uuid
+  profileId String    @db.Uuid
+  profile   Profile   @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  /// The AI's tab: openai (ChatGPT), anthropic (Claude), gemini, deepseek or grok.
+  provider  String
+  /// queued → taken (a betaR asks it) → done / failed.
+  status    String    @default("queued")
+  /// The questions: [{ key, question, choices? }].
+  items     Json
+  /// The whole message for the chat.
+  prompt    String
+  /// Which betaR took it ("chrome · DESKTOP-1").
+  takenBy   String    @default("")
+  takenAt   DateTime?
+  answered  Int       @default(0)
+  error     String    @default("")
+  createdBy String    @default("")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @default(now()) @updatedAt
+
+  @@index([profileId, status])
+  @@map("question_generate_jobs")
 }
 
 /// Grants a User account access to an application Profile.

@@ -32,6 +32,12 @@ const list = (value: unknown): Json[] => (Array.isArray(value) ? value.map(obj) 
 const str = (value: unknown, max = 200): string | null =>
   typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
 
+/** A name without the nickname in quotes or brackets: `Abby "Ab Traxx" Harris` → "Abby Harris" (real card, 2026-12-14). */
+export function plainName(name: string): string {
+  const plain = name.replace(/["“”«»][^"“”«»]*["“”«»]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  return plain || name.trim();
+}
+
 /** 429: the service's rate limit. Its headers say which limit (Prospeo: per minute or per day). */
 export class RateLimited extends SourceError {
   constructor(
@@ -669,7 +675,7 @@ export async function icypeasProfile(key: string, linkedin: string): Promise<Icy
   });
   if (body['success'] === false) icypeasFailure(body, 'read this LinkedIn');
   const result = obj(body['result']);
-  const name = [str(result['firstname']), str(result['lastname'])].filter(Boolean).join(' ');
+  const name = plainName([str(result['firstname']), str(result['lastname'])].filter(Boolean).join(' '));
   if (str(body['status']) !== 'FOUND' || !name) return null;
   const jobs = list(result['worksFor']);
   // Now: no end, or Icypeas' "0000-01-01" for none; else the first one listed.

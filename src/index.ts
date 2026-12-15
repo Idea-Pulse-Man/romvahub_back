@@ -12,6 +12,7 @@ import { startUpworkTrash } from './upwork/trash.js';
 import { startWatchCheck } from './upwork/watch.js';
 import { startUpworkAlerts } from './telegram/upwork-alerts.js';
 import { startQuickFind } from './upwork/linkedin.service.js';
+import { startClientRelink } from './upwork/clients.js';
 
 const app = createApp();
 
@@ -33,7 +34,7 @@ const server = app.listen(env.PORT, () => {
   startMailSync();
   // Telegram alerts: the bot's messages (a Profile's person pressing Start). Off without TELEGRAM_BOT_TOKEN.
   startTelegramBot();
-  // Every hour: Upwork jobs in the Trash for 5 days are removed for good.
+  // Every hour: Upwork jobs in the Trash for 10 days are removed for good.
   startUpworkTrash();
   // betaU watches with no word for 15 minutes: "betaU stopped" (Telegram).
   startWatchCheck();
@@ -41,6 +42,8 @@ const server = app.listen(env.PORT, () => {
   startUpworkAlerts();
   // Each job a user saves: the people known without AI, then a quick (light) AI search.
   startQuickFind();
+  // A minute after start: the last 30 days' Upwork jobs linked to their clients again (same person, same post).
+  startClientRelink();
 });
 
 /**

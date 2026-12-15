@@ -3,6 +3,7 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
 import { icypeasWait } from '../src/upwork/contact-sources.js';
 import { findCardContact } from '../src/upwork/person-cards.js';
+import { purgeExpired } from '../src/upwork/upwork.service.js';
 import { createUser, type TestUser } from './helpers.js';
 
 describe('Upwork → Person cards', () => {
@@ -144,8 +145,96 @@ describe('Upwork → Person cards', () => {
       .expect(201);
     expect(copied.body).toMatchObject({ name: 'Traci Smith', contact: { status: 'found', info: { email: 'traci@dealer.co', sources: ['Prospeo'] } } });
 
-    // In the Trash: its people are not listed.
+    // In the Trash, then deleted for good: the person is kept, without a link to the job.
     await prisma.upworkJobUser.update({ where: { id: link.id }, data: { deletedAt: new Date() } });
+    expect((await user.agent.get('/api/upwork/person-cards').expect(200)).body.fromJobs).toEqual([
+      expect.objectContaining({ jobId: link.id, jobState: 'trash', name: 'Traci Smith' }),
+    ]);
+    await user.agent.post('/api/upwork/jobs/purge').send({ ids: [link.id] }).expect(200);
+    expect(await prisma.upworkJob.count({ where: { id: job.id } })).toBe(0);
+    const kept = (await user.agent.get('/api/upwork/person-cards').expect(200)).body.fromJobs;
+    expect(kept).toEqual([
+      expect.objectContaining({ jobId: null, jobState: 'deleted', personId: 'p1', jobTitle: 'Build a landing page', name: 'Traci Smith', location: 'Dallas, USA' }),
+    ]);
+    expect(kept[0].contact).toMatchObject({ status: 'found', info: { email: 'traci@dealer.co' } });
+
+    // Copied to a card from the kept person, the job gone.
+    const again = await user.agent.post('/api/upwork/person-cards').send({ name: 'Traci Smith', from: { savedId: kept[0].id } }).expect(201);
+    expect(again.body.contact).toMatchObject({ status: 'found', info: { email: 'traci@dealer.co' } });
+
+    // Taken off the page: it stays off.
+    await user.agent.post('/api/upwork/person-cards/kept/remove').send({ ids: [kept[0].id] }).expect(200);
     expect((await user.agent.get('/api/upwork/person-cards').expect(200)).body.fromJobs).toEqual([]);
+  });
+
+  const person = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    name,
+    title: null,
+    location: 'Ocean City, United States',
+    match: 'possible',
+    reason: 'Posted this job (from the job page)',
+    foundBy: 'Job page',
+    right: false,
+    addedAt: new Date().toISOString(),
+    contact: { status: 'none' },
+    ...extra,
+  });
+  const names = (rows: Array<{ name: string }>) => rows.map((row) => row.name).sort();
+
+  it('lists only people with a LinkedIn, an email or a phone; one found later is kept even when the job is deleted at once', async () => {
+    const job = await prisma.upworkJob.create({
+      data: {
+        upworkId: '~01figma',
+        url: 'https://www.upwork.com/jobs/~01figma',
+        title: 'figma UX UI editing',
+        clientCity: 'Ocean City',
+        clientCountry: 'United States',
+        people: [person('m1', 'Mike'), person('s1', 'Stephanie'), person('d1', 'Dilesh', { linkedin: 'https://www.linkedin.com/in/dilesh' })],
+      },
+    });
+    const link = await prisma.upworkJobUser.create({ data: { userId: user.id, jobId: job.id } });
+
+    // Mike and Stephanie (a first name and a city) are not listed; Dilesh (a LinkedIn) is.
+    const list = (await user.agent.get('/api/upwork/person-cards').expect(200)).body;
+    expect(names(list.fromJobs)).toEqual(['Dilesh']);
+    expect(list.fromJobs[0]).toMatchObject({ jobId: link.id, jobState: 'live' });
+
+    // Mike's email typed on the job: kept at once (the page not opened), then the job deleted forever.
+    await user.agent.put(`/api/upwork/jobs/${link.id}/people/m1/contact`).send({ email: 'mike@studio.com' }).expect(200);
+    expect(await prisma.upworkSavedPerson.count({ where: { userId: user.id, personId: 'm1' } })).toBe(1);
+    await user.agent.post('/api/upwork/jobs/delete-forever').send({ ids: [link.id] }).expect(200);
+
+    const after = (await user.agent.get('/api/upwork/person-cards').expect(200)).body.fromJobs;
+    expect(names(after)).toEqual(['Dilesh', 'Mike']);
+    expect(after.find((row: { name: string }) => row.name === 'Mike')).toMatchObject({
+      jobId: null,
+      jobState: 'deleted',
+      jobTitle: 'figma UX UI editing',
+      contact: { status: 'found', info: { email: 'mike@studio.com' } },
+    });
+  });
+
+  it('keeps people found before the change when the Trash empties itself; a contact cleared by hand lets the person go', async () => {
+    const job = await prisma.upworkJob.create({
+      data: {
+        upworkId: '~01old',
+        url: 'https://www.upwork.com/jobs/~01old',
+        title: 'Old job',
+        people: [person('j1', 'Jeff'), person('a1', 'Ann Lee', { contact: { status: 'found', info: { name: 'Ann Lee', phone: '+1 404 555 0134' } } })],
+      },
+    });
+    await prisma.upworkJobUser.create({ data: { userId: user.id, jobId: job.id, deletedAt: new Date(Date.now() - 10 * 24 * 60 * 60_000) } });
+    expect(await purgeExpired()).toBe(1);
+    expect((await user.agent.get('/api/upwork/person-cards').expect(200)).body.fromJobs).toEqual([expect.objectContaining({ name: 'Ann Lee', jobState: 'deleted' })]);
+
+    // Another job: the person's contact cleared there takes them off.
+    const job2 = await prisma.upworkJob.create({
+      data: { upworkId: '~01two', url: 'https://www.upwork.com/jobs/~01two', title: 'Two', people: [person('b1', 'Bo', { linkedin: 'https://www.linkedin.com/in/bo' })] },
+    });
+    await prisma.upworkJobUser.create({ data: { userId: user.id, jobId: job2.id } });
+    expect(names((await user.agent.get('/api/upwork/person-cards').expect(200)).body.fromJobs)).toEqual(['Ann Lee', 'Bo']);
+    await prisma.upworkJob.update({ where: { id: job2.id }, data: { people: [person('b1', 'Bo')] } });
+    expect(names((await user.agent.get('/api/upwork/person-cards').expect(200)).body.fromJobs)).toEqual(['Ann Lee']);
   });
 });

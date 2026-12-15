@@ -146,6 +146,17 @@ async function provider(site: AiSite): Promise<WebSearchAi> {
  * The JSON object in an answer: the whole answer, else inside a ``` block,
  * else from its first "{" to its last "}". Null when there is none.
  */
+/**
+ * Gemini often answers `{ "answer_format": { …the answer… } }`, taking the name of the question's
+ * example for a wrapper (2026-12-14): the answer inside is the one asked for.
+ */
+function unwrapped(value: Record<string, unknown>): Record<string, unknown> {
+  const inner = value['answer_format'];
+  if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return value;
+  const { answer_format: _wrapper, ...rest } = value;
+  return { ...rest, ...(inner as Record<string, unknown>) };
+}
+
 export function jsonIn(answer: string): Record<string, unknown> | null {
   const text = String(answer ?? '').trim();
   const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1] ?? '');
@@ -156,7 +167,7 @@ export function jsonIn(answer: string): Record<string, unknown> | null {
     if (!candidate.trim()) continue;
     try {
       const parsed: unknown = JSON.parse(candidate.trim());
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return unwrapped(parsed as Record<string, unknown>);
     } catch {
       // The next one.
     }

@@ -103,7 +103,7 @@ import type { PortfolioItem } from './proposal-text.js';
  *                          of this user (the Upwork Admin: anyone's) changes; the page reads the rows itself
  *   GET    /jobs/:id       one job, in full
  *   PATCH  /jobs/:id       { status?, notes?, read?, important? } (read: the eye, important: the flag; this user's own marks)
- *   DELETE /jobs/:id       moves it to the Trash (removed for good 5 days later)
+ *   DELETE /jobs/:id       moves it to the Trash (removed for good 10 days later)
  *   POST   /jobs/:id/linkedin/find  { ai?, via?, again? } Find LinkedIn, in the background (`task`: for betaU)
  *   POST   /jobs/:id/contact/find   { service?, personId?, via?, again? } Find contact info, in the background
  *   POST   /jobs/:id/contact/find-all  { service?, via?, keyId? } every person's contact info (none yet: the company's)
@@ -117,6 +117,7 @@ import type { PortfolioItem } from './proposal-text.js';
  *   POST   /person-cards   a new card { name?, title?, company?, website?, city?, country?, linkedin?, email?, phone?, notes?, from? }
  *   PUT    /person-cards/:cardId  the card as the form says    POST /person-cards/delete { ids }
  *   POST   /person-cards/:cardId/contact/find { service?, keyId? }    POST /person-cards/:cardId/search/stop
+ *   POST   /person-cards/kept/remove { ids }  people kept from the user's jobs taken off the page
  *   GET    /me             My profile: preferred AI, default service, keys (last 4 characters and credits)
  *   PUT    /me             { preferredAi?, defaultService?, quickFind?, contactScope? }
  *   PUT    /me/keys/:service         { key, accountEmail?, keyId?, add? } saved after its service accepts it
@@ -336,6 +337,11 @@ upworkRouter.post('/person-cards', validate({ body: PersonCardSchema }), async (
 upworkRouter.post('/person-cards/delete', validate({ body: DeletePersonCardsSchema }), async (req, res) => {
   const { body } = (req as ValidatedRequest<{ ids: string[] }>).valid;
   res.json(await cards.deleteCards(actor(req).id, body.ids));
+});
+
+upworkRouter.post('/person-cards/kept/remove', validate({ body: DeletePersonCardsSchema }), async (req, res) => {
+  const { body } = (req as ValidatedRequest<{ ids: string[] }>).valid;
+  res.json(await cards.hideSavedPeople(actor(req).id, body.ids));
 });
 
 upworkRouter.put('/person-cards/:cardId', validate({ params: PersonCardIdParamsSchema, body: PersonCardSchema }), async (req, res) => {

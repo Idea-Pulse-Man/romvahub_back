@@ -119,6 +119,11 @@ const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'POST', path: new RegExp(`^/api/profiles/${UUID}/apply-defaults/learned$`, 'i') },
   { method: 'PATCH', path: new RegExp(`^/api/profiles/${UUID}/apply-defaults/learned/${UUID}$`, 'i') },
   { method: 'DELETE', path: new RegExp(`^/api/profiles/${UUID}/apply-defaults/learned/${UUID}$`, 'i') },
+  // Question groups (QUESTION-GROUPS-PLAN): betaR downloads this Profile's answers. Editing is the
+  // Profile page's (a person signed in), never a token's.
+  { method: 'GET', path: new RegExp(`^/api/profiles/${UUID}/questions/(betar|live|generate/next)$`, 'i') },
+  // Phase 2: Generate's parts answered in betaR's AI tab, and answers from betaR's Autofill window.
+  { method: 'POST', path: new RegExp(`^/api/profiles/${UUID}/questions/(save|generate/${UUID}/result)$`, 'i') },
   // The Resume agent (and the desktop app's Resume Maker): the make queue.
   { method: 'POST', path: /^\/api\/auto-make\/(claim|heartbeat|release-held)$/ },
   { method: 'POST', path: new RegExp(`^/api/auto-make/jobs/${UUID}/(check-resume|resume|cover-letter|release|request)$`, 'i') },

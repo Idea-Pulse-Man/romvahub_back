@@ -243,6 +243,18 @@ export const fitsName = (x: string, y: string | null | undefined) => {
   return a.length > 1 && b.length > 1 && sameFirst(a[0]!, b[0]!) && (la.length === 1 || lb.length === 1) && la[0] === lb[0];
 };
 
+/**
+ * The card's name is a short form of this full name, so the full name may replace it: one word that
+ * starts or ends it ("Ab" → "Abby Harris", "Berlin" → "Daniel Berlin"), or the same name with an initial.
+ */
+export const shortFormOf = (short: string | null, full: string) => {
+  const [a, b] = [words(short), words(full)];
+  if (b.length < 2 || full.trim().length <= (short ?? '').trim().length) return false;
+  if (a.length === 0) return true;
+  if (a.length === 1) return sameFirst(a[0]!, b[0]!) || (a[0]!.length >= 2 && b[0]!.startsWith(a[0]!)) || a[0] === b.at(-1);
+  return fitsName(short!, full);
+};
+
 /** What is looked for: the website and company, typed in or read from the description. */
 export function resolveLookup(input: Lookup) {
   const typed = domainOf(input.website);
@@ -1195,8 +1207,14 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
             c.warning = `Icypeas says this LinkedIn is ${profile.name}${at ? ` at ${at}` : ''}, not ${job}. It may be another person.`;
           }
           take(search, profile, 'Icypeas', true, true);
-          if (isFullName(profile.name) && (!who || sameName(who, profile.name))) who = who && who.length >= profile.name.length ? who : profile.name;
-          if (profile.domain) asks.push(profile.domain);
+          // Their own LinkedIn spells out the card's short name: "Ab" → "Abby Harris" (user, 2026-12-14).
+          if (shortFormOf(c.name, profile.name)) c.name = profile.name;
+          if (isFullName(profile.name) && (!who || sameName(who, profile.name) || shortFormOf(who, profile.name))) {
+            who = who && who.length >= profile.name.length ? who : profile.name;
+          }
+          // The employer's website, else its name ("Astor Row Tour" with no website on the LinkedIn).
+          const employer = profile.domain ?? profile.company;
+          if (employer) asks.push(employer);
           const found = [profile.email, profile.phone].filter(Boolean).join(' and ');
           if (found) {
             search.note = `Icypeas read this LinkedIn: ${profile.name}${at ? ` at ${at}` : ''}, with ${found}.`;
@@ -1539,6 +1557,9 @@ export async function endContact(
     const person = people.find((p) => p.id === target.personId);
     if (!person || person.contact.status !== 'finding' || person.contact.at !== target.at) return false;
     if (outcome.found) takePerson(person, outcome.found, onlyNameAndPlace(factsOf(job), personFacts(person, job)));
+    // Their own LinkedIn read by a service spells out the card's short name: "Ab" → "Abby Harris" (user, 2026-12-14).
+    const full = outcome.contact?.name;
+    if (full && person.linkedin && outcome.contact?.linkedin === person.linkedin && shortFormOf(person.name, full)) person.name = full;
     // A service's doubt about who this is (Prospeo: "this LinkedIn is Nash Ogden at TargetBay, not Factual Minds")
     // makes the person a weak match, and a search that no longer doubts it makes them as before.
     if (outcome.contact) person.weak = outcome.contact.warning ?? null;

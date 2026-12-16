@@ -130,9 +130,11 @@ export async function applyPeople(
   const found = answer.people;
   const status = await withJobLock(target.jobId, async (tx, job): Promise<SearchStatus | null> => {
     if (job.linkedinStatus !== 'finding' || job.linkedinAt?.toISOString() !== target.at) return null;
-    // Only the client's name and place to go on (no company, no website): whoever the AI found is "possible".
-    const { domain, company } = resolveLookup(lookupOf(job));
-    const people = addPeople(peopleOf(job.people), found, AI_NAMES[site], { guess: !domain && !company });
+    // Only the client's name and place to go on (no company, no website): whoever the AI found is "possible". What the
+    // job shows only: a website an AI found before is not the client's word (2026-12-16).
+    const { domain, company } = resolveLookup({ ...lookupOf(job), found: null });
+    // An email at another company's domain than the person's or the job's is one of their more emails (2026-12-16).
+    const people = addPeople(peopleOf(job.people), found, AI_NAMES[site], { guess: !domain && !company, at: { companies: [company], domains: [domain] } });
     const status: SearchStatus = people.length > 0 ? 'found' : 'not_found';
     const contact = job.contactStatus === 'finding' ? null : clientOnto(savedContact(job.contact), answer, AI_NAMES[site]);
     const reach = contact && Boolean(contact.companyEmail || contact.companyPhone || contact.companyLinkedin || contact.email || contact.phone || contact.linkedin);

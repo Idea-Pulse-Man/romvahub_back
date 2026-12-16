@@ -38,6 +38,13 @@ export interface UpworkContact {
    */
   warning: string | null;
   mode: 'easy' | 'manual';
+  /** Who found the email shown: a service ("Prospeo"), an AI ("ChatGPT (not checked)"), "By hand". Missing: not said (saved before 2026-12-16). */
+  emailBy?: string | null;
+  /**
+   * Hosts of the person's emails at ANOTHER company (their old employer, a namesake's): never taken as
+   * the client's website (`siteOfEmails`), never the email shown for an AI's (2026-12-16).
+   */
+  elsewhere?: string[];
 }
 
 export const EMPTY_CONTACT: UpworkContact = {
@@ -97,12 +104,16 @@ export function withAll(contact: UpworkContact, more: { emails?: unknown; phones
   return contact;
 }
 
+/** Letters no accent mark makes: "Weiß" is "Weiss", "Łukasz" "Lukasz", "Søren" "Soren". */
+const PLAIN_LETTERS: Record<string, string> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ı: 'i' };
+
 /** Letters and digits only, lower case: "Apps Built With AI" → "appsbuiltwithai". */
 export const squash = (text: string | null | undefined) =>
   (text ?? '')
+    .toLowerCase()
+    .replace(/[ßæœøłđðþı]/g, (c) => PLAIN_LETTERS[c] ?? c)
     .normalize('NFKD')
-    .replace(/[^a-z0-9]/gi, '')
-    .toLowerCase();
+    .replace(/[^a-z0-9]/g, '');
 
 /**
  * The client's people, newest first: betaU (1.4.6+) sends up to 3 from the
@@ -150,6 +161,108 @@ export function realCompany(company: string | null | undefined, title?: string |
     if (TASK_WORDS.test(name) && parts.includes(key)) return null;
   }
   return name;
+}
+
+/** A legal form after a company's name, not part of it: "Inc.", "LLC", "Pty Ltd", "UG", "B.V.", "Oy", "OÜ". */
+const LEGAL_FORM =
+  /^(?:inc|incorporated|llc|ltd|limited|corp|corporation|gmbh|mbh|ug|ag|kg|ohg|gbr|ev|pty|plc|bv|nv|sarl|sas|sa|srl|spa|llp|lp|pllc|pc|oy|oyj|ab|as|a\/s|aps|oü|ou|kft|zrt|ltda|sl|pte|bhd|sdn|kk|co|haftungsbeschränkt|haftungsbeschrankt)\.?$/i;
+
+/**
+ * The company's name without its legal form, as Prospeo and Icypeas list it: "World One International, Inc."
+ * → "World One International", "Heaton M.O.T & Services Ltd" → "Heaton MOT & Services". Null: nothing but a
+ * legal form.
+ */
+export function cleanCompany(text: string | null | undefined): string | null {
+  const name = (text ?? '')
+    // Letters with dots between them are one word: "M.O.T" → "MOT", "B.V." → "BV.".
+    .replace(/\b(\p{L})\.(?=\p{L}\b)/gu, '$1')
+    .replace(/\s+sp\.?\s*z\s*o\.?\s*o\.?$/i, '')
+    .trim();
+  const words = name.split(/\s+/).filter(Boolean);
+  const bare = (word: string) => word.replace(/^[,(]+|[,)]+$/g, '');
+  if (!words.length || words.every((word) => LEGAL_FORM.test(bare(word)))) return null;
+  while (words.length > 1 && LEGAL_FORM.test(bare(words.at(-1)!))) words.pop();
+  return words.join(' ').replace(/^[\s,;:&–—-]+|[\s,;:&–—-]+$/g, '') || null;
+}
+
+/**
+ * Each name a company goes by, cleaned (`cleanCompany`), the main one first: "Miestro, Inc. / Apps Built With AI"
+ * → ["Miestro", "Apps Built With AI"]; "Cusnir & Weiß UG (haftungsbeschränkt) (… / Gartenweiss)" → ["Cusnir & Weiß",
+ * …, "Gartenweiss"]; "Solved - The Cleantech Company Oy" → ["Solved"] (what follows a dash is a tagline);
+ * "THE AUREUM COLLECTION LTD" → also "AUREUM COLLECTION". At most 4. Real cards, 2026-12-15.
+ */
+export function companyForms(company: string | null | undefined): string[] {
+  const raw = (company ?? '').trim();
+  if (!raw || !realCompany(raw)) return [];
+  const main = raw.split(/\s+[-–—|]\s+/)[0]!;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string | null) => {
+    const key = squashCompany(name);
+    if (!name || key.length < 2 || seen.has(key) || !realCompany(name)) return;
+    seen.add(key);
+    out.push(name);
+  };
+  for (const part of main.split(/\s*\/\s*|\s*[()[\]]\s*|\s*;\s*|\s+(?:also known as|aka|dba|d\/b\/a|t\/a|trading as)\s+/i)) add(cleanCompany(part));
+  for (const name of [...out]) if (/^the\s+\S/i.test(name)) add(name.replace(/^the\s+/i, ''));
+  return out.length ? out.slice(0, 4) : [raw];
+}
+
+/**
+ * A website named like the company: the same name ("kelluu.com", Kelluu), one within the other ("landing.partners",
+ * Landing Partners), its first word ("sterlingcg.com", Sterling Consulting Group) or its initials ("nwacpr.com",
+ * NWA Cell Phone Repair).
+ */
+export function namedLike(domain: string | null | undefined, company: string | null | undefined): boolean {
+  const site = domainOf(domain ?? '');
+  if (!site) return false;
+  const stem = domainName(site);
+  if (stem.length < 3) return false;
+  return companyForms(company).some((form) => {
+    const name = squashCompany(form);
+    if (name.length < 3) return false;
+    if (stem === name || (Math.min(stem.length, name.length) >= 5 && (name.includes(stem) || stem.includes(name)))) return true;
+    const words = form.split(/[\s&+.,/-]+/).map(squash).filter(Boolean);
+    if (words[0] && words[0].length >= 4 && stem.startsWith(words[0])) return true;
+    const initials = words.map((w) => w[0]).join('');
+    const firstWhole = words[0] && words.length > 1 ? `${words[0]}${words.slice(1).map((w) => w[0]).join('')}` : '';
+    return (initials.length >= 3 && stem === initials) || (firstWhole.length >= 4 && stem === firstWhole);
+  });
+}
+
+/** Mail anyone can open: an email there is the person's own, not a company's. */
+export const FREE_MAIL =
+  /^(?:gmail|googlemail|yahoo|ymail|rocketmail|outlook|hotmail|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|yandex|zoho|qq|163|126|web|t-online|orange|free|libero|seznam|wp|o2|btinternet|comcast|verizon|att|sbcglobal)\./i;
+
+/** What tells whose company an email is at: the person's company (and the job's), their websites, their name, the page it was found on. */
+export interface EmailContext {
+  companies?: Array<string | null | undefined>;
+  domains?: Array<string | null | undefined>;
+  name?: string | null;
+  /** The page the email was found on: the email's own website's page ties it to that company. */
+  source?: string | null;
+}
+
+/**
+ * An email at ANOTHER company's domain than the person's (real AI answers, 2026-12-15: Joseph Tingley's at
+ * spencer-ogden.com for THE AUREUM COLLECTION, Rahul Varman's at creighton.edu for Syauctus AI): not free mail,
+ * not their company's website or named like their company, not a site of their own name, not found on that site
+ * itself. Nothing known to tell it by: false.
+ */
+export function otherCompanyEmail(email: string | null | undefined, at: EmailContext): boolean {
+  const host = domainOf((email ?? '').split('@')[1] ?? '');
+  if (!host || FREE_MAIL.test(host) || isSharedHost(host)) return false;
+  const companies = (at.companies ?? []).filter((c): c is string => Boolean(c && realCompany(c)));
+  const domains = (at.domains ?? []).map((d) => domainOf(d ?? '')).filter((d): d is string => Boolean(d));
+  if (!companies.length && !domains.length) return false;
+  const root = rootDomain(host);
+  const source = domainOf(at.source ?? '');
+  if (source && rootDomain(source) === root) return false;
+  if (domains.some((d) => rootDomain(d) === root || domainName(d) === domainName(root))) return false;
+  if (companies.some((c) => namedLike(root, c))) return false;
+  // A site of their own name ("stevetout.com", "markus-nowakowski.de").
+  const stem = domainName(root);
+  return !(at.name ?? '').split(/[\s.'’"()-]+/).map(squash).some((word) => word.length >= 4 && stem.includes(word));
 }
 
 /** "https://www.Acme.com/about" or "acme.com" → "acme.com"; null when it is not a website. */

@@ -298,6 +298,13 @@ export const MyUpworkSchema = z.object({
   quickFind: z.enum([...AI_SITE_VALUES, 'off']).optional(),
   /** A click on the Jobs list's Contact info: every person's, one person's, or ask. */
   contactScope: z.enum(['all', 'one', 'ask']).optional(),
+  /** No email from the service clicked: the next ones in this order look (`upwork-settings.ts`, 2026-12-16). */
+  contactChain: z
+    .object({
+      on: z.boolean(),
+      order: z.array(z.enum(['prospeo', 'icypeas', 'hunter', 'signalhire'])).max(4),
+    })
+    .optional(),
   /**
    * The model and effort per search and AI (`ai-models.ts`), as a whole: what one
    * AI's page or API cannot take is read as its default.

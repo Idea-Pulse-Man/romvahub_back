@@ -74,6 +74,67 @@ for (const code of ALPHA2) {
 }
 for (const [code, names] of Object.entries(OTHER_NAMES)) for (const name of names) BY_NAME.set(nameKey(name), code);
 
+/** The states (provinces, territories) of the countries whose people write them short: "FL", "ON", "NSW". */
+const STATES: Record<string, string> = {
+  US: `AL Alabama|AK Alaska|AZ Arizona|AR Arkansas|CA California|CO Colorado|CT Connecticut|DE Delaware|FL Florida|GA Georgia|HI Hawaii|ID Idaho|IL Illinois|IN Indiana|IA Iowa|KS Kansas|KY Kentucky|LA Louisiana|ME Maine|MD Maryland|MA Massachusetts|MI Michigan|MN Minnesota|MS Mississippi|MO Missouri|MT Montana|NE Nebraska|NV Nevada|NH New Hampshire|NJ New Jersey|NM New Mexico|NY New York|NC North Carolina|ND North Dakota|OH Ohio|OK Oklahoma|OR Oregon|PA Pennsylvania|RI Rhode Island|SC South Carolina|SD South Dakota|TN Tennessee|TX Texas|UT Utah|VT Vermont|VA Virginia|WA Washington|WV West Virginia|WI Wisconsin|WY Wyoming|DC District of Columbia`,
+  CA: `AB Alberta|BC British Columbia|MB Manitoba|NB New Brunswick|NL Newfoundland and Labrador|NS Nova Scotia|NT Northwest Territories|NU Nunavut|ON Ontario|PE Prince Edward Island|QC Quebec|SK Saskatchewan|YT Yukon`,
+  AU: `NSW New South Wales|VIC Victoria|QLD Queensland|WA Western Australia|SA South Australia|TAS Tasmania|ACT Australian Capital Territory|NT Northern Territory`,
+};
+const STATE_LIST = Object.fromEntries(
+  Object.entries(STATES).map(([code, text]) => [code, text.split('|').map((row) => ({ short: row.slice(0, row.indexOf(' ')), name: row.slice(row.indexOf(' ') + 1) }))]),
+);
+const COUNTRY_NAME: Record<string, string> = { US: 'United States', CA: 'Canada', AU: 'Australia' };
+
+/** The country has states written short here (United States, Canada, Australia). */
+export const hasStates = (code: string | null | undefined) => Boolean(code && STATE_LIST[code]);
+
+/** The state's name ("Florida", "Ontario") when the words are one of the country's, short or long; else null. */
+export function stateName(text: string | null | undefined, code: string): string | null {
+  const word = (text ?? '').trim().replace(/\.$/, '');
+  if (!word) return null;
+  const key = squash(word);
+  return STATE_LIST[code]?.find((s) => s.short.toLowerCase() === word.toLowerCase() || squash(s.name) === key)?.name ?? null;
+}
+
+/**
+ * A place written as people write it: "Mississauga, ON, Canada", "Tampa, Florida, United States", "San Diego, CA",
+ * "Portsmouth, Hampshire, United Kingdom", "Alexandria, Virginia / Bluefields, Jamaica" (the first place). `hint`:
+ * the client's country, for two letters that are a state there ("CA" in the United States is California). Null: none.
+ */
+export function placeOfText(text: string | null | undefined, hint?: string | null): { city: string | null; state: string | null; country: string | null } | null {
+  const main = (text ?? '').split(/\s+\/\s+|;|\|/)[0] ?? '';
+  const parts = main.split(',').map((part) => part.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const hintCode = countryCode(hint);
+  const stateOf = (word: string) => {
+    for (const code of [hintCode, 'US', 'CA', 'AU']) {
+      const name = code ? stateName(word, code) : null;
+      if (name && code) return { name, code };
+    }
+    return null;
+  };
+  let country: string | null = null;
+  let state: string | null = null;
+  const last = parts.at(-1)!;
+  const lastState = stateOf(last);
+  const lastCountry = countryCode(last);
+  if (lastCountry && !(lastState && /^[A-Za-z]{2}$/.test(last) && lastState.code === hintCode)) {
+    country = last;
+    parts.pop();
+  } else if (lastState) {
+    state = lastState.name;
+    country = COUNTRY_NAME[lastState.code]!;
+    parts.pop();
+  }
+  if (!state && parts.length >= 2) {
+    const code = countryCode(country);
+    state = (code && hasStates(code) ? stateName(parts.at(-1), code) : null) ?? parts.at(-1)!;
+    parts.pop();
+  }
+  const city = parts[0] ?? null;
+  return city || state || country ? { city, state, country } : null;
+}
+
 /** The country's two letters ("GB" for "GBR", "UK" or "United Kingdom"); null: not a country known here. */
 export function countryCode(text: string | null | undefined): string | null {
   const raw = (text ?? '').trim();

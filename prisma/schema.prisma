@@ -650,6 +650,9 @@ model UpworkUserSettings {
   /// clicked) and per AI: { light: { chatgpt: { window, api } … }, deep: … } (`upwork/ai-models.ts`).
   /// Null or missing: the defaults.
   aiModels          Json?
+  /// Find contact info: when the service clicked finds no email, the next ones in this order (each with a key)
+  /// look: { on, order: ["prospeo", "icypeas"] } (`upwork/upwork-settings.ts`). Null: that default.
+  contactChain      Json?
   /// AI per method (`upwork/methods.ts`): for the quick find, Find people, Find contact info
   /// with an AI and the four proposal steps, the AI, how it runs ("window": betaU, free; "key":
   /// an API key, only the one picked here), the key, the models, and web search (proposal step 1).

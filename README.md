@@ -1607,7 +1607,7 @@ their jobs; the Upwork Admin sees everyone's. A job is removed with its last use
 | `PUT` | `/api/upwork/jobs/:id/contact` | The job's contact typed in by hand: `name`, `title`, `email`, `phone`, `linkedin`, `company`, `website`, `companyEmail`, `companyPhone`, `companyLinkedin`. All empty removes it |
 | `PATCH` / `DELETE` | `/api/upwork/jobs/:id/people/:personId` | `{ right }` "Right person" (one per job) / removes a suggested person |
 | `PUT` | `/api/upwork/jobs/:id/people/:personId/contact` | A person's contact by hand: `title`, `email`, `phone`, `linkedin` |
-| `GET` / `PUT` | `/api/upwork/me` | My profile: `{ preferredAi, defaultService, quickFind, keys }` (each key: last 4 characters, credits, renewal, problem, never the key) / `{ preferredAi?, defaultService?, quickFind?, contactScope? }` (`quickFind`: an AI or `off`; Gemini when never chosen. `contactScope`: what a click on the Jobs list's Contact info finds, `all` people (default), `one` person, or `ask`) |
+| `GET` / `PUT` | `/api/upwork/me` | My profile: `{ preferredAi, defaultService, quickFind, keys }` (each key: last 4 characters, credits, renewal, problem, never the key) / `{ preferredAi?, defaultService?, quickFind?, contactScope?, contactChain? }` (`quickFind`: an AI or `off`; Gemini when never chosen. `contactScope`: what a click on the Jobs list's Contact info finds, `all` people (default), `one` person, or `ask`. `contactChain`: `{ on, order }`, the services that look for the email in turn when the one clicked finds none; default on, `["prospeo", "icypeas"]`) |
 | `GET` | `/api/upwork/me/ai-models/:site` | My profile → AI models, one AI's API model menu: `{ site, source, models, error? }`. With the user's key (`source: "key"`), the models that key can use, asked from the AI (romva's defaults it has first, then the rest; remembered 10 minutes per key). With no key, or when the AI cannot be asked, `source: "default"`: romva's list (ChatGPT `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-luna`). Any listed model can be saved in `aiModels` |
 | `PUT` / `DELETE` | `/api/upwork/me/keys/:service` | `{ key, accountEmail? }`, saved only when its service accepts it (Icypeas also needs its account's email) / removed |
 | `POST` | `/api/upwork/me/keys/:service/refresh` | Reads its credits again |
@@ -1726,6 +1726,21 @@ Hunter (email), Tavily (LinkedIn), Icypeas (the CEO or founder with LinkedIn, th
 (`need_info`). New values fill empty ones; what was typed by hand is never overwritten. People are changed
 under a row lock, so two searches at once keep both. A refused key is noted on My profile. Upwork's terms
 restrict contact outside Upwork before a contract; the website says so next to the buttons.
+
+Since 2026-12-16 (CONTACT-ENGINE-PLAN.md in the workspace root):
+- **Where:** a card at another company than the job's is asked at its own company and website first, then at the
+  job's (`placesFor`; not when an AI said they no longer work at the client's company). The website an AI found
+  (the job's contact) is asked too (`lookupOf` → `found`). A website from emails found before is taken only from
+  the searched one's own emails, named like the company, never from a host at another company (`siteOfEmails`,
+  `UpworkContact.elsewhere`).
+- **Names and companies** (`person-name.ts`, `companyForms`): first and last name apart from titles, middle
+  names, initials and a nickname in quotes; company names without their legal form, each name a company goes by.
+- **The chain** (`runChain`): when the service clicked finds no email, the next ones in the user's order (My
+  profile → Contact services, `contactChain`, default Prospeo then Icypeas) look with what was found (the full
+  name, the LinkedIn, the website Prospeo told).
+- **Answers kept** (`keptAnswers` in `contact-sources.ts`): the same Prospeo or Icypeas question within 30 days is
+  answered from memory while the server runs, with no request spent.
+- **An AI's email at another company's domain** (`otherCompanyEmail`) stays in the list, never shown as theirs.
 
 A search's state (`contact`, `linkedin`, each person's `contact`) is `{ status, message, at, service, via,
 retryInTab }`; `status` is `none`, `finding`, `found`, `not_found`, `need_info` or `failed`. A search still

@@ -8,7 +8,8 @@
 import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
-import { EMPTY_CONTACT, companyInTitle, isGenericEmail, plainSentence, squash, withAll, type UpworkContact } from './contact-text.js';
+import { EMPTY_CONTACT, companyInTitle, domainOf, isGenericEmail, otherCompanyEmail, plainSentence, rootDomain, squash, withAll, type EmailContext, type UpworkContact } from './contact-text.js';
+import { nameInAddress, nameParts } from './person-name.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 import { english } from './translate.js';
 
@@ -110,6 +111,10 @@ export interface UpworkPerson {
   /** The job's poster, or the company's CEO, founder, co-founder or owner (null: not said). */
   role: PersonRole | null;
   company: string | null;
+  /** Their company's website, as an AI found it (2026-12-16): the contact services ask there first. */
+  website?: string | null;
+  /** Whether they still work at the client's company, as an AI said: "no" → the job's company is not asked for them. */
+  atClient?: 'yes' | 'no' | null;
   location: string | null;
   linkedin: string | null;
   match: 'strong' | 'possible';
@@ -157,6 +162,8 @@ export function peopleOf(json: unknown): UpworkPerson[] {
         role: (PERSON_ROLES as readonly string[]).includes(str(row['role']) ?? '') ? (str(row['role']) as PersonRole) : null,
         // An AI may write the company into the title only ("Founder, Kohabit"): taken from there.
         company: str(row['company']) ?? companyInTitle(str(row['title'])),
+        website: str(row['website']),
+        atClient: row['atClient'] === 'yes' || row['atClient'] === 'no' ? row['atClient'] : null,
         location: str(row['location']),
         linkedin: str(row['linkedin']),
         match: row['match'] === 'strong' ? 'strong' : 'possible',
@@ -248,6 +255,9 @@ export function samePerson(a: string, b: string): boolean {
   if (x.length === 0 || y.length === 0) return false;
   if (x.join(' ') === y.join(' ')) return true;
   const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  // A first name alone is the nickname of the full one too: "Mike" and 'Xinguo "Mike" Wang' (real job, 2026-12-16).
+  const nick = squash(nameParts(x.length <= y.length ? b : a).nick);
+  if (short.length === 1 && nick && sameFirst(squash(short[0]), nick)) return true;
   if (!sameFirst(short[0]!, long[0]!)) return false;
   if (short.length === 1) return true;
   // "Justin T." and "Justin Reed": the initial is the last name's.
@@ -282,6 +292,8 @@ function mergeInto(into: UpworkPerson, other: UpworkPerson): void {
   }
   into.title ??= titleOf(other);
   into.company ??= other.company;
+  into.website ??= other.website ?? null;
+  into.atClient ??= other.atClient ?? null;
   into.location ??= other.location;
   into.linkedin ??= other.linkedin;
   into.source ??= other.source;
@@ -388,6 +400,9 @@ const sameLinkedinCard = (a: UpworkPerson, b: UpworkPerson) => {
   const address = squash(slug);
   const words = nameWords(fuller(a.name, b.name)).map(squash).filter((word) => word.length >= 2);
   if (words.length > 0 && words.every((word) => address.includes(word))) return true;
+  // 2026-12-16 (real job: "Mike" and 'Xinguo "Mike" Wang' on mike-wang-17320221, "Hyder" and "E M Moinuddin Hyder" on
+  // emmhyder, asked twice): the last name in the address, with the first name, the nickname or the initials.
+  if (nameInAddress(fuller(a.name, b.name), slug)) return true;
   // 2026-12-14 (real job: the poster "Berlin" and ChatGPT's "Daniel Berlin", both on linkedin.com/in/dirtygutdan):
   // an address without the name, the first name in an email on the cards (daniel@dirtygut.com).
   const first = words[0];
@@ -416,8 +431,12 @@ export function onceEach(people: UpworkPerson[]): UpworkPerson[] {
   return out;
 }
 
-/** An email or phone found with the person: their contact, marked "not checked" by who found it. */
-function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: string): PersonContact {
+/**
+ * An email or phone found with the person: their contact, marked "not checked" by who found it. An email at another
+ * company's domain than theirs (2026-12-16: an AI gave Joseph Tingley's at spencer-ogden.com for THE AUREUM COLLECTION)
+ * is one of the more, never shown as theirs; `at` is the job's company and website.
+ */
+function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: string, at: EmailContext = {}): PersonContact {
   if (!profile.email && !profile.phone && !profile.linkedin) return contact;
   const info: UpworkContact = withAll(
     contact.info
@@ -427,10 +446,26 @@ function withDetails(contact: PersonContact, profile: FoundProfile, foundBy: str
   const before = JSON.stringify(info);
   // A shared inbox ("info@", "sales@") is the company's, never the person's own email: one of the more.
   const shared = profile.email && isGenericEmail(profile.email) ? profile.email : null;
-  info.email ??= shared ? null : profile.email;
+  const away =
+    profile.email && !shared &&
+    otherCompanyEmail(profile.email, {
+      companies: [profile.company, ...(at.companies ?? [])],
+      domains: [profile.website, ...(at.domains ?? [])],
+      name: profile.name,
+      source: profile.source,
+    })
+      ? profile.email
+      : null;
+  const hadEmail = Boolean(info.email);
+  info.email ??= shared || away ? null : profile.email;
+  if (!hadEmail && info.email) info.emailBy = `${foundBy} (not checked)`;
+  if (away) {
+    const host = rootDomain(domainOf(away.split('@')[1] ?? '') ?? '');
+    if (host && !(info.elsewhere ?? []).includes(host)) info.elsewhere = [...(info.elsewhere ?? []), host].slice(-10);
+  }
   info.phone ??= profile.phone;
   info.linkedin ??= profile.linkedin;
-  withAll(info, { emails: [...(shared ? [shared] : []), ...(profile.moreEmails ?? [])], phones: profile.morePhones });
+  withAll(info, { emails: [...(shared ? [shared] : []), ...(away ? [away] : []), ...(profile.moreEmails ?? [])], phones: profile.morePhones });
   if (JSON.stringify(info) === before) return contact;
   const source = `${foundBy} (not checked)`;
   if (!info.sources.includes(source)) info.sources.push(source);
@@ -462,7 +497,7 @@ export const developerOnly = (title: string | null | undefined) => Boolean(title
  * them may be someone else with that name: each is "possible", also a card it gave a profile or a fuller name to.
  * A developer who only shares the client's name is left out then: the client is a business person.
  */
-export function addPeople(existing: UpworkPerson[], given: FoundProfile[], foundBy: string, { guess = false } = {}): UpworkPerson[] {
+export function addPeople(existing: UpworkPerson[], given: FoundProfile[], foundBy: string, { guess = false, at = {} as EmailContext } = {}): UpworkPerson[] {
   const people = [...existing];
   const found = guess
     ? given
@@ -474,7 +509,7 @@ export function addPeople(existing: UpworkPerson[], given: FoundProfile[], found
     if (known) {
       // The same person again ("Jorge" from the job page, "Jorge Conde-Berrocal, CEO" from an AI): one card.
       const before = { name: known.name, linkedin: known.linkedin };
-      known.contact = withDetails(known.contact, profile, foundBy);
+      known.contact = withDetails(known.contact, profile, foundBy, at);
       mergeInto(known, { ...known, ...profile, id: known.id, foundBy, right: false, addedAt: known.addedAt, contact: known.contact });
       // "Jorge" from the job page is sure; "Jorge Conde-Berrocal" and his profile, found from a name and a city, are not.
       if (guess && (known.name !== before.name || known.linkedin !== before.linkedin)) {
@@ -489,6 +524,8 @@ export function addPeople(existing: UpworkPerson[], given: FoundProfile[], found
       title: profile.title,
       role: profile.role,
       company: profile.company,
+      website: profile.website ?? null,
+      atClient: profile.atClient ?? null,
       location: profile.location,
       linkedin: profile.linkedin,
       match: profile.match,
@@ -498,7 +535,7 @@ export function addPeople(existing: UpworkPerson[], given: FoundProfile[], found
       foundBy,
       right: false,
       addedAt: new Date().toISOString(),
-      contact: withDetails({ ...NO_CONTACT }, profile, foundBy),
+      contact: withDetails({ ...NO_CONTACT }, profile, foundBy, at),
     });
   }
   // The person picked first; then the poster, strong matches, the rest.

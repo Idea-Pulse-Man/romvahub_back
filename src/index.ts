@@ -24,7 +24,7 @@ const server = app.listen(env.PORT, () => {
   // Resumes for applications filed elsewhere (the scraper posts to the
   // deployed API, which cannot drive Chrome). Off unless CHATGPT_AUTO_MAKE=true.
   startAutoMakeWatcher();
-  // Each morning (Eastern): Drafts posted more than 2 days ago become Expired.
+  // Each morning (Eastern): Drafts posted more than their owner's days ago (default 5) become Expired.
   startDraftExpiry();
   // Each night: the Resume folder's Word and PDF copies follow the status rules.
   startResumeFolderCleanup();

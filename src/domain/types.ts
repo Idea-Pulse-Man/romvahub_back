@@ -387,6 +387,10 @@ export interface Profile {
 export interface AppSettings {
   dailyBidGoal: number;
   theme: 'light' | 'dark';
+  /** The user's clean-up days (`settings/cleanup-days.ts`). Null: a Draft never becomes Expired by itself. */
+  draftExpireDays: number | null;
+  filesKeepDays: number;
+  appliedFilesKeepDays: number;
 }
 
 /** The `/api/data/export` payload — and what `/api/data/import` accepts back. */

@@ -1,5 +1,6 @@
 import type { BidStatus } from '../../generated/prisma/client.js';
 import { logger } from '../../logger.js';
+import { CLEANUP_DEFAULTS, type CleanupDays } from '../../settings/cleanup-days.js';
 import { dropCopiesQuietly } from './folder.js';
 import { makeCopies } from './resume-store.js';
 
@@ -12,8 +13,10 @@ import { makeCopies } from './resume-store.js';
  *   Skip, Failed, Expired, Other   none (JSON only)
  *
  * A copy made later for one that keeps none — someone opened it, or "Make
- * files" — is deleted 3 days after it was made. The nightly clean-up
- * (`cleanup.ts`) applies the rules; a status change applies them at once.
+ * files" — is deleted 5 days after it was made. Both numbers are the owner's
+ * own (Preferences; `settings/cleanup-days.ts`), these are the defaults. The
+ * nightly clean-up (`cleanup.ts`) applies the rules; a status change applies
+ * them at once.
  */
 
 export const KEEP_STATUSES: ReadonlySet<BidStatus> = new Set<BidStatus>([
@@ -30,17 +33,24 @@ export const KEEP_STATUSES: ReadonlySet<BidStatus> = new Set<BidStatus>([
 
 export const JSON_ONLY_STATUSES: ReadonlySet<BidStatus> = new Set<BidStatus>(['SKIP', 'FAILED', 'EXPIRED', 'OTHER']);
 
-/** Applied: the copies stay this many days after the application was sent. */
-export const APPLIED_KEEP_DAYS = 20;
-/** A copy made for one that keeps none: deleted this many days after it was made. */
-export const MADE_LATER_KEEP_DAYS = 3;
+/**
+ * The owner's days: an Applied application keeps its copies `appliedFilesKeepDays`
+ * after it was sent; a copy made for one that keeps none goes `filesKeepDays`
+ * after it was made.
+ */
+export type FileKeepDays = Pick<CleanupDays, 'filesKeepDays' | 'appliedFilesKeepDays'>;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Whether an application keeps copies now (true), or only for `MADE_LATER_KEEP_DAYS` after they are made. */
-export function keepsCopies(status: BidStatus, appliedAt: Date | null, now = new Date()): boolean {
+/** Whether an application keeps copies now (true), or only for `filesKeepDays` after they are made. */
+export function keepsCopies(
+  status: BidStatus,
+  appliedAt: Date | null,
+  now = new Date(),
+  days: FileKeepDays = CLEANUP_DEFAULTS,
+): boolean {
   if (KEEP_STATUSES.has(status)) return true;
-  if (status === 'APPLIED') return appliedAt !== null && now.getTime() - appliedAt.getTime() < APPLIED_KEEP_DAYS * DAY_MS;
+  if (status === 'APPLIED') return appliedAt !== null && now.getTime() - appliedAt.getTime() < days.appliedFilesKeepDays * DAY_MS;
   return false;
 }
 
@@ -50,9 +60,10 @@ export function copyExpired(
   appliedAt: Date | null,
   modifiedAt: number,
   now = new Date(),
+  days: FileKeepDays = CLEANUP_DEFAULTS,
 ): boolean {
-  if (keepsCopies(status, appliedAt, now)) return false;
-  return now.getTime() - modifiedAt >= MADE_LATER_KEEP_DAYS * DAY_MS;
+  if (keepsCopies(status, appliedAt, now, days)) return false;
+  return now.getTime() - modifiedAt >= days.filesKeepDays * DAY_MS;
 }
 
 /** Work done one at a time in the background (building copies), so the server is never flooded. */

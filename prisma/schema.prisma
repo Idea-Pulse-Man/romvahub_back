@@ -886,7 +886,7 @@ model Bid {
 
   /// When the job board says the posting went up, as the scraper read it.
   /// Null when the source did not show one. A Draft whose posting is more
-  /// than 2 days old is marked Expired at the start of each day — see
+  /// than its owner's days old (Preferences, default 5) is marked Expired at the start of each day — see
   /// `src/bids/draft-expiry.ts`.
   postedAt DateTime?
 
@@ -1708,6 +1708,18 @@ model Settings {
 
   dailyBidGoal Int   @default(100)
   theme        Theme @default(DARK)
+
+  /// The user's own clean-up days (Preferences → Applications clean-up), for
+  /// the applications they own. A user with no row has these same defaults.
+  /// A Draft becomes Expired this many days after its job was posted
+  /// (`bids/draft-expiry.ts`). Null: never.
+  draftExpireDays      Int? @default(5)
+  /// Word/PDF copies of an application that keeps none (Skip, Failed, Expired,
+  /// Other, Applied past its days) go this many days after they were made
+  /// (`resume/store/file-rules.ts`).
+  filesKeepDays        Int  @default(5)
+  /// An Applied application keeps its Word/PDF copies this many days after it was applied.
+  appliedFilesKeepDays Int  @default(20)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

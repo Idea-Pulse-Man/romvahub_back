@@ -242,6 +242,9 @@ describe('export and import', () => {
     expect((await user.agent.get('/api/settings').expect(200)).body).toEqual({
       dailyBidGoal: 100,
       theme: 'dark',
+      draftExpireDays: 5,
+      filesKeepDays: 5,
+      appliedFilesKeepDays: 20,
     });
 
     // Still signed in.

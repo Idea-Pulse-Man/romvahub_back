@@ -53,6 +53,8 @@ export interface StructuredGeneration<T> {
   user: string;
   /** The account it is made for: its own AI key is used when it has one (plan 1.5). */
   userId?: string;
+  /** The application's Profile: its own AI, model and effort for the user's key (Prompts & Template). */
+  profileId?: string;
   /** A platform chosen for this call (resolveAiConfigFor), instead of the account's / server's. */
   config?: AiConfig;
 }
@@ -68,7 +70,7 @@ export async function generateStructured<T>(
 ): Promise<Generated<T>> {
   // The admin-editable record, falling back field by field to the environment —
   // see `src/ai-config/ai-config.service.ts`.
-  const config = request.config ?? (await resolveAiConfig(request.userId));
+  const config = request.config ?? (await resolveAiConfig(request.userId, request.profileId));
   const provider = await loadProvider(config.provider);
 
   const started = Date.now();

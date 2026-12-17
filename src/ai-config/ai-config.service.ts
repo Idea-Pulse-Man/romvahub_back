@@ -22,6 +22,7 @@ import {
   type AiConfig,
   type AiProvider,
 } from '../resume/providers/index.js';
+import { overPick, profileChoiceOf, remotePickOf, type RemotePick } from './remote-models.js';
 import { ServiceUnavailableError } from '../http/errors.js';
 import { keyToUse, markUsed } from '../keys/key-access.js';
 import { AI_PROVIDERS } from '../resume/providers/index.js';
@@ -152,9 +153,9 @@ export async function updateSettings(input: AiSettingsInput): Promise<AiSettings
  * by field: a stored override wins, then the environment, then the provider's
  * documented default.
  */
-export async function resolveAiConfig(userId?: string): Promise<AiConfig> {
+export async function resolveAiConfig(userId?: string, profileId?: string): Promise<AiConfig> {
   const row = await readRow();
-  const own = userId ? await userAiConfig(userId, row) : null;
+  const own = userId ? await userAiConfig(userId, row, profileId) : null;
   if (own) return own;
 
   const provider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
@@ -180,15 +181,20 @@ export async function resolveAiConfig(userId?: string): Promise<AiConfig> {
  * own key for it first, then the key saved on the AI Settings screen (when it is that platform's),
  * then the environment's. Null: no key for it anywhere (betaR's browser tab is the way then).
  */
-export async function resolveAiConfigFor(provider: AiProvider, userId?: string, options: { peek?: boolean } = {}): Promise<AiConfig | null> {
+export async function resolveAiConfigFor(
+  provider: AiProvider,
+  userId?: string,
+  options: { peek?: boolean; profileId?: string } = {},
+): Promise<AiConfig | null> {
   const row = await readRow();
   const serverProvider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
-  const model = provider === serverProvider ? row?.model || env.AI_MODEL || DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
+  const model = defaultModelOf(provider, row);
   const own = userId ? await keyToUse(userId, 'remote', provider).catch(() => null) : null;
   if (own) {
     // `peek`: only asking whether a key exists (the AI list's "key" / "tab"), not using it.
     if (!options.peek) await markUsed(own.id, userId!);
-    return { provider, apiKey: own.key, model, timeoutMs: env.AI_REQUEST_TIMEOUT_MS };
+    const pick = (await ownChoice(userId!, options.profileId)).pick(provider);
+    return { provider, apiKey: own.key, model: pick.model ?? model, ...(pick.effort ? { effort: pick.effort } : {}), timeoutMs: env.AI_REQUEST_TIMEOUT_MS };
   }
   const stored = provider === serverProvider ? decryptSecret(row?.apiKeyEncrypted) : undefined;
   const apiKey = stored ?? envKeyFor(provider);
@@ -207,20 +213,54 @@ export async function serverAiProvider(): Promise<AiProvider> {
  * Remote Admin provides. Null: they have no key for it, and the server's AI
  * Settings are used as before.
  */
-async function userAiConfig(userId: string, row: Awaited<ReturnType<typeof readRow>>): Promise<AiConfig | null> {
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { remoteAi: true } });
+async function userAiConfig(userId: string, row: Awaited<ReturnType<typeof readRow>>, profileId?: string): Promise<AiConfig | null> {
+  const choice = await ownChoice(userId, profileId);
   const serverProvider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
-  const picked = (AI_PROVIDERS as readonly string[]).includes(user?.remoteAi ?? '') ? (user!.remoteAi as AiProvider) : null;
-  const provider = picked ?? serverProvider;
+  // The Profile's AI, else the user's (My API keys), else the server's.
+  const provider = choice.ai ?? serverProvider;
   const key = await keyToUse(userId, 'remote', provider).catch(() => null);
   if (!key) return null;
   await markUsed(key.id, userId);
+  const pick = choice.pick(provider);
   return {
     provider,
     apiKey: key.key,
-    // The server's model when it is the same AI; else that AI's own default.
-    model: provider === serverProvider ? row?.model || env.AI_MODEL || DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider],
+    // The user's choice for this AI; else the server's model when it is the same AI, else that AI's own default.
+    model: pick.model ?? defaultModelOf(provider, row),
+    ...(pick.effort ? { effort: pick.effort } : {}),
     timeoutMs: env.AI_REQUEST_TIMEOUT_MS,
+  };
+}
+
+/** The model a user's own key uses for `provider` when they chose none: the server's when it is the same AI, else that AI's default. */
+function defaultModelOf(provider: AiProvider, row: Awaited<ReturnType<typeof readRow>>): string {
+  const serverProvider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
+  return provider === serverProvider ? row?.model || env.AI_MODEL || DEFAULT_MODEL[provider] : DEFAULT_MODEL[provider];
+}
+
+/** Each AI's default model for a user's own key (the page shows it when they chose none). */
+export async function remoteDefaultModels(): Promise<Record<AiProvider, string>> {
+  const row = await readRow();
+  return Object.fromEntries(AI_PROVIDERS.map((provider) => [provider, defaultModelOf(provider, row)])) as Record<AiProvider, string>;
+}
+
+/**
+ * What a user's own key is set to use: the AI (the Profile's, else the user's
+ * My API keys one; null: the server's), and per AI the model and effort (the
+ * Profile's over the user's; null: the default). `profileId` comes with the
+ * request and only chooses among the user's own settings and key, so no
+ * access check is needed for it.
+ */
+async function ownChoice(userId: string, profileId?: string): Promise<{ ai: AiProvider | null; pick: (provider: AiProvider) => RemotePick }> {
+  const [user, profile] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { remoteAi: true, remoteAiModels: true } }),
+    profileId ? prisma.profile.findUnique({ where: { id: profileId }, select: { aiChoice: true } }) : null,
+  ]);
+  const userAi = (AI_PROVIDERS as readonly string[]).includes(user?.remoteAi ?? '') ? (user!.remoteAi as AiProvider) : null;
+  const own = profileChoiceOf(profile?.aiChoice);
+  return {
+    ai: own.ai ?? userAi,
+    pick: (provider) => overPick(own.models[provider], remotePickOf(user?.remoteAiModels, provider)),
   };
 }
 

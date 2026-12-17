@@ -136,6 +136,10 @@ model User {
   /// The AI romva's Resumes, cover letters and answers use for this user (Remote):
   /// openai, gemini, anthropic or deepseek. Null: the server's AI Settings.
   remoteAi     String?
+  /// The model and effort this user's own AI key uses, per AI ({ openai: { model, effort }, ... });
+  /// the default for every Profile without its own (Remote → Preferences → My API keys).
+  /// Null or left out: the server's model when it is the same AI, else that AI's default; the AI's own effort.
+  remoteAiModels Json?
   /// The authenticator app's secret (encrypted, see `crypto/secret-box.ts`).
   /// Required for the Super Admin: set up on the first sign-in, asked for on every one.
   totpSecret    String?
@@ -1228,6 +1232,11 @@ model Profile {
   /// step uses `resumePrompt` alone.
   resumeStep1Prompt String?
   resumeStep2Prompt String?
+
+  /// The AI, model and effort this Profile's Resumes, cover letters and answers use with the
+  /// user's own API key ({ ai, models: { openai: { model, effort }, ... } }), edited in
+  /// Prompts & Template. Null or left out: the user's My API keys choice.
+  aiChoice Json?
 
   /// Jobs the scraper extension does not save for this Profile: a job title
   /// containing any of these roles, or a company whose name contains any of

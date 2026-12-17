@@ -24,6 +24,8 @@ export const GenerateResumeSchema = z.object({
    * they send.
    */
   userId: z.uuid('Not a valid account id.').optional(),
+  /** The application's Profile: its own AI, model and effort with the user's key (Prompts & Template). */
+  profileId: z.uuid('Not a valid profile id.').optional(),
 });
 
 export type GenerateResumeInput = z.infer<typeof GenerateResumeSchema>;

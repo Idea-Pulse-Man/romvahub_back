@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { z } from 'zod';
 import { BadGatewayError } from '../../http/errors.js';
 import type {
@@ -28,6 +28,23 @@ function toGeminiSchema(value: unknown): unknown {
   );
 }
 
+/**
+ * The effort a user's own key chose, as Gemini takes it; nothing chosen: the
+ * model's own. Gemini 3 and later take a thinking level (`none` sends none, as
+ * romva's Upwork search does); 2.x takes a token budget instead (Pro cannot
+ * turn thinking off, so its least is 128).
+ */
+function thinkingFor(config: AiConfig): { thinkingConfig?: { thinkingLevel?: ThinkingLevel; thinkingBudget?: number } } {
+  const effort = config.effort;
+  if (!effort) return {};
+  if (/^gemini-[12]\./i.test(config.model)) {
+    const budget = { none: /pro/i.test(config.model) ? 128 : 0, low: 1024, medium: 8192, high: 24576 }[effort];
+    return { thinkingConfig: { thinkingBudget: budget } };
+  }
+  const thinkingLevel = { none: null, low: ThinkingLevel.LOW, medium: ThinkingLevel.MEDIUM, high: ThinkingLevel.HIGH }[effort];
+  return thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {};
+}
+
 async function generate(config: AiConfig, request: StructuredRequest): Promise<unknown> {
   const client = new GoogleGenAI({ apiKey: config.apiKey });
 
@@ -43,6 +60,7 @@ async function generate(config: AiConfig, request: StructuredRequest): Promise<u
       responseJsonSchema: toGeminiSchema(
         z.toJSONSchema(request.schema, { target: 'draft-2020-12', io: 'output' }),
       ),
+      ...thinkingFor(config),
       // This SDK takes a signal rather than a timeout, and retries nothing by
       // default — so one abort is the whole story here.
       abortSignal: AbortSignal.timeout(config.timeoutMs),
@@ -80,6 +98,7 @@ async function* chat(config: AiConfig, request: ChatRequest): AsyncIterable<stri
     })),
     config: {
       systemInstruction: request.system,
+      ...thinkingFor(config),
       abortSignal: AbortSignal.timeout(config.timeoutMs),
     },
   });

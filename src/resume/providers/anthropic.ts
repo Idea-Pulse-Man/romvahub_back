@@ -15,6 +15,9 @@ import type {
  */
 const MAX_TOKENS = 16_000;
 
+/** The effort a user's own key chose (`none` is not one of Claude's); nothing chosen: Claude's own. */
+const effortOf = (config: AiConfig) => (config.effort && config.effort !== 'none' ? { effort: config.effort } : {});
+
 async function generate(config: AiConfig, request: StructuredRequest): Promise<unknown> {
   // See the note in `openai.ts`: retries inside a single function budget are
   // what turn a slow generation into a killed invocation.
@@ -29,7 +32,7 @@ async function generate(config: AiConfig, request: StructuredRequest): Promise<u
     max_tokens: MAX_TOKENS,
     system: request.system,
     messages: [{ role: 'user', content: request.user }],
-    output_config: { format: zodOutputFormat(request.schema) },
+    output_config: { format: zodOutputFormat(request.schema), ...effortOf(config) },
   });
 
   if (message.stop_reason === 'refusal') {
@@ -61,6 +64,7 @@ async function* chat(config: AiConfig, request: ChatRequest): AsyncIterable<stri
       role: message.role,
       content: message.content,
     })),
+    ...(config.effort && config.effort !== 'none' ? { output_config: effortOf(config) } : {}),
   });
 
   // `.on('text')` would be the other way, but an async iterable is what the

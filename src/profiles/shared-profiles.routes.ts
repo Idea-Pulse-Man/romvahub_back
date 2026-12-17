@@ -20,6 +20,9 @@ import { z } from 'zod';
 import { currentActor } from '../auth/actor.js';
 import * as promptsService from './profile-prompts.service.js';
 import * as avoidService from './profile-avoid.service.js';
+import * as profileAiService from './profile-ai.service.js';
+import { AI_PROVIDERS } from '../resume/providers/index.js';
+import { isModelId } from '../ai-config/remote-models.js';
 import * as defaultsService from './apply-defaults.service.js';
 import * as learnedService from './learned-fields.service.js';
 import * as questionsService from './question-groups.service.js';
@@ -131,6 +134,29 @@ sharedProfilesRouter.put(
     res.json(await promptsService.updateProfileSettings(currentActor(req), valid.params.id, valid.body));
   },
 );
+
+/**
+ * A Profile's own AI, model and effort with the user's API key (Prompts &
+ * Template), over the user's My API keys choice. Same access as the prompts.
+ */
+sharedProfilesRouter.get('/:id/ai', validate({ params: ProfileIdParamsSchema }), async (req, res) => {
+  const { id } = (req as ValidatedRequest<unknown, ProfileIdParams>).valid.params;
+  res.json(await profileAiService.getProfileAi(currentActor(req), id));
+});
+
+const ModelPickSchema = z.object({
+  model: z.string().refine(isModelId, 'Not a model id.').nullable().optional(),
+  effort: z.enum(['none', 'low', 'medium', 'high']).nullable().optional(),
+});
+const ProfileAiSchema = z.object({
+  ai: z.enum(AI_PROVIDERS).nullable().optional(),
+  models: z.partialRecord(z.enum(AI_PROVIDERS), ModelPickSchema).optional(),
+});
+
+sharedProfilesRouter.put('/:id/ai', validate({ params: ProfileIdParamsSchema, body: ProfileAiSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ProfileAiSchema>, ProfileIdParams>;
+  res.json(await profileAiService.updateProfileAi(currentActor(req), valid.params.id, valid.body));
+});
 
 /**
  * A Profile's "Avoid" lists — roles and companies the scraper extension does

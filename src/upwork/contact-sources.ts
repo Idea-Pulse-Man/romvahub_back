@@ -6,13 +6,45 @@
  * key was refused or its credits are gone). `contact.service.ts` decides what
  * to ask and what to keep.
  */
+import { env } from '../env.js';
 import { fetchJobPage } from '../jobs/fetch-page.js';
 import { readViaReader } from '../jobs/reader.js';
 import { logger } from '../logger.js';
 import { signalhireHook } from './signalhire-callback.js';
-import { domainOf, goodEmail, goodPhone, linkedinUrl, readPage, rootDomain, titleRank, type PageFacts } from './contact-text.js';
+import { companyForms, domainOf, goodEmail, goodPhone, linkedinUrl, readPage, rootDomain, titleRank, type PageFacts } from './contact-text.js';
+import { firstLast, nameParts } from './person-name.js';
 
 const TIMEOUT_MS = 15_000;
+
+/**
+ * Answers kept (2026-12-16): the same question to Prospeo or Icypeas within 30 days (another card with the same
+ * LinkedIn, a second click, the next service of the chain) is answered from here, so nothing is spent and no
+ * request of the day's limit is used. Only answers are kept (found, or not found), never a failure. Kept
+ * while the server runs. Off in tests unless a test turns it on: they answer one question differently in turn.
+ */
+export const keptAnswers = { on: env.NODE_ENV !== 'test', ms: 30 * 86_400_000, most: 5_000 };
+const KEPT = new Map<string, { at: number; answer: unknown; fetch: typeof fetch }>();
+
+async function kept<T>(kind: string, ask: unknown, work: () => Promise<T>): Promise<T> {
+  if (!keptAnswers.on) return work();
+  const id = `${kind} ${JSON.stringify(ask)}`;
+  const known = KEPT.get(id);
+  // An answer from another fetch is not used (a test's fake service answers differently).
+  if (known && known.fetch === globalThis.fetch && Date.now() - known.at < keptAnswers.ms) return known.answer as T;
+  const answer = await work();
+  KEPT.delete(id);
+  // The oldest go first (a Map keeps its order).
+  for (const k of KEPT.keys()) {
+    if (KEPT.size < keptAnswers.most) break;
+    KEPT.delete(k);
+  }
+  KEPT.set(id, { at: Date.now(), answer, fetch: globalThis.fetch });
+  return answer;
+}
+
+/** The company as a service is asked for it: its website, else its main name without "Inc." (`companyForms`). */
+const companyAsked = (where: { domain: string | null; company: string | null }) =>
+  where.domain ?? companyForms(where.company)[0] ?? where.company ?? '';
 /** Pages of the client's website read for one search, the first page included. */
 const MAX_PAGES = 4;
 
@@ -161,7 +193,7 @@ function hunterPerson(row: Json, email: unknown): FoundPerson | null {
 export async function hunterCompany(key: string, where: { domain: string | null; company: string | null }) {
   const params = new URLSearchParams({ limit: '5', type: 'personal', seniority: 'executive' });
   if (where.domain) params.set('domain', where.domain);
-  else params.set('company', where.company ?? '');
+  else params.set('company', companyAsked(where));
   const { body } = await call('Hunter', `https://api.hunter.io/v2/domain-search?${params}`, { headers: hunterHeaders(key) });
   const data = obj(body['data']);
   return {
@@ -175,9 +207,10 @@ export async function hunterCompany(key: string, where: { domain: string | null;
 
 /** One person's email at a company. */
 export async function hunterEmail(key: string, name: string, where: { domain: string | null; company: string | null }) {
-  const params = new URLSearchParams({ full_name: name });
+  // The first and last name only: a title, a middle name or a nickname would spoil the email's pattern.
+  const params = new URLSearchParams({ full_name: firstLast(name) });
   if (where.domain) params.set('domain', where.domain);
-  else params.set('company', where.company ?? '');
+  else params.set('company', companyAsked(where));
   const { body } = await call('Hunter', `https://api.hunter.io/v2/email-finder?${params}`, { headers: hunterHeaders(key) });
   const data = obj(body['data']);
   return hunterPerson(data, data['email']);
@@ -306,25 +339,35 @@ export async function prospeoPerson(
     personId?: string | null;
     /** The LinkedIn alone, even with a full name and a website known (the ask after a miss with all three). */
     linkedinOnly?: boolean;
+    /** The company's LinkedIn page, asked with its name when there is no website (Prospeo takes it, 2026-12-16 docs). */
+    companyLinkedin?: string | null;
   },
   finds: 'email' | 'phone' = 'email',
 ): Promise<(FoundPerson & ProspeoExtra) | null> {
   // One request each time: Prospeo's Free plan allows 50 a day, a miss included (real answer, 2026-12-08).
   // Prospeo's best inputs (user's table, 2026-12-09): 1. LinkedIn + full name + website (very high), 2. LinkedIn only
   // (high), 3. full name + website (high), 4. full name + company name (moderate to high).
-  const fullName = who.name.trim().split(/\s+/).length >= 2;
+  // The first and last name only (2026-12-16): "Andrew Moncure" for "Andrew Houston Moncure", no "Dr.", no nickname.
+  const name = firstLast(who.name);
+  const fullName = Boolean(nameParts(name).last);
+  const companyName = companyForms(who.company)[0] ?? null;
+  const companyPage = who.companyLinkedin ? linkedinUrl(who.companyLinkedin, 'company') : null;
+  const atCompany = who.domain
+    ? { company_website: rootDomain(who.domain) }
+    : { ...(companyName ? { company_name: companyName } : {}), ...(companyPage ? { company_linkedin_url: companyPage } : {}) };
   const data = who.personId
     ? { person_id: who.personId }
     : who.linkedin
       ? fullName && who.domain && !who.linkedinOnly
-        ? { linkedin_url: who.linkedin, full_name: who.name.trim(), company_website: rootDomain(who.domain) }
+        ? { linkedin_url: who.linkedin, full_name: name, company_website: rootDomain(who.domain) }
         : { linkedin_url: who.linkedin }
-      : { full_name: who.name, ...(who.domain ? { company_website: rootDomain(who.domain) } : who.company ? { company_name: who.company } : {}) };
-  const { body } = await prospeoCall(
-    key,
-    'https://api.prospeo.io/enrich-person',
-    post({ 'X-KEY': key }, { ...(finds === 'phone' ? { enrich_mobile: true, only_verified_mobile: true } : {}), data }),
-  );
+      : { full_name: name, ...atCompany };
+  const ask = { ...(finds === 'phone' ? { enrich_mobile: true, only_verified_mobile: true } : {}), data };
+  return kept('prospeo-person', ask, async () => readProspeoPerson((await prospeoCall(key, 'https://api.prospeo.io/enrich-person', post({ 'X-KEY': key }, ask))).body, who));
+}
+
+/** Prospeo's answer about one person: null when it has no match. */
+function readProspeoPerson(body: Json, who: { personId?: string | null; linkedin: string | null }): (FoundPerson & ProspeoExtra) | null {
   if (body['error'] === true) {
     const code = str(body['error_code']);
     if (code === 'NO_MATCH') return null;
@@ -459,7 +502,7 @@ export interface ProspeoCompany {
  * 2026-12-08). 1 credit when it finds any.
  */
 export async function prospeoCompanies(key: string, at: { domain: string | null; company: string | null }): Promise<ProspeoCompany[]> {
-  const company = at.domain ? { websites: { include: [rootDomain(at.domain)] } } : { names: { include: [at.company ?? ''] } };
+  const company = at.domain ? { websites: { include: [rootDomain(at.domain)] } } : { names: { include: companyNames(at.company) } };
   const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-company', post({ 'X-KEY': key }, { page: 1, filters: { company } }));
   if (body['error'] === true) {
     const code = str(body['error_code']);
@@ -490,18 +533,40 @@ export async function prospeoCompanies(key: string, at: { domain: string | null;
   });
 }
 
+/**
+ * Every name a company goes by, for Prospeo's company filter (any of them): as written, when that is one name
+ * ("ZENTIQ Group Limited": Prospeo may list a UK company with its "Limited"), and each cleaned one ("ZENTIQ Group";
+ * "Miestro, Inc. / Apps Built With AI": Miestro, and Apps Built With AI).
+ */
+const companyNames = (company: string | null) => {
+  const forms = companyForms(company);
+  const raw = (company ?? '').trim();
+  const asWritten = raw && !/[/()[\];|]|\s[-–—]\s/.test(raw) && !forms.includes(raw) ? [raw] : [];
+  const all = [...asWritten, ...forms];
+  return all.length ? all.slice(0, 5) : [raw];
+};
+
+/** Places asked lately, by their words: the same city again (another card, the next search) is not asked again. */
+const PLACES = new Map<string, { answer: ProspeoPlaceName[]; fetch: typeof fetch }>();
+
 /** Prospeo's places named like this ("Sykesville"): free, no credit. */
 export async function prospeoPlaces(key: string, text: string): Promise<ProspeoPlaceName[]> {
-  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-suggestions', post({ 'X-KEY': key }, { location_search: text.slice(0, 100) }));
+  const words = text.slice(0, 100);
+  const known = PLACES.get(words.toLowerCase());
+  if (known && known.fetch === globalThis.fetch) return known.answer;
+  const { body } = await prospeoCall(key, 'https://api.prospeo.io/search-suggestions', post({ 'X-KEY': key }, { location_search: words }));
   if (body['error'] === true) {
     const code = str(body['error_code']);
     if (code === 'INVALID_API_KEY') throw new SourceError('Prospeo refused the API key.', true);
     return [];
   }
-  return list(body['location_suggestions']).flatMap((row) => {
+  const answer = list(body['location_suggestions']).flatMap((row) => {
     const name = str(row['name'], 200);
     return name ? [{ name, type: str(row['type'])?.toUpperCase() ?? '' }] : [];
   });
+  if (PLACES.size >= 2_000) PLACES.clear();
+  PLACES.set(words.toLowerCase(), { answer, fetch: globalThis.fetch });
+  return answer;
 }
 
 /**
@@ -512,7 +577,7 @@ export async function prospeoPlaces(key: string, text: string): Promise<ProspeoP
  */
 export async function prospeoSearch(key: string, ask: ProspeoAsk): Promise<{ leads: ProspeoLead[]; total: number }> {
   const filters: Json = {};
-  if (ask.at) filters['company'] = ask.at.domain ? { websites: { include: [rootDomain(ask.at.domain)] } } : { names: { include: [ask.at.company ?? ''] } };
+  if (ask.at) filters['company'] = ask.at.domain ? { websites: { include: [rootDomain(ask.at.domain)] } } : { names: { include: companyNames(ask.at.company) } };
   if (ask.names?.length) filters['person_name'] = { include: ask.names.map((name) => name.slice(0, 100)) };
   else if (ask.role === 'top' || (ask.role && titleRank(ask.role) >= 2)) filters['person_seniority'] = { include: ['Founder/Owner', 'C-Suite'] };
   else if (ask.role) filters['person_job_title'] = { include: [ask.role.slice(0, 100)], match_mode: 'CONTAINS' };
@@ -522,7 +587,8 @@ export async function prospeoSearch(key: string, ask: ProspeoAsk): Promise<{ lea
   const kept = SEARCHED.get(asked);
   if (kept && kept.fetch === globalThis.fetch && Date.now() - kept.at < SEARCH_KEPT_MS) return kept.answer;
   const answer = await prospeoSearchOnce(key, filters);
-  for (const [k, v] of SEARCHED) if (Date.now() - v.at >= SEARCH_KEPT_MS || SEARCHED.size >= 500) SEARCHED.delete(k);
+  // The oldest go first (a Map keeps its order), and any older than 30 days.
+  for (const [k, v] of SEARCHED) if (Date.now() - v.at >= SEARCH_KEPT_MS || SEARCHED.size >= 2_000) SEARCHED.delete(k);
   SEARCHED.set(asked, { at: Date.now(), answer, fetch: globalThis.fetch });
   return answer;
 }
@@ -530,14 +596,16 @@ export async function prospeoSearch(key: string, ask: ProspeoAsk): Promise<{ lea
 /**
  * Prospeo's people searches lately, by their filters. Every search counts in the free plan's 50 a day, one that
  * finds nobody too, and a job's cards ask the same of their company: three cards at Qualitas Software asked
- * its website and its name three times each (real run, 2026-12-09).
+ * its website and its name three times each (real run, 2026-12-09). Kept 30 days (2026-12-16, as the lookups).
  */
 // `fetch`: an answer from another fetch is not used (a test's fake Prospeo answers differently).
 const SEARCHED = new Map<string, { at: number; answer: { leads: ProspeoLead[]; total: number }; fetch: typeof fetch }>();
-const SEARCH_KEPT_MS = 30 * 60_000;
-/** Tests: each starts with none kept. */
+const SEARCH_KEPT_MS = 30 * 86_400_000;
+/** Tests: each starts with none kept (searches, lookups, places). */
 export function forgetProspeoSearches() {
   SEARCHED.clear();
+  KEPT.clear();
+  PLACES.clear();
 }
 
 async function prospeoSearchOnce(key: string, filters: Json): Promise<{ leads: ProspeoLead[]; total: number }> {
@@ -595,16 +663,20 @@ function icypeasFailure(body: Json, what: string): never {
   throw new SourceError(`Icypeas could not ${what}${errors.length ? `: ${errors.join('; ')}` : '.'}`);
 }
 
-/** The people at the top of a company, with their LinkedIn: 0.02 credit each, at most 5. */
-export async function icypeasPeople(key: string, where: { domain: string | null; company: string | null }): Promise<FoundPerson[]> {
+/**
+ * The people at the top of a company, with their LinkedIn: 0.02 credit each, at most 5. `firstname`: those of
+ * that first name there instead, whatever their title (a card with only "Markos": his full name, 2026-12-16).
+ */
+export async function icypeasPeople(
+  key: string,
+  where: { domain: string | null; company: string | null },
+  who: { firstname?: string | null } = {},
+): Promise<FoundPerson[]> {
   const company = where.domain
     ? { currentCompanyWebsite: { include: [where.domain] } }
-    : { currentCompanyName: { include: [where.company ?? ''] } };
-  const { body } = await call(
-    'Icypeas',
-    'https://app.icypeas.com/api/find-people',
-    post(icypeasHeaders(key), { query: { currentJobTitle: { include: TOP_TITLES }, ...company }, pagination: { size: 5 } }),
-  );
+    : { currentCompanyName: { include: companyNames(where.company) } };
+  const query = who.firstname ? { firstname: { include: [who.firstname] }, ...company } : { currentJobTitle: { include: TOP_TITLES }, ...company };
+  const { body } = await call('Icypeas', 'https://app.icypeas.com/api/find-people', post(icypeasHeaders(key), { query, pagination: { size: 5 } }));
   if (body['success'] === false) icypeasFailure(body, 'look for the company’s people');
   return list(body['leads'])
     .map((lead): FoundPerson | null => {
@@ -628,12 +700,16 @@ export async function icypeasPeople(key: string, where: { domain: string | null;
  * `said`: Icypeas' own answer in words when there is no email ("NOT_FOUND"), for the card.
  */
 export async function icypeasEmail(key: string, name: string, domainOrCompany: string): Promise<{ email: string | null; said: string }> {
-  const [first = '', ...rest] = name.trim().split(/\s+/);
-  const { body } = await call(
-    'Icypeas',
-    'https://app.icypeas.com/api/email-search',
-    post(icypeasHeaders(key), { firstname: first, lastname: rest.join(' '), domainOrCompany }),
-  );
+  // The first and the last name (2026-12-16): no title ("Dr."), no middle name ("Houston"), no nickname in quotes.
+  // A first name alone is allowed (Icypeas' docs): a last name is left empty then.
+  const parts = nameParts(name);
+  const site = domainOf(domainOrCompany);
+  const ask = { firstname: parts.first ?? '', lastname: parts.last ?? '', domainOrCompany: site ?? (companyForms(domainOrCompany)[0] ?? domainOrCompany) };
+  return kept('icypeas-email', ask, () => icypeasEmailOnce(key, ask));
+}
+
+async function icypeasEmailOnce(key: string, ask: { firstname: string; lastname: string; domainOrCompany: string }): Promise<{ email: string | null; said: string }> {
+  const { body } = await call('Icypeas', 'https://app.icypeas.com/api/email-search', post(icypeasHeaders(key), ask));
   if (body['success'] === false) icypeasFailure(body, 'look for the email');
   const id = str(obj(body['item'])['_id']);
   if (!id) throw new SourceError('Icypeas did not start the search.');
@@ -669,6 +745,10 @@ export interface IcypeasProfile extends FoundPerson {
  * GET /api/scrape/profile, answered at once, 1.5 credits when found. Null: Icypeas does not know it.
  */
 export async function icypeasProfile(key: string, linkedin: string): Promise<IcypeasProfile | null> {
+  return kept('icypeas-profile', linkedin.toLowerCase().replace(/\/+$/, ''), () => icypeasProfileOnce(key, linkedin));
+}
+
+async function icypeasProfileOnce(key: string, linkedin: string): Promise<IcypeasProfile | null> {
   const { body } = await call('Icypeas', `https://app.icypeas.com/api/scrape/profile?url=${encodeURIComponent(linkedin)}`, {
     method: 'GET',
     headers: { 'content-type': 'application/json', ...icypeasHeaders(key) },
@@ -739,8 +819,8 @@ const TOP_QUERY = '(Founder OR "Co-Founder" OR Owner OR CEO OR "Chief Executive 
  * daily search limit. Its profiles have no contacts and no LinkedIn.
  */
 export async function signalhireSearch(key: string, query: { name: string | null; company: string; role: string | null }): Promise<SignalhireLead[]> {
-  const body: Json = { currentCompany: phrase(query.company), size: 10 };
-  if (query.name) body['fullName'] = query.name.slice(0, 100);
+  const body: Json = { currentCompany: phrase(companyForms(query.company)[0] ?? query.company), size: 10 };
+  if (query.name) body['fullName'] = firstLast(query.name).slice(0, 100);
   else body['currentTitle'] = query.role && titleRank(query.role) < 2 ? phrase(query.role) : TOP_QUERY;
   const answer = await call('SignalHire', `${SIGNALHIRE}/searchByQuery`, post({ apikey: key }, body), 'SignalHire: today’s people searches are used up (its daily search limit).');
   if (answer.status === 422 || answer.status === 406 || answer.status === 404) {

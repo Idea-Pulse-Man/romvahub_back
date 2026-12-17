@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { logger } from '../../logger.js';
 import { prisma } from '../../prisma.js';
+import { CLEANUP_DEFAULTS } from '../../settings/cleanup-days.js';
 import { copyExpired } from './file-rules.js';
 import { listCopies, resumeFolder } from './folder.js';
 
@@ -26,14 +27,24 @@ export async function cleanUpResumeFolder(now = new Date()): Promise<{ applicati
     const batch = ids.slice(i, i + 500);
     const rows = await prisma.bid.findMany({
       where: { id: { in: batch } },
-      select: { id: true, status: true, appliedAt: true, backedUpAt: true },
+      select: {
+        id: true,
+        status: true,
+        appliedAt: true,
+        backedUpAt: true,
+        // The owner's days (Preferences); no settings row: the defaults.
+        user: { select: { settings: { select: { filesKeepDays: true, appliedFilesKeepDays: true } } } },
+      },
     });
     const byId = new Map(rows.map((row) => [row.id, row]));
     for (const id of batch) {
       const row = byId.get(id);
       const dirs = copies.get(id) ?? [];
       for (const copy of dirs) {
-        const gone = !row || row.backedUpAt !== null || copyExpired(row.status, row.appliedAt, copy.modifiedAt, now);
+        const gone =
+          !row ||
+          row.backedUpAt !== null ||
+          copyExpired(row.status, row.appliedAt, copy.modifiedAt, now, row.user.settings ?? CLEANUP_DEFAULTS);
         if (!gone) continue;
         await fs.rm(copy.dir, { recursive: true, force: true });
         deleted += 1;

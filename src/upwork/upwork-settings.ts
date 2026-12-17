@@ -24,6 +24,28 @@ export type ContactScope = (typeof CONTACT_SCOPES)[number];
 /** The quick find's AI when the user chose none: Gemini (its Google Search; free searches each month). */
 export const QUICK_FIND_DEFAULT: AiSite = 'gemini';
 
+/** The services that find an email, as the chain asks them (My profile → Contact services). */
+export const EMAIL_SERVICES = ['prospeo', 'icypeas', 'hunter', 'signalhire'] as const satisfies readonly ContactService[];
+export type EmailService = (typeof EMAIL_SERVICES)[number];
+
+/**
+ * When the service clicked finds no email, the next ones in this order look, each with its key (2026-12-16,
+ * CONTACT-ENGINE-PLAN Part 2). Default: on, Prospeo then Icypeas (Prospeo finds who and where, Icypeas the email there).
+ */
+export interface ContactChain {
+  on: boolean;
+  order: EmailService[];
+}
+export const CHAIN_DEFAULT: ContactChain = { on: true, order: ['prospeo', 'icypeas'] };
+
+/** The chain as saved, each service once; anything else: the default. */
+export function chainOf(value: unknown): ContactChain {
+  const row = value && typeof value === 'object' && !Array.isArray(value) ? (value as { on?: unknown; order?: unknown }) : null;
+  if (!row) return { ...CHAIN_DEFAULT, order: [...CHAIN_DEFAULT.order] };
+  const order = Array.isArray(row.order) ? [...new Set(row.order.filter((s): s is EmailService => (EMAIL_SERVICES as readonly string[]).includes(String(s))))] : [...CHAIN_DEFAULT.order];
+  return { on: row.on !== false, order };
+}
+
 export interface UpworkChoices {
   preferredAi: AiSite | null;
   defaultService: SearchService | null;
@@ -33,12 +55,14 @@ export interface UpworkChoices {
   contactScope: ContactScope;
   /** The model and effort per search (light, deep) and AI: in its window, and with an API key. */
   aiModels: AiModels;
+  /** No email from the service clicked: the next ones (`ContactChain`). */
+  contactChain: ContactChain;
 }
 
 export async function upworkChoices(userId: string): Promise<UpworkChoices> {
   const row = await prisma.upworkUserSettings.findUnique({
     where: { userId },
-    select: { preferredAi: true, defaultService: true, quickFind: true, contactScope: true, aiModels: true },
+    select: { preferredAi: true, defaultService: true, quickFind: true, contactScope: true, aiModels: true, contactChain: true },
   });
   return {
     preferredAi: isAiSite(row?.preferredAi) ? row.preferredAi : null,
@@ -46,12 +70,13 @@ export async function upworkChoices(userId: string): Promise<UpworkChoices> {
     quickFind: row?.quickFind === 'off' ? 'off' : isAiSite(row?.quickFind) ? row.quickFind : QUICK_FIND_DEFAULT,
     contactScope: (CONTACT_SCOPES as readonly string[]).includes(row?.contactScope ?? '') ? (row!.contactScope as ContactScope) : 'all',
     aiModels: resolveModels(row?.aiModels),
+    contactChain: chainOf(row?.contactChain),
   };
 }
 
 export async function saveUpworkChoices(
   userId: string,
-  input: Partial<Omit<UpworkChoices, 'aiModels'>> & { aiModels?: unknown },
+  input: Partial<Omit<UpworkChoices, 'aiModels' | 'contactChain'>> & { aiModels?: unknown; contactChain?: unknown },
 ): Promise<UpworkChoices> {
   const data = {
     ...(input.preferredAi !== undefined ? { preferredAi: input.preferredAi } : {}),
@@ -60,6 +85,7 @@ export async function saveUpworkChoices(
     ...(input.contactScope !== undefined ? { contactScope: input.contactScope } : {}),
     // Kept as resolved: what an AI cannot take is its default from now on.
     ...(input.aiModels !== undefined ? { aiModels: resolveModels(input.aiModels) as unknown as Prisma.InputJsonObject } : {}),
+    ...(input.contactChain !== undefined ? { contactChain: chainOf(input.contactChain) as unknown as Prisma.InputJsonObject } : {}),
   };
   await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, ...data }, update: data });
   return upworkChoices(userId);

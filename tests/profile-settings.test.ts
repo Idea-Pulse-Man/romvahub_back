@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createAdmin, createUser, request } from './helpers.js';
+import { expireStaleDrafts } from '../src/bids/draft-expiry.js';
+import { prisma } from '../src/prisma.js';
+import { copyExpired, keepsCopies } from '../src/resume/store/file-rules.js';
+import { createAdmin, createBid, createUser, request } from './helpers.js';
+
+const DAYS = { draftExpireDays: 5, filesKeepDays: 5, appliedFilesKeepDays: 20 };
 
 describe('GET /api/profile', () => {
   it('returns a seeded profile for a new account rather than 404ing', async () => {
@@ -201,7 +206,7 @@ describe('settings', () => {
   it('starts at the documented defaults', async () => {
     const user = await createUser();
     const response = await user.agent.get('/api/settings').expect(200);
-    expect(response.body).toEqual({ dailyBidGoal: 100, theme: 'dark' });
+    expect(response.body).toEqual({ dailyBidGoal: 100, theme: 'dark', ...DAYS });
   });
 
   it('saves and reads back, for an admin', async () => {
@@ -210,7 +215,7 @@ describe('settings', () => {
     await admin.agent.put('/api/settings').send({ dailyBidGoal: 40, theme: 'dark' }).expect(200);
 
     const response = await admin.agent.get('/api/settings').expect(200);
-    expect(response.body).toEqual({ dailyBidGoal: 40, theme: 'dark' });
+    expect(response.body).toEqual({ dailyBidGoal: 40, theme: 'dark', ...DAYS });
   });
 
   it('keeps the stored goal when a plain user tries to change it', async () => {
@@ -224,7 +229,7 @@ describe('settings', () => {
       .send({ dailyBidGoal: 7, theme: 'dark' })
       .expect(200);
 
-    expect(response.body).toEqual({ dailyBidGoal: 100, theme: 'dark' });
+    expect(response.body).toEqual({ dailyBidGoal: 100, theme: 'dark', ...DAYS });
   });
 
   it('rejects a non-integer goal and an unknown theme', async () => {
@@ -242,5 +247,35 @@ describe('settings', () => {
 
     const response = await second.agent.get('/api/settings').expect(200);
     expect(response.body.dailyBidGoal).toBe(100);
+  });
+});
+
+describe('clean-up days', () => {
+  it('each user sets their own; a save without them keeps them', async () => {
+    const user = await createUser();
+    const days = { draftExpireDays: null, filesKeepDays: 2, appliedFilesKeepDays: 60 };
+    await user.agent.put('/api/settings').send({ dailyBidGoal: 100, theme: 'dark', ...days }).expect(200);
+    await user.agent.put('/api/settings').send({ dailyBidGoal: 100, theme: 'light' }).expect(200);
+    expect((await user.agent.get('/api/settings').expect(200)).body).toMatchObject({ theme: 'light', ...days });
+    await user.agent.put('/api/settings').send({ dailyBidGoal: 100, theme: 'dark', filesKeepDays: 0 }).expect(400);
+  });
+
+  it("expires Drafts and deletes files by the owner's days", async () => {
+    const [quick, never, plain] = [await createUser(), await createUser(), await createUser()];
+    await quick.agent.put('/api/settings').send({ dailyBidGoal: 100, theme: 'dark', draftExpireDays: 2 }).expect(200);
+    await never.agent.put('/api/settings').send({ dailyBidGoal: 100, theme: 'dark', draftExpireDays: null }).expect(200);
+    await prisma.settings.delete({ where: { userId: plain.id } }); // no row: the default, 5
+    const now = new Date();
+    const posted = (days: number) => ({ status: 'Draft', postedAt: new Date(now.getTime() - days * 86_400_000).toISOString() });
+    const bids = [await createBid(quick, posted(3)), await createBid(never, posted(30)), await createBid(plain, posted(4)), await createBid(plain, posted(6))];
+
+    expect(await expireStaleDrafts(now)).toBe(2);
+    const statuses = await Promise.all(bids.map(async (bid) => (await prisma.bid.findUniqueOrThrow({ where: { id: bid.id } })).status));
+    expect(statuses).toEqual(['EXPIRED', 'DRAFT', 'DRAFT', 'EXPIRED']);
+
+    const day = 86_400_000;
+    expect(copyExpired('SKIP', null, now.getTime() - 4 * day, now)).toBe(false);
+    expect(copyExpired('SKIP', null, now.getTime() - 4 * day, now, { filesKeepDays: 3, appliedFilesKeepDays: 20 })).toBe(true);
+    expect(keepsCopies('APPLIED', new Date(now.getTime() - 30 * day), now, { filesKeepDays: 5, appliedFilesKeepDays: 60 })).toBe(true);
   });
 });

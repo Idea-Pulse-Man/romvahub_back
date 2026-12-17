@@ -9,6 +9,7 @@ import { nextBidNumber } from '../bids/bid-number.js';
 import type { UserRole } from '../auth/auth.schemas.js';
 import * as profileService from '../profile/profile.service.js';
 import * as settingsService from '../settings/settings.service.js';
+import { CLEANUP_DEFAULTS } from '../settings/cleanup-days.js';
 import type { ImportBundle, ImportQuery } from './data.schemas.js';
 
 export interface ImportResult {
@@ -186,7 +187,7 @@ export async function resetData(userId: string): Promise<{ bidsDeleted: number }
 
     await tx.settings.updateMany({
       where: { userId },
-      data: { dailyBidGoal: 100, theme: 'DARK' },
+      data: { dailyBidGoal: 100, theme: 'DARK', ...CLEANUP_DEFAULTS },
     });
 
     return { bidsDeleted: count };

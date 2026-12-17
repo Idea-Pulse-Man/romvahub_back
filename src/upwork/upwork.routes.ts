@@ -119,7 +119,7 @@ import type { PortfolioItem } from './proposal-text.js';
  *   POST   /person-cards/:cardId/contact/find { service?, keyId? }    POST /person-cards/:cardId/search/stop
  *   POST   /person-cards/kept/remove { ids }  people kept from the user's jobs taken off the page
  *   GET    /me             My profile: preferred AI, default service, keys (last 4 characters and credits)
- *   PUT    /me             { preferredAi?, defaultService?, quickFind?, contactScope? }
+ *   PUT    /me             { preferredAi?, defaultService?, quickFind?, contactScope?, contactChain? }
  *   PUT    /me/keys/:service         { key, accountEmail?, keyId?, add? } saved after its service accepts it
  *   DELETE /me/keys/:service?keyId=  that key, else the default one
  *   POST   /me/keys/:service/refresh?keyId= reads its credits again

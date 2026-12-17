@@ -3,7 +3,7 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
-import { companyByDomain, companyInTitle, goodEmail, goodPhone, linkedinUrl, linkText, ownWebsite, plainSentence, readPage, realCompany, splitTitle } from '../src/upwork/contact-text.js';
+import { EMPTY_CONTACT, companyByDomain, companyInTitle, goodEmail, goodPhone, linkedinUrl, linkText, ownWebsite, plainSentence, readPage, realCompany, splitTitle } from '../src/upwork/contact-text.js';
 import { icypeasWait, markdownToHtml, prospeoPace, signalhireWait, web } from '../src/upwork/contact-sources.js';
 import { signalhireAddress } from '../src/upwork/signalhire-callback.js';
 import { nearness, sizeClass, startContact, type StartContactInput } from '../src/upwork/contact.service.js';
@@ -508,12 +508,15 @@ describe('Find contact info', () => {
     };
     const found = await findMatt();
     expect(sent['api.prospeo.io/enrich-person']).toEqual({ data: { linkedin_url: 'https://www.linkedin.com/in/realmattschmitt' } });
-    expect(found).toMatchObject({ status: 'found', info: { name: 'Matt', email: 'matt@schmittco.com', sources: ['Prospeo'] } });
+    // Their own LinkedIn's record spells out the short name, as Icypeas' does (2026-12-16).
+    expect(found).toMatchObject({ status: 'found', info: { name: 'Matt Schmitt', email: 'matt@schmittco.com', sources: ['Prospeo'] } });
+    expect((await view(id)).people[0].name).toBe('Matt Schmitt');
 
     // No match: it says so, and what was asked.
     answers['api.prospeo.io/enrich-person'] = { status: 400, body: { error: true, error_code: 'NO_MATCH' } };
     const none = await findMatt();
-    expect(none.message).toContain('Prospeo has no match for this LinkedIn.');
+    // Now asked by the full name too ("Matt Schmitt", from the first search).
+    expect(none.message).toContain('Prospeo has no match for this LinkedIn, nor for Matt Schmitt');
   });
 
   it('Prospeo: a LinkedIn it does not know is asked again by the full name at the company; another employer is warned of', async () => {
@@ -597,7 +600,9 @@ describe('Find contact info', () => {
       },
     );
     const there = await findKeith();
-    expect(bodies[1]).toEqual({ full_name: 'Keith Bailey', company_name: 'Sterling Consulting Group' });
+    // The website from the email found at the company (sterlingcg.com), never from the one at his other company (2026-12-16).
+    expect(bodies[0]).toMatchObject({ company_website: 'sterlingcg.com' });
+    expect(bodies[1]).toEqual({ full_name: 'Keith Bailey', company_website: 'sterlingcg.com' });
     expect(there).toMatchObject({ status: 'found', info: { email: 'keith@sterlingcg.com', phone: '+1 404 555 0101' } });
     expect(there.info.warning).toBe(
       'Prospeo’s record of this LinkedIn has Keith Bailey at Keith Bailey Communications, not Sterling Consulting Group: Prospeo’s company may be an old one.',
@@ -612,6 +617,87 @@ describe('Find contact info', () => {
     expect((await findKeith()).info.warning).toBeNull();
     // No doubt any more: no longer a weak match.
     expect((await view(id)).people[0].weak).toBeNull();
+  });
+
+  /** A card on a job (`people` JSON), its contact not searched yet unless `info` is given. */
+  const personRow = (id: string, name: string, more: Record<string, unknown> = {}, info: unknown = null) =>
+    ({
+      id, name, title: null, company: null, location: null, linkedin: null, match: 'strong', reason: 'x', source: null, foundBy: 'ChatGPT', right: true,
+      addedAt: new Date().toISOString(), contact: { status: info ? 'found' : 'none', message: null, at: null, by: null, info }, ...more,
+    }) as never;
+
+  it('a card at another company than the job’s: asked at its own first, then the job’s; the AI’s website is asked and kept (2026-12-16)', async () => {
+    await giveKey(user.id, 'prospeo');
+    const id = await addJob({ description: 'Need a CRM.', clientName: 'John', clientCompany: 'Grace Auto Sales' });
+    const jobId = await jobOf(id);
+    await prisma.upworkJob.update({
+      where: { id: jobId },
+      data: {
+        // Find people's website for the client's company (not typed in), and a card at another company.
+        contact: { ...EMPTY_CONTACT, website: 'https://graceautorva.com', sources: ['ChatGPT (not checked)'] },
+        people: [personRow('jf', 'John Foley', { title: 'Co-Founder & CEO', company: 'Recharged', website: 'https://recharged.com', right: false })],
+      },
+    });
+    answers['api.prospeo.io/enrich-person'] = { status: 400, body: { error: true, error_code: 'NO_MATCH' } };
+    answers['api.prospeo.io/search-person'] = { status: 400, body: { error: true, error_code: 'NO_RESULTS' } };
+    const bodies: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const fetchBefore = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (typeof init?.body === 'string') bodies.push({ path: new URL(input).pathname, body: JSON.parse(init.body) as Record<string, unknown> });
+      return fetchBefore(input, init);
+    });
+    await (await startContact(user.id, jobId, { service: 'prospeo', personId: 'jf' })).done;
+    expect(bodies.filter((b) => b.path === '/enrich-person').slice(0, 2).map((b) => b.body['data'])).toEqual([
+      { full_name: 'John Foley', company_website: 'recharged.com' },
+      { full_name: 'John Foley', company_website: 'graceautorva.com' },
+    ]);
+    // The job's own contact: asked at the AI's website, which stays on it.
+    bodies.length = 0;
+    await (await startContact(user.id, jobId, { service: 'prospeo', personId: null })).done;
+    expect(bodies.find((b) => b.path === '/search-person')?.body).toMatchObject({ filters: { company: { websites: { include: ['graceautorva.com'] } } } });
+    expect((await view(id)).contact.info.website).toBe('https://graceautorva.com');
+  });
+
+  it('Icypeas with a first name only: the full name from its people search at the company first; an AI’s email does not stop it (2026-12-16)', async () => {
+    await giveKey(user.id, 'icypeas');
+    const id = await addJob({ description: 'Grow my agency.', clientName: 'Markos', clientCompany: 'Xprez Marketing' });
+    const jobId = await jobOf(id);
+    const ai = { ...EMPTY_CONTACT, name: 'Markos', email: 'markos@oldjob.com', emails: ['markos@oldjob.com'], sources: ['ChatGPT (not checked)'], emailBy: 'ChatGPT (not checked)' };
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { people: [personRow('mk', 'Markos', { title: 'Job poster', foundBy: 'Job page' }, ai)] } });
+    answers['app.icypeas.com/api/find-people'] = { body: { success: true, leads: [{ firstname: 'Markos', lastname: 'Pappas', lastJobTitle: 'Founder' }] } };
+    answers['app.icypeas.com/api/email-search'] = { body: { success: true, item: { _id: 'abc', status: 'NONE' } } };
+    answers['app.icypeas.com/api/bulk-single-searchs/read'] = {
+      body: { success: true, items: [{ status: 'FOUND', results: { emails: [{ email: 'markos@xprezmarketing.com', certainty: 'ultra_sure' }] } }] },
+    };
+    await (await startContact(user.id, jobId, { service: 'icypeas', personId: 'mk' })).done;
+    expect(sent['app.icypeas.com/api/find-people']).toMatchObject({ query: { firstname: { include: ['Markos'] } } });
+    expect(sent['app.icypeas.com/api/email-search']).toEqual({ firstname: 'Markos', lastname: 'Pappas', domainOrCompany: 'Xprez Marketing' });
+    const info = (await view(id)).people[0].contact.info;
+    expect(info).toMatchObject({ name: 'Markos Pappas', email: 'markos@xprezmarketing.com' });
+    expect(info.emails).toContain('markos@oldjob.com');
+  });
+
+  it('the next service for the email: Prospeo knows them but has no email, Icypeas finds it at the website Prospeo told (2026-12-16)', async () => {
+    await giveKey(user.id, 'prospeo');
+    await giveKey(user.id, 'icypeas');
+    const id = await addJob({ description: 'Fix my repair shop site.', clientName: 'Jason', clientCompany: 'NWA Cell Phone Repair' });
+    const jobId = await jobOf(id);
+    const linkedin = 'https://www.linkedin.com/in/jason-coleman-11943597';
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { people: [personRow('jc', 'Jason Coleman', { title: 'Founder', company: 'NWA Cell Phone Repair', linkedin })] } });
+    answers['api.prospeo.io/enrich-person'] = {
+      body: { error: false, person: { full_name: 'Jason Coleman', linkedin_url: linkedin, email: { status: 'UNAVAILABLE', revealed: false } }, company: { name: 'NWA Cell Phone Repair', domain: 'nwacpr.com' } },
+    };
+    answers['api.prospeo.io/search-person'] = { status: 400, body: { error: true, error_code: 'NO_RESULTS' } };
+    answers['app.icypeas.com/api/scrape/profile'] = { body: { success: true, status: 'NOT_FOUND', result: null } };
+    answers['app.icypeas.com/api/email-search'] = { body: { success: true, item: { _id: 'abc', status: 'NONE' } } };
+    answers['app.icypeas.com/api/bulk-single-searchs/read'] = {
+      body: { success: true, items: [{ status: 'FOUND', results: { emails: [{ email: 'jason@nwacpr.com', certainty: 'ultra_sure' }] } }] },
+    };
+    await (await startContact(user.id, jobId, { service: 'prospeo', personId: 'jc' })).done;
+    const contact = (await view(id)).people[0].contact;
+    expect(sent['app.icypeas.com/api/email-search']).toEqual({ firstname: 'Jason', lastname: 'Coleman', domainOrCompany: 'nwacpr.com' });
+    expect(contact.info).toMatchObject({ email: 'jason@nwacpr.com', sources: ['Prospeo', 'Icypeas'] });
+    expect(contact.message).toContain('Then Icypeas: Icypeas');
   });
 
   describe('SignalHire (2026-12-08)', () => {
@@ -1074,7 +1160,8 @@ describe('Find contact info', () => {
         if (own) return new Response(JSON.stringify({ error: false, ...shape(own) }), { status: 200 });
         return no('NO_MATCH');
       });
-    const card = (id: string, name: string, company: string | null, linkedin: string | null = null) => ({ ...benjamin, id, name, title: null, company, linkedin, match: 'strong' });
+    // No place of their own: the card's location is looked near too (2026-12-16), and Benjamin's Montreal is not theirs.
+    const card = (id: string, name: string, company: string | null, linkedin: string | null = null) => ({ ...benjamin, id, name, title: null, company, linkedin, location: null, match: 'strong' });
 
     it('nobody of the full name at the company: the same name near it with a verified email, taken as a possible match (Nash Ogden, 2026-12-08)', async () => {
       const { id, jobId } = await setUp([card('nash', 'Nash Ogden', 'Factual Minds')], { clientName: 'Nash', clientCompany: 'Factual Minds', clientCity: null, clientCountry: 'United States' });
@@ -1196,7 +1283,8 @@ describe('Find contact info', () => {
       // Asked the old way: the name and everyone, at the website and by the name (4 of the 50 searches a day).
       expect(calls.map((c) => c.path)).toEqual(['/enrich-person', '/search-person', '/search-person', '/search-person', '/enrich-person']);
       expect(calls[1]!.body).toEqual({ page: 1, filters: { company: { websites: { include: ['zentiqenergy.com'] } } } });
-      expect(calls[2]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['ZENTIQ Group Limited'] } } } });
+      // As written, and without its "Limited" (2026-12-16).
+      expect(calls[2]!.body).toEqual({ page: 1, filters: { company: { names: { include: ['ZENTIQ Group Limited', 'ZENTIQ Group'] } } } });
       expect(calls[4]!.body).toEqual({ data: { person_id: 'ldn' } });
       // London, United Kingdom is the client's London, GBR: not another country.
       expect(found.info).toMatchObject({ email: 'nasir@barclays.com', sure: false });

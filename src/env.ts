@@ -53,19 +53,18 @@ const EnvSchema = z
     /**
      * How long one generation may take before the API gives up on it.
      *
-     * Must sit *below* the serverless function's own budget — `maxDuration` in
-     * `vercel.json`, 120s — so that a slow platform produces a 504 naming the
-     * problem rather than the runtime killing the whole invocation and
-     * returning an opaque "Task timed out". The 10-second gap is for
-     * everything either side of the AI call: the cold start, the database
-     * round trips, and printing a PDF. See README section 6.4.
+     * 5 minutes since 2026-12-17 (was 110 s): romva runs on the VPS now, with
+     * no serverless budget above it, and a user's own key may choose a model
+     * at high thinking effort, which can take minutes. On Vercel it must sit
+     * below `maxDuration` in `vercel.json` (120s). Make with an API key
+     * (`maker/engine.ts`) gives each step at least 10 minutes.
      */
     AI_REQUEST_TIMEOUT_MS: z.coerce
       .number()
       .int()
       .positive()
       .max(600_000)
-      .default(110_000),
+      .default(300_000),
 
     /**
      * The reader service `POST /api/jobs/parse` falls back to when a plain

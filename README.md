@@ -1116,7 +1116,7 @@ in this order:
 
 | | Where | Default |
 | --- | --- | --- |
-| The AI call's own timeout | `AI_REQUEST_TIMEOUT_MS` | 110s |
+| The AI call's own timeout | `AI_REQUEST_TIMEOUT_MS` | 300s (VPS; on Vercel keep it under 120s) |
 | The function's budget | `maxDuration` in [`vercel.json`](vercel.json) | 120s |
 | SDK retries | pinned to **0** in each adapter | — |
 

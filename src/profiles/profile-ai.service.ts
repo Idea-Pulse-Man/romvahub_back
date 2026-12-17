@@ -14,6 +14,8 @@ import { assertProfileAccess } from './profile-prompts.service.js';
  */
 export interface ProfileAiUpdate {
   ai?: AiProvider | null;
+  /** Make with the API key instead of the browser's AI tabs. */
+  make?: boolean;
   models?: Partial<Record<AiProvider, Partial<RemotePick>>>;
 }
 
@@ -25,7 +27,11 @@ export async function getProfileAi(actor: Actor, profileId: string): Promise<Pro
 
 export async function updateProfileAi(actor: Actor, profileId: string, change: ProfileAiUpdate): Promise<ProfileAiChoice> {
   const now = await getProfileAi(actor, profileId);
-  const next: ProfileAiChoice = { ai: 'ai' in change ? (change.ai ?? null) : now.ai, models: { ...now.models } };
+  const next: ProfileAiChoice = {
+    ai: 'ai' in change ? (change.ai ?? null) : now.ai,
+    models: { ...now.models },
+    make: typeof change.make === 'boolean' ? change.make : now.make,
+  };
   for (const [provider, pick] of Object.entries(change.models ?? {}) as Array<[AiProvider, Partial<RemotePick>]>) {
     if (pick.effort && !REMOTE_EFFORT_CHOICES[provider].includes(pick.effort)) {
       throw new BadRequestError(`${provider} takes no "${pick.effort}" effort.`);

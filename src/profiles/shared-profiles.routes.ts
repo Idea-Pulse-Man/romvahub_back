@@ -151,6 +151,7 @@ const ModelPickSchema = z.object({
 const ProfileAiSchema = z.object({
   ai: z.enum(AI_PROVIDERS).nullable().optional(),
   models: z.partialRecord(z.enum(AI_PROVIDERS), ModelPickSchema).optional(),
+  make: z.boolean().optional(),
 });
 
 sharedProfilesRouter.put('/:id/ai', validate({ params: ProfileIdParamsSchema, body: ProfileAiSchema }), async (req, res) => {

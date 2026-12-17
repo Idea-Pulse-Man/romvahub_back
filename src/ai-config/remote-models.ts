@@ -61,13 +61,23 @@ export function withRemotePick(saved: unknown, provider: AiProvider, change: Par
 export interface ProfileAiChoice {
   ai: AiProvider | null;
   models: Record<AiProvider, RemotePick>;
+  /**
+   * Make (Applications → Make, a started computer) asks this AI with the key
+   * of whoever started the computer, on the server, instead of the browser's
+   * AI tabs (`maker/engine.ts`). Off: the AI tabs, as before.
+   */
+  make: boolean;
 }
 
 const AIS = Object.keys(REMOTE_EFFORT_CHOICES) as AiProvider[];
 
 export function profileChoiceOf(saved: unknown): ProfileAiChoice {
   const ai = obj(saved)['ai'];
-  return { ai: AIS.includes(ai as AiProvider) ? (ai as AiProvider) : null, models: remotePicks(obj(saved)['models']) };
+  return {
+    ai: AIS.includes(ai as AiProvider) ? (ai as AiProvider) : null,
+    models: remotePicks(obj(saved)['models']),
+    make: obj(saved)['make'] === true,
+  };
 }
 
 /** The Profile's choice over the user's, field by field. */

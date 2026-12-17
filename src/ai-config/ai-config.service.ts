@@ -232,6 +232,16 @@ async function userAiConfig(userId: string, row: Awaited<ReturnType<typeof readR
   };
 }
 
+/**
+ * The user's own key (or one provided to them) with the AI, model and effort
+ * set for `profileId` (else their My API keys choice); null when they have no
+ * key for that AI. Never the server's key: Make with an API key
+ * (`maker/engine.ts`) uses the browser's AI tabs then.
+ */
+export async function ownAiConfig(userId: string, profileId?: string): Promise<AiConfig | null> {
+  return userAiConfig(userId, await readRow(), profileId);
+}
+
 /** The model a user's own key uses for `provider` when they chose none: the server's when it is the same AI, else that AI's default. */
 function defaultModelOf(provider: AiProvider, row: Awaited<ReturnType<typeof readRow>>): string {
   const serverProvider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;

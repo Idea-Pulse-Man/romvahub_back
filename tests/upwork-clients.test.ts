@@ -188,4 +188,16 @@ describe('the Upwork client record', () => {
     expect((await view(lonely.id)).people).toEqual([expect.objectContaining({ name: 'Belinda Bodmer' })]);
     expect(await question({ ...belinda, description: 'A third app.' })).toMatchObject({ ask: null, why: 'known' });
   });
+
+  it('2026-12-17 "Sameem": no name or city, the same spent, hours and reviews; the job whose AI timed out gets the other job’s find', async () => {
+    const sameem = { clientUpworkId: null, clientName: null, clientCity: null, clientCountry: 'United States', clientMemberSince: 'Jun 2024', clientSpent: 8012, clientHours: 129, clientReviews: 10 };
+    const extra = (quick: Record<string, unknown>) => ({ context: null, quickFind: { site: 'gemini' as const, ...quick } });
+    const voice = await save({ ...sameem, title: 'Voice AI & SMS Developer', description: 'Voice AI for sales calls.' });
+    await (await quickFind(user.id, voice.jobId, extra({ failed: 'Gemini did not answer in 5 minutes.' }))).done;
+    expect((await view(voice.id)).linkedin.status).toBe('failed');
+    const portal = await save({ ...sameem, title: 'Full-Stack AI Developer', description: 'Client portals.', clientSpent: 8040 });
+    await (await quickFind(user.id, portal.jobId, extra({ answer: answer([JUSTIN]) }))).done;
+    expect((await view(portal.id)).linkedin.status).toBe('found');
+    expect((await view(voice.id)).linkedin).toMatchObject({ status: 'found', message: FOUND_BEFORE });
+  });
 });

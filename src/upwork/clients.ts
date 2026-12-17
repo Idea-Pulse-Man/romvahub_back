@@ -33,6 +33,30 @@ export type ClientRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkClien
 const FINAL = new Set(['found', 'not_found']);
 const isFinal = (status: string | null | undefined): status is 'found' | 'not_found' => Boolean(status && FINAL.has(status));
 
+/** The statuses of a job that may still take what the client has (`peopleOpen`, `contactOpen`). */
+const OPEN = ['need_info', 'not_found', 'failed'];
+
+/**
+ * A job whose own Find people gave it nothing, so it takes the client's: never searched, no
+ * company to look for, nobody found while another job of theirs found people, or an AI that did
+ * not answer and left it nobody (2026-12-17, "Sameem": Gemini timed out on one job, the other job
+ * of theirs found the LinkedIn 20 s later, and the failed one never got it). A failed search
+ * keeps saying why it failed when the job has people of its own, or the client has nobody
+ * (a refused key is worth more than "nobody was found").
+ */
+const failedEmpty = (job: Pick<JobRow, 'linkedinStatus' | 'people'>) => job.linkedinStatus === 'failed' && peopleOf(job.people).length === 0;
+const peopleOpen = (job: Pick<JobRow, 'linkedinStatus' | 'people'>, client: Pick<ClientRow, 'peopleStatus'>) =>
+  isFinal(client.peopleStatus) &&
+  (!job.linkedinStatus || job.linkedinStatus === 'need_info' || ((failedEmpty(job) || job.linkedinStatus === 'not_found') && client.peopleStatus === 'found'));
+/**
+ * The same for Find contact info, without the failed one: a contact search is clicked, and what it
+ * says ("found Mara Agazzone, CEO, but Prospeo has no email for them") stays on its job.
+ */
+const contactOpen = (job: Pick<JobRow, 'contactStatus'>, client: Pick<ClientRow, 'contactStatus' | 'contact'>) =>
+  isFinal(client.contactStatus) &&
+  Boolean(client.contact) &&
+  (!job.contactStatus || job.contactStatus === 'need_info' || (job.contactStatus === 'not_found' && client.contactStatus === 'found'));
+
 export const FOUND_BEFORE = 'Saved for this client: found for another job of theirs.';
 export const NOBODY_BEFORE = 'Searched for another job of this client: nobody was found.';
 
@@ -109,9 +133,8 @@ export function fillFromClient(job: JobRow, client: ClientRow): JobFill {
   if (!job.clientIndustry && client.industry) data.clientIndustry = client.industry;
   if (!job.clientCompanySize && client.companySize) data.clientCompanySize = client.companySize;
 
-  // Never searched, or its own search found nobody while another job of the client's found people.
-  const unsearched = !job.linkedinStatus || job.linkedinStatus === 'need_info' || (job.linkedinStatus === 'not_found' && client.peopleStatus === 'found');
-  if (unsearched && isFinal(client.peopleStatus)) {
+  // Never searched, its own search failed, or it found nobody while another job of the client's found people.
+  if (peopleOpen(job, client)) {
     const known = peopleForJob(peopleOf(client.people));
     // The job's own (the poster from its page, the website's people) stay, after the client's.
     const own = peopleOf(job.people).filter((person) => !known.some((k) => samePerson(k.name, person.name)));
@@ -121,8 +144,7 @@ export function fillFromClient(job: JobRow, client: ClientRow): JobFill {
     data.linkedinBy = client.peopleBy;
     data.linkedinAt = new Date();
   }
-  const noContact = !job.contactStatus || job.contactStatus === 'need_info' || (job.contactStatus === 'not_found' && client.contactStatus === 'found');
-  if (noContact && isFinal(client.contactStatus) && client.contact) {
+  if (contactOpen(job, client)) {
     data.contact = client.contact as Prisma.InputJsonValue;
     data.contactStatus = client.contactStatus;
     data.contactMessage = client.contactStatus === 'found' ? FOUND_BEFORE : NOBODY_BEFORE;
@@ -245,8 +267,10 @@ export async function rememberClient(jobId: string): Promise<void> {
     }
     const linked = job.clientId !== client.id;
     if (linked) await prisma.upworkJob.update({ where: { id: job.id }, data: { clientId: client.id } });
-    // Newly linked or merged: this job too may get what the client has.
-    if (linked || merged || finds.people !== undefined || finds.contact !== undefined) await shareWithJobs(client);
+    // Newly linked or merged, a new find, or this job's own Find people just failed and left it
+    // nobody while the client has people: this job and the client's other open ones get them.
+    const ownFailed = failedEmpty(job) && peopleOpen(job, client);
+    if (linked || merged || finds.people !== undefined || finds.contact !== undefined || ownFailed) await shareWithJobs(client);
   } catch {
     // Kept for next time: the next save or search of this client remembers it.
   }
@@ -304,9 +328,8 @@ async function mergeTwins(client: ClientRow, job: JobRow, keys: string[]): Promi
  * people) get the people and the contact the client has (never over a search running).
  */
 async function shareWithJobs(client: ClientRow): Promise<void> {
-  const open = ['need_info', 'not_found'];
   const others = await prisma.upworkJob.findMany({
-    where: { clientId: client.id, OR: [{ linkedinStatus: null }, { linkedinStatus: { in: open } }, { contactStatus: null }, { contactStatus: { in: open } }] },
+    where: { clientId: client.id, OR: [{ linkedinStatus: null }, { linkedinStatus: { in: OPEN } }, { contactStatus: null }, { contactStatus: { in: OPEN } }] },
   });
   for (const other of others) {
     const fill = fillFromClient(other, client);
@@ -342,6 +365,9 @@ function factsOfInput(job: UpworkJobInput): KnownBy {
     clientCity: job.clientCity ?? null,
     clientCountry: job.clientCountry ?? null,
     clientMemberSince: job.clientMemberSince ?? null,
+    clientSpent: job.clientSpent ?? null,
+    clientHours: job.clientHours ?? null,
+    clientReviews: job.clientReviews ?? null,
     clientUpworkId: job.clientUpworkId ?? null,
   };
 }
@@ -402,14 +428,13 @@ export async function noteNobody(job: UpworkJobInput, site: AiSite): Promise<{ n
  */
 export async function relinkRecent(days = 30): Promise<number> {
   const since = new Date(Date.now() - days * 24 * 60 * 60_000);
-  const open = ['need_info', 'not_found'];
   let cursor: string | null = null;
   let count = 0;
   for (;;) {
     const page: { id: string }[] = await prisma.upworkJob.findMany({
       where: {
         createdAt: { gte: since },
-        OR: [{ clientId: null }, { linkedinStatus: null }, { linkedinStatus: { in: open } }, { contactStatus: null }, { contactStatus: { in: open } }],
+        OR: [{ clientId: null }, { linkedinStatus: null }, { linkedinStatus: { in: OPEN } }, { contactStatus: null }, { contactStatus: { in: OPEN } }],
       },
       select: { id: true },
       orderBy: { id: 'asc' },

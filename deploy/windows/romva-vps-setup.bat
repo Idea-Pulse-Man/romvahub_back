@@ -349,7 +349,8 @@ Ok 'Server is running on this VPS (it starts by itself with Windows).'
 Say '7/9 Turning on HTTPS and opening ports 80 and 443'
 $Caddy = (Get-ChildItem "$ChocoDir\lib\caddy" -Recurse -Filter caddy.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
 if (-not $Caddy) { Fail 'Caddy was not installed. Run this file again.' }
-Set-Content -Path 'C:\tools\Caddyfile' -Value @("$Domain, www.$Domain {", '    reverse_proxy localhost:4000', '}') -Encoding ascii
+# The website's files are compressed (6 MB of code -> about 1.5 MB); /api is not, so the live lists (SSE) stream as they are.
+Set-Content -Path 'C:\tools\Caddyfile' -Value @("$Domain, www.$Domain {", '    @notapi not path /api/*', '    encode @notapi zstd gzip', '    reverse_proxy localhost:4000', '}') -Encoding ascii
 if (-not (Get-Service caddy -ErrorAction SilentlyContinue)) { nssm install caddy $Caddy | Out-Null }
 nssm set caddy Application $Caddy | Out-Null
 nssm set caddy AppParameters 'run --config C:\tools\Caddyfile --adapter caddyfile' | Out-Null

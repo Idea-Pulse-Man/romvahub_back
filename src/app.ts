@@ -152,6 +152,9 @@ export function createApp(): Express {
   // single-page app; its router takes it from there.
   if (env.FRONTEND_DIR) {
     const frontendDir = path.resolve(env.FRONTEND_DIR);
+    // The build's /assets files have their content's hash in their names: a browser keeps them a year (a new
+    // build has new names; index.html, never cached, points to them). A missing one is a 404, not the page.
+    app.use('/assets', express.static(path.join(frontendDir, 'assets'), { index: false, immutable: true, maxAge: '1y', fallthrough: false }));
     app.use(express.static(frontendDir, { index: false }));
     app.get(/^\/(?!api\/|api$|docs|health$|openapi\.json$).*/, (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');

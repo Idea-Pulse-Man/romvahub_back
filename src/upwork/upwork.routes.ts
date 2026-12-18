@@ -89,6 +89,8 @@ import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
 import { AI_KEY_SERVICE, AI_SITES, type AiSite } from '../ai/web-search/index.js';
 import { askedAbout, noteAsked, quickFindQuestion, quickFindRun, startQuickFindRun } from './linkedin.service.js';
 import { tokenLimits } from './token-limits.js';
+import multer from 'multer';
+import * as builds from './betau-builds.js';
 import { knowsNobody, knownOnlyByCountry, withRules } from './client-read.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
@@ -164,7 +166,9 @@ import type { PortfolioItem } from './proposal-text.js';
  *   POST   /jobs/delete-forever { ids } deletes jobs for good, now, in the Trash or not (no Trash)
  *   GET    /dashboard      the Upwork Dashboard's numbers
  *   GET    /users          (Upwork Admin) the users to filter by
- *   GET    /token          with an Upwork token (betaU): whose it is, until when it works
+ *   GET    /token          with an Upwork token (betaU): whose it is, until when it works, the newest betaU on romva
+ *   GET    /betau          the newest betaU on romva; GET /betau/download: it, as this user's own copy (a zip)
+ *   POST   /betau          (Upwork Admin) a betaU .zip (multipart `zip`): only its own files are kept
  *   GET    /tokens         (Upwork Admin) every Upwork token
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
  *   DELETE /tokens/:id     (Upwork Admin) revoked: it stops working at once
@@ -173,7 +177,12 @@ import type { PortfolioItem } from './proposal-text.js';
  * (`upwork-tokens.ts`). The keys (/me) are for the website's sign-in only.
  */
 export const upworkRouter: Router = Router();
-upworkRouter.use(requireAuth, requireArea('upwork'), tokenLimits);
+upworkRouter.use(requireAuth, requireArea('upwork'), tokenLimits, (req, _res, next) => {
+  // betaU 2.7.0+ says which copy it is (PLAN.md §3 C): kept on its token, for the Tokens page.
+  const copy = req.get('x-betau-copy');
+  if (copy && req.user?.upworkTokenId) void builds.noteCopy(req.user.upworkTokenId, copy);
+  next();
+});
 
 function actor(req: Request): upwork.UpworkActor {
   if (!req.user) throw new UnauthorizedError('Authentication required.');
@@ -810,6 +819,31 @@ upworkRouter.get('/users', requireArea('upwork', 'admin'), async (_req, res) => 
 upworkRouter.get('/token', async (req, res) => {
   if (!req.user?.upworkTokenId) throw new BadRequestError('Send an Upwork token.');
   res.json(await tokens.describeToken(req.user.upworkTokenId));
+});
+
+// ------------------------------------------------------------------ betaU from romva (PLAN.md §3 C)
+
+const betaUUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
+
+/** The newest betaU on romva: { latest: { version, size, uploadedAt } | null }. */
+upworkRouter.get('/betau', async (_req, res) => {
+  res.json({ latest: await builds.latestBuild() });
+});
+
+/** The newest betaU, as this user's own copy (the website's sign-in, not a token). */
+upworkRouter.get('/betau/download', async (req, res) => {
+  if (req.user?.upworkTokenId) throw new ForbiddenError('betaU is downloaded on the website.');
+  const { name, zip } = await builds.downloadBuild(actor(req).id);
+  res.setHeader('content-type', 'application/zip');
+  res.setHeader('content-disposition', `attachment; filename="${name}"`);
+  res.send(zip);
+});
+
+/** An Upwork Admin uploads betaU (a .zip of its folder): only its own files are kept. */
+upworkRouter.post('/betau', requireArea('upwork', 'admin'), betaUUpload.single('zip'), async (req, res) => {
+  const file = (req as typeof req & { file?: Express.Multer.File }).file;
+  if (!file) throw new BadRequestError('Choose the betaU .zip file.');
+  res.status(201).json(await builds.uploadBuild(actor(req).id, file.buffer));
 });
 
 upworkRouter.get('/tokens', requireArea('upwork', 'admin'), async (_req, res) => {

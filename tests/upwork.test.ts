@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import JSZip from 'jszip';
 import { prisma } from '../src/prisma.js';
 import { purgeExpired } from '../src/upwork/upwork.service.js';
 import { TOKEN_LIMITS } from '../src/upwork/token-limits.js';
@@ -528,6 +529,39 @@ describe('Upwork tokens (betaU)', () => {
     } finally {
       TOKEN_LIMITS.saves = was;
     }
+  });
+
+  it('betaU from romva: an admin uploads it, users download their own copy, a token used with another’s copy shows (PLAN.md §3 C)', async () => {
+    const admin = await upworkUser('ADMIN');
+    const bidder = await upworkUser();
+    const zip = new JSZip();
+    zip.file('betaU/manifest.json', JSON.stringify({ name: 'betaU', version: '2.7.0' }));
+    zip.file('betaU/background.js', 'void 0;');
+    zip.file('betaU/.git/config', 'url = https://github.com/x/y.git');
+    zip.file('betaU/test/a.test.mjs', 'test');
+    zip.file('betaU/README.md', 'notes');
+    const upload = await admin.agent.post('/api/upwork/betau').attach('zip', await zip.generateAsync({ type: 'nodebuffer' }), 'betaU.zip').expect(201);
+    expect(upload.body).toMatchObject({ version: '2.7.0' });
+    await bidder.agent.post('/api/upwork/betau').attach('zip', Buffer.from('x'), 'betaU.zip').expect(403);
+    expect((await bidder.agent.get('/api/upwork/betau').expect(200)).body.latest).toMatchObject({ version: '2.7.0' });
+
+    const binary = (res: NodeJS.ReadableStream, done: (err: Error | null, body: Buffer) => void) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => done(null, Buffer.concat(chunks)));
+    };
+    const got = await admin.agent.get('/api/upwork/betau/download').buffer(true).parse(binary as never).expect(200);
+    expect(got.headers['content-disposition']).toContain('betaU-2.7.0.zip');
+    const copy = await JSZip.loadAsync(got.body as Buffer);
+    expect(Object.keys(copy.files).sort()).toEqual(['background.js', 'manifest.json', 'romva-copy.json']);
+    const { copy: copyId } = JSON.parse(await copy.file('romva-copy.json')!.async('string')) as { copy: string };
+
+    // The bidder's token used with the admin's copy: the Tokens page says whose copy it is.
+    const { body } = await admin.agent.post('/api/upwork/tokens').send({ userId: bidder.id }).expect(201);
+    const who = await request().get('/api/upwork/token').set({ ...bearer(body.token), 'X-BetaU-Copy': copyId }).expect(200);
+    expect(who.body.latestBetaU).toBe('2.7.0');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await admin.agent.get('/api/upwork/tokens').expect(200)).body[0]).toMatchObject({ copyOf: admin.email });
   });
 
   it('an admin’s own token is still only for saving jobs', async () => {

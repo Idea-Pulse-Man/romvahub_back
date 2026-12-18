@@ -884,6 +884,8 @@ model UpworkToken {
   watchAlertAt  DateTime?
   /// When "betaU signed out" (this token was refused) went to Telegram.
   signedOutAlertAt DateTime?
+  /// The betaU copy last used with this token (PLAN.md §3 C): `upwork_betau_copies.id`, from its romva-copy.json.
+  copyId           String?   @db.Uuid
 
   @@index([userId])
   @@map("upwork_tokens")
@@ -2121,4 +2123,30 @@ model TextTranslation {
   createdAt DateTime @default(now())
 
   @@map("text_translations")
+}
+
+/// betaU as an Upwork Admin uploaded it (PLAN.md §3 C, 2026-12-18): only the extension's own files (a .git,
+/// tests and notes are left out on upload). Upwork users download the newest from romva; the last 5 are kept.
+model UpworkBetauBuild {
+  id           String   @id @default(uuid()) @db.Uuid
+  version      String
+  size         Int
+  zip          Bytes
+  uploadedById String?  @db.Uuid
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("upwork_betau_builds")
+}
+
+/// Each download of betaU: the copy carries this id (romva-copy.json), betaU says it with every call, so a
+/// copy used with another user's token shows whose copy it was (the Tokens page).
+model UpworkBetauCopy {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  version   String
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("upwork_betau_copies")
 }

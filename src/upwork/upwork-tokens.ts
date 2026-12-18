@@ -4,6 +4,7 @@ import { accessOf } from '../auth/access.js';
 import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import type { CreateUpworkTokenInput } from './upwork.schemas.js';
+import { copiesOfOthers, latestBuild } from './betau-builds.js';
 
 /**
  * Upwork tokens: how the betaU extension signs in, with no email or password.
@@ -111,6 +112,7 @@ const select = {
   lastUsedAt: true,
   expiresAt: true,
   revokedAt: true,
+  copyId: true,
   user: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
   createdBy: { select: { email: true } },
 } as const;
@@ -121,7 +123,10 @@ async function rows(where: { id?: string }) {
     orderBy: [{ revokedAt: { sort: 'desc', nulls: 'first' } }, { createdAt: 'desc' }],
     select,
   });
+  // PLAN.md §3 C: a token used with a betaU copy another user downloaded.
+  const others = await copiesOfOthers(found.map((row) => ({ id: row.id, userId: row.user.id, copyId: row.copyId })));
   return found.map((row) => ({
+    copyOf: others[row.id] ?? null,
     id: row.id,
     label: row.label,
     prefix: row.prefix,
@@ -140,11 +145,12 @@ async function rows(where: { id?: string }) {
 
 export const listTokens = () => rows({});
 
-/** For betaU: whose token it is and until when it works. */
+/** For betaU: whose token it is, until when it works, and (PLAN.md §3 C) the newest betaU on romva. */
 export async function describeToken(id: string) {
   const [item] = await rows({ id });
   if (!item) throw new UnauthorizedError('This Upwork token was revoked or does not exist.');
-  return { label: item.label, expiresAt: item.expiresAt, user: item.user };
+  const latest = await latestBuild();
+  return { label: item.label, expiresAt: item.expiresAt, user: item.user, latestBetaU: latest?.version ?? null };
 }
 
 /** A new token for an Upwork user. The token itself is in this answer only. */

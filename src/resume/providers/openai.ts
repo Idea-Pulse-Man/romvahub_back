@@ -28,10 +28,11 @@ const NOT_CHAT =
  * and at their default effort a whole Resume can take longer than the request's
  * budget. Low effort is plenty for rewriting a Resume against a job and keeps it
  * well inside the time. The `-chat` variants and older models take no effort
- * setting at all, so they are left alone.
+ * setting at all, so they are left alone. A user's own key may choose more.
  */
-function reasoningFor(model: string): { reasoning?: { effort: 'low' } } {
-  return /^(gpt-([5-9]|\d\d)|o\d)/i.test(model) && !/chat/i.test(model) ? { reasoning: { effort: 'low' } } : {};
+function reasoningFor(config: AiConfig): { reasoning?: { effort: 'low' | 'medium' | 'high' } } {
+  if (!/^(gpt-([5-9]|\d\d)|o\d)/i.test(config.model) || /chat/i.test(config.model)) return {};
+  return { reasoning: { effort: config.effort && config.effort !== 'none' ? config.effort : 'low' } };
 }
 
 /**
@@ -89,7 +90,7 @@ async function generate(config: AiConfig, request: StructuredRequest): Promise<u
       instructions: request.system,
       input: request.user,
       text: { format: zodTextFormat(request.schema, request.name) },
-      ...reasoningFor(config.model),
+      ...reasoningFor(config),
     });
   } catch (error) {
     throw translate(error, config.model);
@@ -134,7 +135,7 @@ async function* chat(config: AiConfig, request: ChatRequest): AsyncIterable<stri
       stream: true,
       instructions: request.system,
       input: request.messages.map((message) => ({ role: message.role, content: message.content })),
-      ...reasoningFor(config.model),
+      ...reasoningFor(config),
     });
   } catch (error) {
     throw translate(error, config.model);

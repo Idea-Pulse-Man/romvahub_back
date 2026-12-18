@@ -18,6 +18,10 @@ import {
 import { PromptsMissingError, type MakeMethod } from '../profiles/profile-prompts.service.js';
 import { aiProblem, aiWorks, inBackground, needYouResume, profileOfBid } from '../telegram/alerts.js';
 import { draftMarks, FINISHED_TEXT, INVALID_JSON, JSON_ONLY, jsonIn, nameSkillGroups, withDraftsPointedOut } from './texts.js';
+import { ownAiConfig } from '../ai-config/ai-config.service.js';
+import { profileChoiceOf } from '../ai-config/remote-models.js';
+import { env } from '../env.js';
+import { loadProvider, type AiConfig, type AiProvider } from '../resume/providers/index.js';
 
 /**
  * The make engine: the steps of making one application's Resume and cover
@@ -38,6 +42,13 @@ import { draftMarks, FINISHED_TEXT, INVALID_JSON, JSON_ONLY, jsonIn, nameSkillGr
  * the computer's method stops that computer, saying why, rather than failing
  * its applications one by one. The application is held in the shared queue the
  * whole time, so no other computer makes it.
+ *
+ * Make with an API key (a Profile's "AI with your API key" → Make with this
+ * key): that Profile's steps are asked here, on the server, with the key of
+ * whoever started the computer and the Profile's AI, model and effort — the
+ * task is never given to the browser (status `server`). The browser still
+ * asks for work, which is what starts each application. Without a key for
+ * that AI, the browser's AI tabs make it, as before.
  */
 
 export type Site = 'chatgpt' | 'deepseek' | 'claude' | 'gemini' | 'grok';
@@ -79,6 +90,15 @@ export const DEFAULT_CHOICES: Choices = {
 
 /** A task given out and not answered for this long is given up (the AI page hung, the browser closed). */
 const TASK_TIMEOUT_MS = 25 * 60_000;
+
+/** Make with an API key: how long one step's AI may take (at least 10 minutes; nothing waits on it but the queue). */
+const KEY_TIMEOUT_MS = Math.max(env.AI_REQUEST_TIMEOUT_MS, 10 * 60_000);
+/** A step on the server not done in this long was lost (the server restarted): the application is given up. */
+const KEY_STALE_MS = KEY_TIMEOUT_MS + 5 * 60_000;
+
+/** The AI's site name (the browser's), for the task's `site`. */
+const SITE_OF: Record<AiProvider, Site> = { openai: 'chatgpt', anthropic: 'claude', gemini: 'gemini', deepseek: 'deepseek' };
+const API_NAME: Record<AiProvider, string> = { openai: 'ChatGPT', anthropic: 'Claude', gemini: 'Gemini', deepseek: 'DeepSeek' };
 
 /** What a task carries on to the application's next step. */
 interface TaskContext {
@@ -176,6 +196,26 @@ async function addTask(
   message: string,
   { attempt = 1, context = {} as TaskContext }: { attempt?: number; context?: TaskContext } = {},
 ) {
+  const withKey = await keyMakeFor(worker, bidId);
+  if (withKey) {
+    const task = await prisma.makerTask.create({
+      data: {
+        worker,
+        userId: actor.id,
+        bidId,
+        step,
+        site: SITE_OF[withKey.provider],
+        message,
+        attempt,
+        context: context as PrismaTypes.InputJsonValue,
+        status: 'server',
+        takenAt: new Date(),
+        options: { api: true, provider: withKey.provider, model: withKey.model, effort: withKey.effort ?? null } as PrismaTypes.InputJsonValue,
+      },
+    });
+    startKeyRun(actor, worker, task.id, message, withKey);
+    return task;
+  }
   const choices = await choicesFor(worker);
   return prisma.makerTask.create({
     data: {
@@ -197,9 +237,82 @@ async function addTask(
   });
 }
 
+/**
+ * Make with an API key, for this application: its Profile is set to it and
+ * whoever started the computer has a key for the Profile's AI. The config
+ * (that key, the Profile's AI, model and effort); null: the browser's AI tabs.
+ */
+async function keyMakeFor(worker: string, bidId: string): Promise<AiConfig | null> {
+  const bid = await prisma.bid.findUnique({ where: { id: bidId }, select: { profileId: true } });
+  if (!bid?.profileId) return null;
+  const profile = await prisma.profile.findUnique({ where: { id: bid.profileId }, select: { aiChoice: true } });
+  if (!profileChoiceOf(profile?.aiChoice).make) return null;
+  const computer = await prisma.makerComputer.findUnique({ where: { worker }, select: { userId: true } });
+  if (!computer) return null;
+  const config = await ownAiConfig(computer.userId, bid.profileId).catch(() => null);
+  return config ? { ...config, timeoutMs: KEY_TIMEOUT_MS } : null;
+}
+
+/** What the AI is told besides the step's message (the browser pastes the message alone into a new chat). */
+const KEY_SYSTEM = 'Answer the message below exactly as it asks.';
+
+/** A key that cannot be used now (refused, no credit): every application would fail the same way. */
+function keyProblem(error: unknown): boolean {
+  const status = (error as { status?: unknown })?.status;
+  if (status === 401 || status === 402 || status === 403) return true;
+  const text = error instanceof Error ? error.message : String(error);
+  return /refused the API key|no credit|no balance|insufficient|quota|billing|api key not valid|invalid api key|may not use/i.test(text);
+}
+
+const keyRuns = new Set<Promise<void>>();
+
+function startKeyRun(actor: Actor, worker: string, taskId: string, message: string, config: AiConfig): void {
+  const run: Promise<void> = runWithKey(actor, worker, taskId, message, config)
+    .catch((error) => logger.error({ err: error, taskId, worker }, 'Maker: a step with an API key could not be finished'))
+    .finally(() => keyRuns.delete(run));
+  keyRuns.add(run);
+}
+
+/** Tests: until every step with an API key (and the steps they started) is done. */
+export async function settleKeyRuns(): Promise<void> {
+  while (keyRuns.size) await Promise.all([...keyRuns]);
+}
+
+/** One step asked with the API key; its answer goes on as a browser's would. */
+async function runWithKey(actor: Actor, worker: string, taskId: string, message: string, config: AiConfig): Promise<void> {
+  const name = API_NAME[config.provider];
+  let answer = '';
+  try {
+    const platform = await loadProvider(config.provider);
+    for await (const piece of platform.chat(config, { system: KEY_SYSTEM, messages: [{ role: 'user', content: message }] })) answer += piece;
+    if (!answer.trim()) throw new Error(`${name} (API) answered nothing.`);
+  } catch (error) {
+    const timedOut = error instanceof Error && /timed? ?out|timeout|abort/i.test(`${error.name} ${error.message}`);
+    const reason = timedOut
+      ? `${name} (API, ${config.model}) did not answer within ${Math.round(config.timeoutMs / 60_000)} minutes. Choose a lower thinking effort or a faster model.`
+      : `${name} API key: ${error instanceof Error ? error.message : String(error)}`;
+    logger.info({ taskId, worker, provider: config.provider, model: config.model, reason }, 'Maker: a step with an API key failed');
+    if (keyProblem(error)) {
+      const task = await prisma.makerTask.findUnique({ where: { id: taskId }, select: { bidId: true, status: true } });
+      if (!task || task.status !== 'server') return;
+      // Not the application's fault: it goes back uncounted, and the computer stops until the key is fixed.
+      await giveUp(task.bidId, worker, reason, false);
+      await stopComputer(worker, reason);
+      inBackground(() => needYouResume({ worker, bidId: task.bidId, reason }));
+      return;
+    }
+    await failTask(actor, worker, taskId, { reason, unavailable: false }, 'server').catch(() => undefined);
+    return;
+  }
+  await answerTask(actor, worker, taskId, answer, 'server').catch((error) => {
+    // Given up meanwhile (it took too long, or the computer was stopped): nothing more to do.
+    if (!(error instanceof ConflictError || error instanceof NotFoundError)) throw error;
+  });
+}
+
 /** Gives up the application: handed back to the queue, counted as a failure (or not, when it was not its fault). */
 async function giveUp(bidId: string, worker: string, reason: string, counted: boolean): Promise<void> {
-  await prisma.makerTask.updateMany({ where: { bidId, worker, status: { in: ['waiting', 'taken'] } }, data: { status: 'failed', error: reason, doneAt: new Date() } });
+  await prisma.makerTask.updateMany({ where: { bidId, worker, status: { in: ['waiting', 'taken', 'server'] } }, data: { status: 'failed', error: reason, doneAt: new Date() } });
   await releaseClaim(bidId, { failed: counted, error: reason }, worker).catch(() => undefined);
   await reportWorker({ current: null });
   logger.info({ bidId, worker, reason, counted }, 'Maker: application given up');
@@ -346,14 +459,22 @@ async function nextTaskFor(
     select: { bidId: true },
   });
   for (const task of stale) await giveUp(task.bidId, worker, 'The AI page did not answer in time.', true);
+  // A step with an API key the server lost (it restarted while the AI was answering).
+  const lostOnServer = await prisma.makerTask.findMany({
+    where: { worker, status: 'server', takenAt: { lt: new Date(Date.now() - KEY_STALE_MS) } },
+    select: { bidId: true },
+  });
+  for (const task of lostOnServer) await giveUp(task.bidId, worker, 'The AI (API key) did not answer in time.', true);
 
   const held = await prisma.makerTask.findMany({ where: { worker, status: 'taken' }, orderBy: { createdAt: 'asc' } });
+  // Steps the server is asking with an API key count among "Resumes at once" too.
+  const onServer = await prisma.makerTask.count({ where: { worker, status: 'server' } });
   // One the browser lost track of (its tab or the browser was closed) is given back first; a browser
   // that sends no list (older) is working on the one it holds.
   const lost = busy ? held.find((task) => !busy.includes(task.id)) : held[0];
   if (lost) return { task: await toBrowser(lost) };
   // As many as were chosen are being made: no more until one is handed in.
-  if (held.length >= parallel) return { task: null };
+  if (held.length + onServer >= parallel) return { task: null };
 
   for (let round = 0; round < 2; round += 1) {
     const waiting = await prisma.makerTask.findFirst({ where: { worker, status: 'waiting' }, orderBy: { createdAt: 'asc' } });
@@ -378,20 +499,21 @@ async function nextTaskFor(
   return { task: null };
 }
 
-async function ownTask(worker: string, taskId: string) {
+/** `from`: the browser answers a task it was given (`taken`); the server one it asked with an API key (`server`). */
+async function ownTask(worker: string, taskId: string, from: 'taken' | 'server' = 'taken') {
   const task = await prisma.makerTask.findUnique({ where: { id: taskId } });
   if (!task || task.worker !== worker) throw new NotFoundError('No such task for this computer.');
-  if (task.status !== 'taken') throw new ConflictError('This task was already answered or given up.');
+  if (task.status !== from) throw new ConflictError('This task was already answered or given up.');
   return task;
 }
 
-/** The browser's answer to a task: the engine takes the application on to its next step. */
-export async function answerTask(actor: Actor, worker: string, taskId: string, answer: string): Promise<void> {
-  const task = await ownTask(worker, taskId);
+/** The browser's answer to a task (or the API's: `from` `server`): the engine takes the application on to its next step. */
+export async function answerTask(actor: Actor, worker: string, taskId: string, answer: string, from: 'taken' | 'server' = 'taken'): Promise<void> {
+  const task = await ownTask(worker, taskId, from);
   await prisma.makerTask.update({ where: { id: task.id }, data: { status: 'done', answer: answer.slice(0, 500_000), doneAt: new Date() } });
   await touchClaim(task.bidId, worker);
   // That AI works on this computer again: its Telegram alerts are over (the next problem is sent again).
-  inBackground(() => aiWorks(worker, task.site));
+  if (from === 'taken') inBackground(() => aiWorks(worker, task.site));
   const context = (task.context ?? {}) as TaskContext;
   const choices = await choicesFor(worker);
   const method = methodOf(context, choices);
@@ -483,8 +605,9 @@ export async function failTask(
   worker: string,
   taskId: string,
   { reason, unavailable }: { reason: string; unavailable: boolean },
+  from: 'taken' | 'server' = 'taken',
 ): Promise<void> {
-  const task = await ownTask(worker, taskId);
+  const task = await ownTask(worker, taskId, from);
   await prisma.makerTask.update({ where: { id: task.id }, data: { status: 'failed', error: reason.slice(0, 4000), doneAt: new Date() } });
   if (unavailable) {
     await giveUp(task.bidId, worker, reason, false);

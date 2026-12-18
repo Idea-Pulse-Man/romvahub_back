@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { domainOf, linkedinUrl } from './contact-text.js';
 import { PROMPT_MAX } from './proposal-text.js';
+import { STYLE_MAX } from './mail-styles.js';
 
 /** Longest job description kept: the rest is cut, so one job cannot fill the database. */
 export const MAX_DESCRIPTION = 20_000;
@@ -324,7 +325,7 @@ export const MyUpworkSchema = z.object({
 });
 // ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
 
-export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4'] as const;
+export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml'] as const;
 
 const methodModels = {
   window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
@@ -346,7 +347,8 @@ export const MethodsSchema = z.partialRecord(
 
 /** The four proposal prompts; null or "": back to the default. Step 2's default, the proposal rule, is long (2026-12-11). */
 export const PromptsSchema = z.partialRecord(
-  z.enum(['1', '2', '3', '4']),
+  // The four steps' system prompts, and the HTML email's (2026-12-17).
+  z.enum(['1', '2', '3', '4', 'html']),
   z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
 );
 
@@ -378,7 +380,44 @@ export const GenerateStepSchema = z.object({
   via,
   keyId: z.uuid().nullish(),
 });
-export const StepTextSchema = z.object({ text: z.string().max(20_000) });
+/** A step's text typed by the user, and (steps 2–4) its title, the email subject (left out: it stays). */
+export const StepTextSchema = z.object({ text: z.string().max(20_000), subject: z.string().max(300).nullish() });
+/** Run all (2026-12-17): with reference work (the default) or without. */
+export const RunAllSchema = z.object({ reference: z.boolean().optional() });
+/** This job's own system prompt for one step (the card's ✎); null: back to the user's system prompt. */
+export const JobPromptSchema = z.object({
+  step: z.number().int().min(1).max(4),
+  text: z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
+});
+/** The bidder on a job's Proposal tab: the name (null or empty: none) and the country. */
+export const BidderSchema = z.object({ name: z.string().max(80).nullable(), country: z.string().max(60).nullable() });
+export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(80) });
+
+// Proposal emails (PLAN.md §1 phase 2, 2026-12-17).
+/** An app-password mailbox: a known service, or another server (host, port, TLS). */
+export const AddMailboxSchema = z.object({
+  provider: z.enum(['gmail', 'yahoo', 'icloud', 'zoho', 'other']),
+  address: z.string().trim().min(3).max(200),
+  password: z.string().min(1).max(300),
+  host: z.string().trim().max(200).nullish(),
+  port: z.number().int().min(1).max(65535).nullish(),
+  secure: z.boolean().nullish(),
+});
+export const MailboxParamsSchema = z.object({ mailboxId: z.uuid('Not a valid mailbox id.') });
+export const OutlookConnectSchema = z.object({ returnPath: z.string().max(300).optional() });
+/** My profile → Mail: the postal address, the "no more emails" line, the ★ style (left out: it stays). */
+export const UpworkMailSettingsSchema = z.object({
+  address: z.string().max(300).nullish(),
+  optOut: z.string().max(200).nullish(),
+  defaultStyle: z.string().max(64).nullish(),
+});
+export const NoMoreEmailSchema = z.object({ email: z.string().trim().min(3).max(200) });
+export const MailStyleSchema = z.object({ name: z.string().trim().max(80), html: z.string().min(1).max(STYLE_MAX) });
+export const MailStyleChangeSchema = z.object({ name: z.string().trim().max(80).optional(), html: z.string().min(1).max(STYLE_MAX).optional() });
+export const StyleParamsSchema = z.object({ styleId: z.uuid('Not a valid style id.') });
+/** A job's HTML style (null: the user's ★ one) and who makes the HTML. */
+export const StyleChoiceSchema = z.object({ style: z.string().max(64).nullish(), by: z.enum(['romva', 'ai']).nullish() });
+export const ApplySchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.'), to: z.string().trim().min(3).max(200) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */
 export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).max(99) });
 export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });

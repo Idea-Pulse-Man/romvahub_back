@@ -84,6 +84,24 @@ describe('My API keys (both areas)', () => {
     expect(await aiConfig.resolveAiConfig(user.id)).toMatchObject({ provider: 'openai', apiKey: 'server-openai-key' });
   });
 
+  it('uses the model and effort chosen in My API keys, and a Profile’s own over them', async () => {
+    const user = await remoteUser();
+    await user.agent.put('/api/me/keys/openai').send({ key: 'sk-remote-secret-1234' }).expect(200);
+    await user.agent.put('/api/me/keys/gemini').send({ key: 'AIza-remote-secret-5678' }).expect(200);
+    await user.agent.put('/api/me/remote-ai').send({ ai: 'openai' }).expect(200);
+    await user.agent.put('/api/me/remote-ai/models/openai').send({ model: 'gpt-6.2-sol', effort: 'high' }).expect(200);
+    await user.agent.put('/api/me/remote-ai/models/openai').send({ effort: 'none' }).expect(400);
+    expect(await aiConfig.resolveAiConfig(user.id)).toMatchObject({ provider: 'openai', model: 'gpt-6.2-sol', effort: 'high' });
+
+    const profile = await prisma.profile.findUniqueOrThrow({ where: { userId: user.id } });
+    const saved = await user.agent.put(`/api/profiles/${profile.id}/ai`).send({ ai: 'gemini', models: { gemini: { effort: 'none' } } }).expect(200);
+    expect(saved.body).toMatchObject({ ai: 'gemini', models: { gemini: { model: null, effort: 'none' } } });
+    expect(await aiConfig.resolveAiConfig(user.id, profile.id)).toMatchObject({ provider: 'gemini', apiKey: 'AIza-remote-secret-5678', effort: 'none' });
+    // Only the AI from the Profile: the model and effort come from My API keys.
+    await user.agent.put(`/api/profiles/${profile.id}/ai`).send({ ai: 'openai' }).expect(200);
+    expect(await aiConfig.resolveAiConfig(user.id, profile.id)).toMatchObject({ provider: 'openai', model: 'gpt-6.2-sol', effort: 'high' });
+  });
+
   it('is closed to Profile and Upwork tokens', async () => {
     const admin = await upworkAdmin();
     const user = await upworkUser();

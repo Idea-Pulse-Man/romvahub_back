@@ -672,6 +672,23 @@ describe('each person once', () => {
     expect(read[0]).toMatchObject({ id: poster.id, name: 'Daniel Berlin', role: 'poster' });
     expect(read[0]!.contact.info?.warning ?? null).toBeNull();
   });
+
+  it('the poster "Luka" (its LinkedIn taken off as Luke Palder’s) and "Luke Palder" on that LinkedIn: one card; "Angela" stays', () => {
+    const linkedin = 'https://www.linkedin.com/in/lukepalder';
+    const takenOff = (name: string) => {
+      const card = addPeople([], [profile(name, 'poster')], 'Job page')[0]!;
+      const warning = `The LinkedIn found for ${name} (linkedin.com/in/lukepalder) is Luke Palder’s, not ${name}’s: taken off this card.`;
+      card.contact = { status: 'found', message: null, at: null, by: null, info: { ...EMPTY_CONTACT, email: 'luke@memoirghostwriting.com', warning, sources: ['ChatGPT'] } };
+      return { ...card, right: true };
+    };
+    const luke = addPeople([], [profile('Luke Palder', 'founder', { title: 'Founder and CEO', linkedin, match: 'possible' })], 'ChatGPT')[0]!;
+    const luka = takenOff('Luka');
+    const read = peopleOf(JSON.parse(JSON.stringify([luka, luke])));
+    expect(read).toHaveLength(1);
+    expect(read[0]).toMatchObject({ id: luka.id, name: 'Luke Palder', role: 'poster', linkedin, right: true });
+    expect(read[0]!.contact.info?.warning ?? null).toBeNull();
+    expect(peopleOf(JSON.parse(JSON.stringify([takenOff('Angela'), luke])))).toHaveLength(2);
+  });
 });
 
 describe('LinkedIn from the AI’s answer', () => {

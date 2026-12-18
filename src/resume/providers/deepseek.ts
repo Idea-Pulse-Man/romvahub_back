@@ -22,6 +22,16 @@ function client(apiKey: string, timeoutMs: number, maxRetries = 0): OpenAI {
 }
 
 /**
+ * The effort a user's own key chose: DeepSeek's thinking off (`none`) or on at
+ * high; nothing chosen, nothing sent (the model's own). `thinking` is
+ * DeepSeek's own field, outside OpenAI's types.
+ */
+function thinkingFor(config: AiConfig): Record<string, unknown> {
+  if (!config.effort) return {};
+  return config.effort === 'none' ? { thinking: { type: 'disabled' } } : { thinking: { type: 'enabled' }, reasoning_effort: 'high' };
+}
+
+/**
  * DeepSeek accepts OpenAI's chat API but only guarantees `json_object` mode,
  * not the schema-bound structured outputs OpenAI's `.parse` helper uses. Ask
  * for a JSON object and let `generateStructured` hold the result to the Zod
@@ -42,6 +52,7 @@ async function generate(config: AiConfig, request: StructuredRequest): Promise<u
       { role: 'user', content: request.user },
     ],
     response_format: { type: 'json_object' },
+    ...thinkingFor(config),
   });
 
   const content = completion.choices[0]?.message?.content?.trim();
@@ -66,6 +77,7 @@ async function* chat(config: AiConfig, request: ChatRequest): AsyncIterable<stri
       { role: 'system', content: request.system },
       ...request.messages.map((message) => ({ role: message.role, content: message.content })),
     ],
+    ...thinkingFor(config),
   });
 
   for await (const chunk of stream) {

@@ -18,6 +18,8 @@ const GRAPH = 'https://graph.microsoft.com/v1.0';
 
 /** Read and move mail; `offline_access` is what gives a refresh token. */
 export const MAIL_SCOPES = 'offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite';
+/** Send mail (an Upwork user's mailbox for proposal emails, 2026-12-17): the app needs the Mail.Send permission. */
+export const SEND_SCOPES = 'offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.Send';
 
 export interface MicrosoftApp {
   clientId: string;
@@ -35,13 +37,13 @@ export interface Tokens {
 /** The refresh token no longer works (revoked, expired, password changed): sign in again. */
 export class SignInExpiredError extends Error {}
 
-export function authorizeUrl(app: MicrosoftApp, state: string, loginHint?: string): string {
+export function authorizeUrl(app: MicrosoftApp, state: string, loginHint?: string, scopes = MAIL_SCOPES): string {
   const url = new URL(`${AUTHORITY}/authorize`);
   url.searchParams.set('client_id', app.clientId);
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('redirect_uri', app.redirectUri);
   url.searchParams.set('response_mode', 'query');
-  url.searchParams.set('scope', MAIL_SCOPES);
+  url.searchParams.set('scope', scopes);
   url.searchParams.set('state', state);
   // Always the account picker: the person connecting is often signed in to their own Microsoft account.
   url.searchParams.set('prompt', 'select_account');
@@ -49,14 +51,14 @@ export function authorizeUrl(app: MicrosoftApp, state: string, loginHint?: strin
   return url.toString();
 }
 
-async function tokenRequest(app: MicrosoftApp, fields: Record<string, string>): Promise<Tokens> {
+async function tokenRequest(app: MicrosoftApp, fields: Record<string, string>, scopes = MAIL_SCOPES): Promise<Tokens> {
   const response = await fetch(`${AUTHORITY}/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       client_id: app.clientId,
       client_secret: app.clientSecret,
-      scope: MAIL_SCOPES,
+      scope: scopes,
       ...fields,
     }),
     signal: AbortSignal.timeout(20_000),
@@ -77,12 +79,12 @@ async function tokenRequest(app: MicrosoftApp, fields: Record<string, string>): 
   };
 }
 
-export function tokensFromCode(app: MicrosoftApp, code: string): Promise<Tokens> {
-  return tokenRequest(app, { grant_type: 'authorization_code', code, redirect_uri: app.redirectUri });
+export function tokensFromCode(app: MicrosoftApp, code: string, scopes = MAIL_SCOPES): Promise<Tokens> {
+  return tokenRequest(app, { grant_type: 'authorization_code', code, redirect_uri: app.redirectUri }, scopes);
 }
 
-export function tokensFromRefresh(app: MicrosoftApp, refreshToken: string): Promise<Tokens> {
-  return tokenRequest(app, { grant_type: 'refresh_token', refresh_token: refreshToken });
+export function tokensFromRefresh(app: MicrosoftApp, refreshToken: string, scopes = MAIL_SCOPES): Promise<Tokens> {
+  return tokenRequest(app, { grant_type: 'refresh_token', refresh_token: refreshToken }, scopes);
 }
 
 async function graph<T>(accessToken: string, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -183,6 +185,21 @@ export async function folderId(accessToken: string, name: string): Promise<strin
   }
   const made = await graph<Folder>(accessToken, '/me/mailFolders', { method: 'POST', body: { displayName: name } });
   return made.id;
+}
+
+/** Sends an HTML email from the signed-in mailbox (kept in its Sent Items). Graph sends it under the account's own name. */
+export async function sendMail(accessToken: string, mail: { to: string; subject: string; html: string }): Promise<void> {
+  await graph(accessToken, '/me/sendMail', {
+    method: 'POST',
+    body: {
+      message: {
+        subject: mail.subject,
+        body: { contentType: 'HTML', content: mail.html },
+        toRecipients: [{ emailAddress: { address: mail.to } }],
+      },
+      saveToSentItems: true,
+    },
+  });
 }
 
 export async function moveMessage(accessToken: string, messageId: string, destinationId: string): Promise<void> {

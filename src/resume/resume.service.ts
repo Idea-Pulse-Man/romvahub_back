@@ -57,6 +57,7 @@ export async function generateResume(
     system: buildSystemPrompt(systemPrompt),
     user: buildUserPrompt({ ...input, jobDescription: markdown || input.jobDescription }),
     userId,
+    ...(input.profileId ? { profileId: input.profileId } : {}),
   });
 
   return { document: value, provider, model };

@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
 import { EMPTY_CONTACT, companyInTitle, domainOf, isGenericEmail, otherCompanyEmail, plainSentence, rootDomain, squash, withAll, type EmailContext, type UpworkContact } from './contact-text.js';
-import { nameInAddress, nameParts } from './person-name.js';
+import { nameInAddress, nameParts, nearFirstName, sameFirstName } from './person-name.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 import { english } from './translate.js';
 
@@ -385,17 +385,31 @@ const wordsWithin = (a: string, b: string) => {
 };
 
 /**
- * The same LinkedIn on two cards, saved on the card or found by a contact search, whose names fit it and
- * each other (real job, 2026-12-09: the poster "Cameron" and ChatGPT's "Darnell Cameron", both with
+ * A first name spelled one letter apart, a short form or a nickname, with the same last name or one card's first
+ * name alone (real job, 2026-12-17: the poster "Luka" and ChatGPT's "Luke Palder", "I think same person").
+ */
+const nearNames = (a: string, b: string) => {
+  if (!sameFirstName(a, b) && !nearFirstName(a, b)) return false;
+  const [x, y] = [nameParts(a), nameParts(b)];
+  return !x.last || !y.last || squash(x.last) === squash(y.last);
+};
+
+/** The LinkedIn `oneLinkedinEach` took off this card, as its warning says ("…found for Luka (linkedin.com/in/lukepalder) is…"). */
+const takenOffSlug = (person: UpworkPerson) =>
+  /^The LinkedIn found for .+? \(linkedin\.com\/in\/([^)\s]+)\) is /.exec(person.contact.info?.warning ?? '')?.[1] ?? null;
+
+/**
+ * The same LinkedIn on two cards, saved on the card or found by a contact search (or taken off it before), whose
+ * names fit it and each other (real job, 2026-12-09: the poster "Cameron" and ChatGPT's "Darnell Cameron", both with
  * linkedin.com/in/darnellcameron, shown as two cards): one person.
  */
 const sameLinkedinCard = (a: UpworkPerson, b: UpworkPerson) => {
   const slugOf = (person: UpworkPerson) => {
     const url = person.linkedin ?? person.contact.info?.linkedin ?? null;
-    return url ? linkedinSlug(url) : null;
+    return url ? linkedinSlug(url) : takenOffSlug(person);
   };
   const slug = slugOf(a);
-  if (!slug || slug !== slugOf(b) || !wordsWithin(a.name, b.name)) return false;
+  if (!slug || slug !== slugOf(b) || !(wordsWithin(a.name, b.name) || nearNames(a.name, b.name))) return false;
   // Every name word in the address ("darnellcameron"): never "Jane Cameron" on Darnell's LinkedIn.
   const address = squash(slug);
   const words = nameWords(fuller(a.name, b.name)).map(squash).filter((word) => word.length >= 2);
@@ -422,6 +436,10 @@ export function onceEach(people: UpworkPerson[]): UpworkPerson[] {
     }
     const name = known.name;
     mergeInto(known, person);
+    // "…taken off this card" goes once the card is one with the LinkedIn's owner.
+    const info = known.contact.info;
+    const slug = takenOffSlug(known);
+    if (info && slug && [known.linkedin, info.linkedin].some((url) => url && linkedinSlug(url) === slug)) info.warning = null;
     // A fuller name from a possible card ("Darnell Cameron" for the poster "Cameron") is itself only possible.
     if (!byName && known.name !== name && person.match === 'possible') {
       known.match = 'possible';

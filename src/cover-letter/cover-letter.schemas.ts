@@ -21,6 +21,8 @@ export const GenerateCoverLetterSchema = z.object({
   resume: ResumePayloadSchema,
   /** Whose prompts write it — see `GenerateResumeSchema`. */
   userId: z.uuid('Not a valid account id.').optional(),
+  /** The application's Profile: its own AI, model and effort — see `GenerateResumeSchema`. */
+  profileId: z.uuid('Not a valid profile id.').optional(),
 });
 
 export type GenerateCoverLetterInput = z.infer<typeof GenerateCoverLetterSchema>;

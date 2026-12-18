@@ -412,7 +412,7 @@ export async function generate(actor: Actor, profileId: string, input: { provide
   if (!rest.length) return { copied, generated: 0, left: 0, provider };
 
   // 2. AI writes the rest from the Profile's details: with an API key here, else in betaR's browser tab.
-  const config = provider === 'grok' ? null : await resolveAiConfigFor(provider, keyOwner(actor));
+  const config = provider === 'grok' ? null : await resolveAiConfigFor(provider, keyOwner(actor), { profileId });
   const facts = await factsFor(profileId);
   if (!config) return queueForTab(actor, profileId, provider, rest, facts, copied);
 

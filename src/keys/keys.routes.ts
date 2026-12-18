@@ -1,10 +1,14 @@
 import { Router, type Request, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { currentUserId, requireAuth } from '../auth/require-auth.js';
-import { ForbiddenError, NotFoundError } from '../http/errors.js';
+import { BadRequestError, ForbiddenError, NotFoundError } from '../http/errors.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import { prisma } from '../prisma.js';
 import { AI_PROVIDERS } from '../resume/providers/index.js';
+import { remoteDefaultModels, serverAiProvider } from '../ai-config/ai-config.service.js';
+import { REMOTE_EFFORT_CHOICES, isModelId, remotePicks, withRemotePick } from '../ai-config/remote-models.js';
+import { modelsForUser } from '../ai/key-models.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import * as keys from '../upwork/service-keys.js';
 import { KEY_SERVICE_VALUES } from '../upwork/upwork.schemas.js';
 import {
@@ -36,6 +40,8 @@ import {
  *   POST   /api/me/keys/:service/refresh?keyId=  reads its credits again
  *   PUT    /api/me/key-choices/:service     { keyId | null } the key used for this service
  *   PUT    /api/me/remote-ai                { ai | null } the AI of romva's Resumes for this user
+ *   GET    /api/me/remote-ai/models/:ai     the models the user's key for that AI can use (else the default)
+ *   PUT    /api/me/remote-ai/models/:ai     { model?, effort? } (null: the default) that AI's model and effort
  *   GET    /api/me/usable-keys?area=&service=  the keys a search may pick (own, provided, users')
  *
  *   GET    /api/admin/keys                  the users this admin controls, with their keys
@@ -75,6 +81,11 @@ const ShareBody = z
 export const KeyIdQuery = z.object({ keyId: z.uuid('Not a valid key id.').optional() });
 const ChoiceBody = z.object({ keyId: z.uuid().nullable() });
 const RemoteAiBody = z.object({ ai: z.enum(AI_PROVIDERS).nullable() });
+const RemoteAiParams = z.object({ ai: z.enum(AI_PROVIDERS) });
+const RemoteModelBody = z.object({
+  model: z.string().refine(isModelId, 'Not a model id.').nullable().optional(),
+  effort: z.enum(['none', 'low', 'medium', 'high']).nullable().optional(),
+});
 const UsableQuery = z.object({ area: z.enum(['remote', 'upwork']), service: z.enum(KEY_SERVICE_VALUES).optional() });
 
 type Service = keys.KeyService;
@@ -86,7 +97,7 @@ async function myKeys(userId: string) {
     usableKeys(userId, 'remote'),
     usableKeys(userId, 'upwork'),
     choicesView(userId),
-    prisma.user.findUnique({ where: { id: userId }, select: { remoteAi: true } }),
+    prisma.user.findUnique({ where: { id: userId }, select: { remoteAi: true, remoteAiModels: true } }),
   ]);
   return {
     keys: own,
@@ -94,6 +105,11 @@ async function myKeys(userId: string) {
     choices,
     shareChoices: person ? shareChoices(person) : ['me'],
     remoteAi: row?.remoteAi ?? null,
+    // The model and effort of the user's own key, per AI (null: the default), for every Profile without its own.
+    remoteModels: remotePicks(row?.remoteAiModels),
+    remoteDefaults: await remoteDefaultModels(),
+    remoteEfforts: REMOTE_EFFORT_CHOICES,
+    serverAi: await serverAiProvider(),
     areas: { remote: person?.remote ?? 'none', upwork: person?.upwork ?? 'none' },
   };
 }
@@ -136,6 +152,24 @@ meKeysRouter.put('/remote-ai', validate({ body: RemoteAiBody }), async (req, res
   const { ai } = (req as ValidatedRequest<z.infer<typeof RemoteAiBody>>).valid.body;
   await prisma.user.update({ where: { id: currentUserId(req) }, data: { remoteAi: ai } });
   res.json({ remoteAi: ai });
+});
+
+meKeysRouter.get('/remote-ai/models/:ai', validate({ params: RemoteAiParams }), async (req, res) => {
+  const { ai } = (req as ValidatedRequest<unknown, z.infer<typeof RemoteAiParams>>).valid.params;
+  const defaults = await remoteDefaultModels();
+  res.json({ ai, ...(await modelsForUser(currentUserId(req), 'remote', ai, [defaults[ai]])) });
+});
+
+meKeysRouter.put('/remote-ai/models/:ai', validate({ params: RemoteAiParams, body: RemoteModelBody }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof RemoteModelBody>, z.infer<typeof RemoteAiParams>>;
+  const { ai } = valid.params;
+  const { effort } = valid.body;
+  if (effort && !REMOTE_EFFORT_CHOICES[ai].includes(effort)) throw new BadRequestError(`${ai} takes no "${effort}" effort.`);
+  const userId = currentUserId(req);
+  const row = await prisma.user.findUnique({ where: { id: userId }, select: { remoteAiModels: true } });
+  const next = withRemotePick(row?.remoteAiModels, ai, valid.body);
+  await prisma.user.update({ where: { id: userId }, data: { remoteAiModels: next as unknown as Prisma.InputJsonValue } });
+  res.json({ remoteModels: remotePicks(next) });
 });
 
 meKeysRouter.get('/usable-keys', validate({ query: UsableQuery }), async (req, res) => {

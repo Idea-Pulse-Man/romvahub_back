@@ -15,10 +15,19 @@ import { ServiceUnavailableError } from '../../http/errors.js';
 export const AI_PROVIDERS = ['openai', 'anthropic', 'gemini', 'deepseek'] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
 
+/** How hard the AI thinks before answering: `none` is thinking off (Gemini's own minimum, DeepSeek's off). */
+export type AiEffort = 'none' | 'low' | 'medium' | 'high';
+
 export interface AiConfig {
   provider: AiProvider;
   apiKey: string;
   model: string;
+  /**
+   * The effort the user chose for their own key (Remote → Preferences → My API
+   * keys). Left out: what romva sent before (OpenAI's reasoning models low,
+   * the others the AI's own default).
+   */
+  effort?: AiEffort;
   /**
    * How long the platform gets before the call is abandoned.
    *

@@ -123,7 +123,7 @@ export async function createBid(
 export async function keyOn(
   userId: string,
   site: 'chatgpt' | 'gemini' | 'claude' | 'deepseek' | 'grok',
-  methods: Array<'quickFind' | 'quickFindBackup' | 'findPeople' | 'contactAi' | 'proposal1' | 'proposal2' | 'proposal3' | 'proposal4'>,
+  methods: Array<'quickFind' | 'quickFindBackup' | 'findPeople' | 'contactAi' | 'proposal1' | 'proposal2' | 'proposal3' | 'proposal4' | 'proposalHtml'>,
 ): Promise<void> {
   const { saveMethods } = await import('../src/upwork/methods.js');
   await saveMethods(userId, Object.fromEntries(methods.map((method) => [method, { site, via: 'key' as const }])));

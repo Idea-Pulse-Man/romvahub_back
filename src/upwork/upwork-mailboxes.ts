@@ -1,0 +1,329 @@
+/**
+ * The mailboxes an Upwork user sends proposal emails from (PLAN.md §1 part D, 2026-12-17), on My profile → Mail
+ * or from the Proposal tab's Apply ▾:
+ *
+ *   - **App password** (SMTP): Gmail, Yahoo, iCloud, Zoho, or another server (host and port). The login is
+ *     checked before the mailbox is saved, so a wrong password shows at once, not at Apply.
+ *   - **Outlook**: the Microsoft sign-in romva already has for the Profiles' Outlook (the same app and redirect),
+ *     with the Mail.Send permission. Graph sends the email under the account's own name.
+ *
+ * The password or refresh token is kept encrypted (`crypto/secret-box.ts`) and never sent back to the page.
+ * `mailSenders` is how a mail goes out; tests swap it, so they never reach a real server.
+ */
+import nodemailer from 'nodemailer';
+import { decryptSecret, encryptSecret } from '../crypto/secret-box.js';
+import { BadRequestError, NotFoundError, ServiceUnavailableError } from '../http/errors.js';
+import { logger } from '../logger.js';
+import { prisma } from '../prisma.js';
+import * as graph from '../mail/graph.js';
+import { microsoftApp, safeOrigin } from '../mail/mail.service.js';
+import { signState, type OAuthState } from '../mail/oauth-state.js';
+
+/** The app-password services romva knows the server of. */
+export const SMTP_PROVIDERS = {
+  gmail: { name: 'Gmail', host: 'smtp.gmail.com', port: 465, secure: true },
+  yahoo: { name: 'Yahoo', host: 'smtp.mail.yahoo.com', port: 465, secure: true },
+  icloud: { name: 'iCloud', host: 'smtp.mail.me.com', port: 587, secure: false },
+  zoho: { name: 'Zoho', host: 'smtp.zoho.com', port: 465, secure: true },
+} as const;
+export type SmtpProvider = keyof typeof SMTP_PROVIDERS | 'other';
+export const SMTP_PROVIDER_VALUES = ['gmail', 'yahoo', 'icloud', 'zoho', 'other'] as const;
+
+const PROVIDER_NAMES: Record<string, string> = { gmail: 'Gmail', yahoo: 'Yahoo', icloud: 'iCloud', zoho: 'Zoho', other: 'Your mail server', outlook: 'Outlook' };
+
+export interface MailboxView {
+  id: string;
+  kind: 'smtp' | 'outlook';
+  provider: string;
+  address: string;
+  fromName: string | null;
+  isDefault: boolean;
+  /** Why the last send or test failed (null: it worked). */
+  lastError: string | null;
+  lastUsedAt: string | null;
+  smtpHost: string | null;
+}
+
+export interface OutgoingMail {
+  from: { name: string | null; address: string };
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+  /** The List-Unsubscribe header (mailto); Graph cannot set it. */
+  listUnsubscribe?: string;
+}
+
+interface SmtpLogin {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+}
+
+const transportOf = (login: SmtpLogin) =>
+  nodemailer.createTransport({
+    host: login.host,
+    port: login.port,
+    secure: login.secure,
+    requireTLS: !login.secure,
+    auth: { user: login.user, pass: login.pass },
+    connectionTimeout: 20_000,
+    greetingTimeout: 20_000,
+    socketTimeout: 60_000,
+  });
+
+/** How a mail goes out (tests swap these). */
+export const mailSenders = {
+  /** Logs in to the SMTP server, sends nothing. */
+  smtpCheck: async (login: SmtpLogin): Promise<void> => {
+    const transport = transportOf(login);
+    try {
+      await transport.verify();
+    } finally {
+      transport.close();
+    }
+  },
+  smtp: async (login: SmtpLogin, mail: OutgoingMail): Promise<{ messageId: string | null }> => {
+    const transport = transportOf(login);
+    try {
+      const info = await transport.sendMail({
+        from: mail.from.name ? { name: mail.from.name, address: mail.from.address } : mail.from.address,
+        to: mail.to,
+        subject: mail.subject,
+        html: mail.html,
+        text: mail.text,
+        ...(mail.listUnsubscribe ? { headers: { 'List-Unsubscribe': mail.listUnsubscribe } } : {}),
+      });
+      return { messageId: typeof info.messageId === 'string' ? info.messageId : null };
+    } finally {
+      transport.close();
+    }
+  },
+  outlook: async (accessToken: string, mail: OutgoingMail): Promise<{ messageId: string | null }> => {
+    await graph.sendMail(accessToken, { to: mail.to, subject: mail.subject, html: mail.html });
+    return { messageId: null };
+  },
+};
+
+type MailboxRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkMailbox.findUnique>>>;
+
+const viewOf = (row: MailboxRow): MailboxView => ({
+  id: row.id,
+  kind: row.kind === 'outlook' ? 'outlook' : 'smtp',
+  provider: row.provider,
+  address: row.address,
+  fromName: row.fromName,
+  isDefault: row.isDefault,
+  lastError: row.lastError,
+  lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+  smtpHost: row.kind === 'smtp' ? row.smtpHost : null,
+});
+
+const EMAIL = /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;]+$/;
+export const isEmail = (value: string) => EMAIL.test(value.trim());
+
+/** The user's mailboxes, the ★ one first, then the newest. */
+export async function listMailboxes(userId: string): Promise<MailboxView[]> {
+  const rows = await prisma.upworkMailbox.findMany({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] });
+  return rows.map(viewOf);
+}
+
+/** One of the user's own mailboxes (another user's is "not found"). */
+async function ownMailbox(userId: string, id: string): Promise<MailboxRow> {
+  const row = await prisma.upworkMailbox.findUnique({ where: { id } });
+  if (!row || row.userId !== userId) throw new NotFoundError('No such mailbox on your account.');
+  return row;
+}
+
+/** What an SMTP server's refusal means, in a line. */
+function smtpReason(error: unknown): string {
+  const e = error as { code?: string; responseCode?: number; response?: string; message?: string };
+  if (e?.code === 'EAUTH' || e?.responseCode === 535 || e?.responseCode === 534) return 'the address or the app password was refused';
+  if (e?.code === 'ETIMEDOUT' || e?.code === 'ECONNECTION' || e?.code === 'ESOCKET' || e?.code === 'EDNS') return 'the mail server could not be reached';
+  const text = String(e?.response ?? e?.message ?? 'the server said no').replace(/\s+/g, ' ').trim();
+  return text.slice(0, 200);
+}
+
+const HINTS: Record<string, string> = {
+  gmail: 'Gmail needs 2-Step Verification on, then Google Account → Security → App passwords.',
+  yahoo: 'Yahoo: Account security → Generate app password.',
+  icloud: 'iCloud: appleid.apple.com → Sign-In and Security → App-Specific Passwords.',
+  zoho: 'Zoho: an app-specific password when 2-factor sign-in is on.',
+  other: 'Check the server, the port and the password.',
+};
+
+const loginOf = (row: MailboxRow): SmtpLogin => {
+  const pass = decryptSecret(row.secret);
+  if (!pass || !row.smtpHost || !row.smtpPort) throw new BadRequestError(`${row.address}: add the mailbox again (its password could not be read).`);
+  return { host: row.smtpHost, port: row.smtpPort, secure: row.smtpSecure ?? row.smtpPort === 465, user: row.address, pass };
+};
+
+/**
+ * Adds (or updates) an app-password mailbox. The login is checked first: a wrong password is said now.
+ * The first mailbox is the ★ one.
+ */
+export async function addSmtpMailbox(
+  userId: string,
+  input: { provider: SmtpProvider; address: string; password: string; host?: string | null; port?: number | null; secure?: boolean | null },
+): Promise<MailboxView[]> {
+  const address = input.address.trim().toLowerCase();
+  if (!isEmail(address)) throw new BadRequestError('That is not an email address.');
+  const preset = input.provider === 'other' ? null : SMTP_PROVIDERS[input.provider];
+  const host = preset?.host ?? input.host?.trim() ?? '';
+  const port = preset?.port ?? input.port ?? 0;
+  const secure = preset?.secure ?? (typeof input.secure === 'boolean' ? input.secure : port === 465);
+  if (!host || !port) throw new BadRequestError('Give the mail server (SMTP) and its port.');
+  // Gmail shows its app passwords in groups of four: "abcd efgh ijkl mnop".
+  const pass = input.provider === 'gmail' ? input.password.replace(/\s+/g, '') : input.password.trim();
+  if (!pass) throw new BadRequestError('Give the app password.');
+  try {
+    await mailSenders.smtpCheck({ host, port, secure, user: address, pass });
+  } catch (error) {
+    throw new BadRequestError(`${PROVIDER_NAMES[input.provider] ?? 'The server'}: ${smtpReason(error)}. ${HINTS[input.provider] ?? ''}`.trim());
+  }
+  const any = await prisma.upworkMailbox.count({ where: { userId } });
+  const data = { provider: input.provider, smtpHost: host, smtpPort: port, smtpSecure: secure, secret: encryptSecret(pass), lastError: null };
+  await prisma.upworkMailbox.upsert({
+    where: { userId_kind_address: { userId, kind: 'smtp', address } },
+    create: { userId, kind: 'smtp', address, ...data, isDefault: any === 0 },
+    update: data,
+  });
+  return listMailboxes(userId);
+}
+
+export async function setDefaultMailbox(userId: string, id: string): Promise<MailboxView[]> {
+  await ownMailbox(userId, id);
+  await prisma.$transaction([
+    prisma.upworkMailbox.updateMany({ where: { userId, isDefault: true }, data: { isDefault: false } }),
+    prisma.upworkMailbox.update({ where: { id }, data: { isDefault: true } }),
+  ]);
+  return listMailboxes(userId);
+}
+
+/** Removes a mailbox (the emails it sent stay listed); the ★ goes to the newest one left. */
+export async function removeMailbox(userId: string, id: string): Promise<MailboxView[]> {
+  const row = await ownMailbox(userId, id);
+  accessCache.delete(id);
+  await prisma.upworkMailbox.delete({ where: { id } });
+  if (row.isDefault) {
+    const next = await prisma.upworkMailbox.findFirst({ where: { userId }, orderBy: { createdAt: 'desc' } });
+    if (next) await prisma.upworkMailbox.update({ where: { id: next.id }, data: { isDefault: true } });
+  }
+  return listMailboxes(userId);
+}
+
+// ------------------------------------------------------------------ Outlook (Microsoft sign-in, Mail.Send)
+
+async function requireApp(): Promise<graph.MicrosoftApp> {
+  const app = await microsoftApp();
+  if (!app) throw new ServiceUnavailableError('Outlook is not set up yet: an admin must save the Microsoft app (Client ID and secret) in Edit Profile → Email.');
+  return app;
+}
+
+const accessCache = new Map<string, graph.Tokens>();
+
+/** A fresh access token for an Outlook mailbox; Microsoft's newer refresh token is kept. */
+async function outlookAccess(row: MailboxRow): Promise<string> {
+  const cached = accessCache.get(row.id);
+  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.accessToken;
+  const refresh = decryptSecret(row.secret);
+  if (!refresh) throw new BadRequestError(`${row.address}: sign in to Outlook again (My profile → Mail).`);
+  try {
+    const tokens = await graph.tokensFromRefresh(await requireApp(), refresh, graph.SEND_SCOPES);
+    accessCache.set(row.id, tokens);
+    if (tokens.refreshToken && tokens.refreshToken !== refresh) {
+      await prisma.upworkMailbox.update({ where: { id: row.id }, data: { secret: encryptSecret(tokens.refreshToken) } });
+    }
+    return tokens.accessToken;
+  } catch (error) {
+    if (error instanceof graph.SignInExpiredError) throw new BadRequestError(`${row.address}: the Outlook sign-in expired. Sign in again on My profile → Mail.`);
+    throw error;
+  }
+}
+
+/** The Microsoft sign-in for a mailbox to send from: its link (the page opens it). */
+export async function outlookConnectUrl(userId: string, origin: string | undefined, returnPath: string | undefined): Promise<{ url: string }> {
+  const app = await requireApp();
+  const state = signState({
+    kind: 'upwork',
+    profileId: '',
+    userId,
+    origin: safeOrigin(origin),
+    returnPath: returnPath && /^\/[^/\\]/.test(returnPath) ? returnPath : '/upwork/profile/mail',
+  });
+  return { url: graph.authorizeUrl(app, state, undefined, graph.SEND_SCOPES) };
+}
+
+/** Microsoft's redirect back (`mail.service.ts` hands it here): the mailbox saved. Answers where to send the browser. */
+export async function finishOutlookConnect(state: OAuthState, query: Record<string, unknown>): Promise<string> {
+  const back = (outcome: string, message = '') =>
+    `${state.origin}${state.returnPath}${state.returnPath.includes('?') ? '&' : '?'}mail=${outcome}${message ? `&message=${encodeURIComponent(message)}` : ''}`;
+  if (query.error) return back('error', String(query.error_description ?? query.error).split(/\r?\n/)[0]!.slice(0, 300));
+  const code = String(query.code ?? '');
+  if (!code) return back('error', 'Microsoft sent no sign-in code.');
+  try {
+    const tokens = await graph.tokensFromCode(await requireApp(), code, graph.SEND_SCOPES);
+    if (!tokens.refreshToken) return back('error', 'Microsoft gave no lasting sign-in (offline access). Try again.');
+    const who = await graph.me(tokens.accessToken);
+    const address = who.address.trim().toLowerCase();
+    if (!address) return back('error', 'Microsoft did not say the mailbox’s address.');
+    const any = await prisma.upworkMailbox.count({ where: { userId: state.userId } });
+    const data = { provider: 'outlook', fromName: who.displayName || null, secret: encryptSecret(tokens.refreshToken), lastError: null };
+    const row = await prisma.upworkMailbox.upsert({
+      where: { userId_kind_address: { userId: state.userId, kind: 'outlook', address } },
+      create: { userId: state.userId, kind: 'outlook', address, ...data, isDefault: any === 0 },
+      update: data,
+    });
+    accessCache.set(row.id, tokens);
+    logger.info({ userId: state.userId, address }, 'Upwork mail: Outlook connected');
+    return back('connected');
+  } catch (error) {
+    logger.warn({ err: error, userId: state.userId }, 'Upwork mail: connecting Outlook failed');
+    return back('error', error instanceof Error ? error.message : 'Connecting failed.');
+  }
+}
+
+// ------------------------------------------------------------------ sending
+
+/**
+ * Sends one email from the user's mailbox; the mailbox notes when, or why it failed. `unsubscribe`: a
+ * List-Unsubscribe header to the mailbox itself (the US cold-email style; Graph cannot set it).
+ */
+export async function sendFrom(
+  userId: string,
+  mailboxId: string,
+  mail: Omit<OutgoingMail, 'from' | 'listUnsubscribe'> & { fromName: string | null; unsubscribe?: boolean },
+) {
+  const row = await ownMailbox(userId, mailboxId);
+  const { fromName, unsubscribe, ...rest } = mail;
+  const outgoing: OutgoingMail = {
+    ...rest,
+    from: { name: fromName ?? row.fromName, address: row.address },
+    ...(unsubscribe ? { listUnsubscribe: `<mailto:${row.address}?subject=unsubscribe>` } : {}),
+  };
+  try {
+    const sent =
+      row.kind === 'outlook' ? await mailSenders.outlook(await outlookAccess(row), outgoing) : await mailSenders.smtp(loginOf(row), outgoing);
+    await prisma.upworkMailbox.update({ where: { id: row.id }, data: { lastUsedAt: new Date(), lastError: null } });
+    return { ...sent, from: row.address, mailboxId: row.id };
+  } catch (error) {
+    const reason = error instanceof BadRequestError ? error.message : row.kind === 'outlook' ? (error instanceof Error ? error.message : 'Outlook did not send it.') : smtpReason(error);
+    await prisma.upworkMailbox.update({ where: { id: row.id }, data: { lastError: reason.slice(0, 300) } }).catch(() => undefined);
+    throw new BadRequestError(`Not sent from ${row.address}: ${reason}.`.replace(/\.\.$/, '.'));
+  }
+}
+
+/** Test: a short email to the mailbox itself. */
+export async function testMailbox(userId: string, id: string): Promise<MailboxView[]> {
+  const row = await ownMailbox(userId, id);
+  await sendFrom(userId, id, {
+    fromName: null,
+    to: row.address,
+    subject: 'romva: this mailbox can send',
+    text: 'romva sent this test from My profile → Mail. Proposal emails go out from this mailbox.',
+    html: '<p>romva sent this test from My profile → Mail. Proposal emails go out from this mailbox.</p>',
+  });
+  return listMailboxes(userId);
+}

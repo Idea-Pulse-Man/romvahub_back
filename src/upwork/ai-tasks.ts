@@ -38,6 +38,8 @@ const targetOf = (task: TaskRow) => ({ jobId: task.jobId, personId: task.personI
 
 /** The method a task runs for (its AI's models on My profile → AI per method). */
 export function methodOfTask(task: Pick<TaskRow, 'kind' | 'level' | 'step'>): Method {
+  // Step 5 is the HTML email of the HTML Style tab's AI option (2026-12-17).
+  if (task.kind === 'proposal' && task.step === 5) return 'proposalHtml';
   if (task.kind === 'proposal') return stepMethod((task.step ?? 1) as ProposalStep);
   if (task.kind === 'contact') return 'contactAi';
   return task.level === 'light' ? 'quickFind' : 'findPeople';

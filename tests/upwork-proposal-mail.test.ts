@@ -1,0 +1,137 @@
+/**
+ * The proposal by email (PLAN.md §1 phase 2): the HTML styles and the US cold-email footer, Apply from a mailbox
+ * to an email found for the job, and the AI's HTML (step 5). No real mail server: `mailSenders` is faked.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encryptSecret } from '../src/crypto/secret-box.js';
+import { prisma } from '../src/prisma.js';
+import { providers, type Turn } from '../src/ai/web-search/index.js';
+import { BUILTIN_STYLES, fillStyle, withFooter, type EmailParts } from '../src/upwork/mail-styles.js';
+import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { createUser, keyOn, type TestUser } from './helpers.js';
+
+const PARTS: EmailParts = {
+  subject: 'A <dashboard> in 2 weeks',
+  letter: 'Hi Justin,\n\nSee https://example.com/demo.\nThanks.\n\nBest Regards',
+  bidder: 'Alex Smith',
+  bidderCountry: 'Poland',
+  client: 'Justin',
+  clientLocation: 'Atlanta, United States',
+  address: '12 Main St, Austin, TX 78701',
+  optOut: 'Not interested? Reply "no" and I won\'t email you again.',
+};
+
+describe('HTML styles and the US cold-email footer', () => {
+  it('fills the places, keeps the letter and always adds the footer', () => {
+    const html = fillStyle(BUILTIN_STYLES.find((style) => style.key === 'simple-card')!.html, PARTS);
+    expect(html).toContain('A &lt;dashboard&gt; in 2 weeks');
+    expect(html).toContain('<a href="https://example.com/demo" style="color:#1a56db;">https://example.com/demo</a>.<br>Thanks.');
+    expect(html).toContain('12 Main St, Austin, TX 78701');
+    expect(html).not.toMatch(/\{\{\s*\w+\s*\}\}/);
+    // A style without places: the letter, then the footer, before </body>.
+    const bare = fillStyle('<html><body><h1>Mine</h1></body></html>', PARTS);
+    expect(bare.indexOf('<h1>Mine</h1>')).toBeLessThan(bare.indexOf('Hi Justin,'));
+    expect(bare.indexOf('Hi Justin,')).toBeLessThan(bare.indexOf('data-romva-footer'));
+    // The AI's HTML gets the footer too.
+    expect(withFooter('<html><body><p>Styled.</p></body></html>', PARTS)).toMatch(/<p>Styled\.<\/p><div data-romva-footer="1"[^>]*>Alex Smith, Poland<br>12 Main St/);
+  });
+});
+
+describe('Apply and the AI’s HTML', () => {
+  let user: TestUser;
+  let sent: OutgoingMail[];
+  const original = { ...mailSenders };
+
+  beforeEach(async () => {
+    user = await createUser();
+    await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: 'USER' } });
+    await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
+    sent = [];
+    mailSenders.smtpCheck = async () => undefined;
+    mailSenders.smtp = async (_login, mail) => {
+      sent.push(mail);
+      return { messageId: '<m1@test>' };
+    };
+  });
+  afterEach(() => {
+    Object.assign(mailSenders, original);
+    delete providers.chatgpt;
+    vi.restoreAllMocks();
+  });
+
+  /** A job with the client's email, a letter with its title on step 2, and a bidder. */
+  async function readyJob(): Promise<string> {
+    const job = { upworkId: `~03${Date.now()}`, url: `https://www.upwork.com/jobs/~03${Date.now()}`, title: 'Dashboard', description: 'A React dashboard.', clientName: 'Justin', clientCity: 'Atlanta', clientCountry: 'United States' };
+    const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job] }).expect(200)).body.jobs[0].id as string;
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Justin', email: 'justin@acme.com' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Hi Justin,\n\nI can build it.\n\nBest Regards', subject: 'Your sales dashboard' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland' }).expect(200);
+    return id;
+  }
+  const emailOf = async (id: string) => (await user.agent.get(`/api/upwork/jobs/${id}/proposal/email`).expect(200)).body;
+
+  it('sends the final letter from a mailbox in the US cold-email style, marks the job Applied, never to "No more emails"', async () => {
+    const id = await readyJob();
+    let email = await emailOf(id);
+    expect(email.emails).toEqual(['justin@acme.com']);
+    expect(email.problems).toEqual(['Add your postal address on My profile → Mail (every email carries it).', 'Add a mailbox to send from.']);
+
+    const boxes = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'Alex@Gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes;
+    expect(boxes).toMatchObject([{ address: 'alex@gmail.com', kind: 'smtp', provider: 'gmail', isDefault: true }]);
+    expect(JSON.stringify(boxes)).not.toContain('abcd');
+    await user.agent.put('/api/upwork/me/mail').send({ address: '12 Main St, Austin, TX 78701' }).expect(200);
+
+    email = (await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: boxes[0].id, to: 'justin@acme.com' }).expect(200)).body;
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      to: 'justin@acme.com',
+      subject: 'Your sales dashboard',
+      from: { name: 'Alex Smith', address: 'alex@gmail.com' },
+      listUnsubscribe: '<mailto:alex@gmail.com?subject=unsubscribe>',
+    });
+    expect(sent[0]!.html).toContain('I can build it.');
+    expect(sent[0]!.html).toContain('12 Main St, Austin, TX 78701');
+    expect(sent[0]!.text).toContain('Alex Smith, Poland');
+    expect(email.sent).toMatchObject([{ to: 'justin@acme.com', from: 'alex@gmail.com', subject: 'Your sales dashboard' }]);
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).toBe('applied');
+
+    // Only an email found for the job, and never one marked "No more emails".
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: boxes[0].id, to: 'someone@else.com' }).expect(400);
+    await user.agent.post('/api/upwork/me/no-more-emails').send({ email: 'justin@acme.com' }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: boxes[0].id, to: 'justin@acme.com' }).expect(400);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('the AI’s HTML (step 5) on a key: the footer added; out of date when the letter changes; romva’s free HTML again', async () => {
+    const asked: Turn[][] = [];
+    providers.chatgpt = {
+      ask: async (_key, turns) => {
+        asked.push(turns);
+        return '===BEGIN===\n```html\n<html><body><p>Hi Justin, styled.</p></body></html>\n```\n===END===';
+      },
+      check: async () => ({}),
+    };
+    await prisma.userServiceKey.create({ data: { userId: user.id, service: 'openai', keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234' } });
+    await keyOn(user.id, 'chatgpt', ['proposalHtml']);
+    const id = await readyJob();
+    await user.agent.put('/api/upwork/me/mail').send({ address: '12 Main St, Austin, TX 78701' }).expect(200);
+
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/html/generate`).send({}).expect(200);
+    expect(started.body.task).toBeNull();
+    await vi.waitFor(async () => expect((await emailOf(id)).ai.made).toBe(true), { timeout: 5000, interval: 30 });
+    let email = await emailOf(id);
+    expect(email).toMatchObject({ by: 'ai', ai: { outOfDate: false, via: 'api' } });
+    expect(email.html).toContain('<p>Hi Justin, styled.</p>');
+    expect(email.html).toContain('data-romva-footer');
+    expect(asked[0]![0]!.text).toContain('### The style (HTML)');
+
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Hi Justin,\n\nA new letter.' }).expect(200);
+    email = await emailOf(id);
+    expect(email.ai.outOfDate).toBe(true);
+    expect(email.problems).toContain('The AI’s HTML is out of date: generate it again, or let romva make it.');
+
+    email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/style`).send({ by: 'romva', style: 'plain-letter' }).expect(200)).body;
+    expect(email).toMatchObject({ by: 'romva', style: { key: 'plain-letter' } });
+    expect(email.html).toContain('A new letter.');
+  });
+});

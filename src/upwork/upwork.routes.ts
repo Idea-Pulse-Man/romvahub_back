@@ -25,6 +25,20 @@ import {
   ProposalUseLinksSchema,
   ProposalStepParamsSchema,
   StepTextSchema,
+  RunAllSchema,
+  JobPromptSchema,
+  BidderSchema,
+  BidderQuerySchema,
+  AddMailboxSchema,
+  MailboxParamsSchema,
+  OutlookConnectSchema,
+  UpworkMailSettingsSchema,
+  NoMoreEmailSchema,
+  MailStyleSchema,
+  MailStyleChangeSchema,
+  StyleParamsSchema,
+  StyleChoiceSchema,
+  ApplySchema,
   ListUpworkJobsQuerySchema,
   MarkPersonSchema,
   MyUpworkSchema,
@@ -81,6 +95,9 @@ import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
 import { modelsForUser } from '../ai/key-models.js';
 import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type MethodInput } from './methods.js';
 import * as proposal from './proposal.service.js';
+import * as proposalMail from './proposal-mail.js';
+import * as mailboxes from './upwork-mailboxes.js';
+import * as mailStyles from './mail-styles.js';
 import * as cards from './person-cards.js';
 import type { PortfolioItem } from './proposal-text.js';
 
@@ -376,9 +393,9 @@ upworkRouter.get('/jobs/:id/proposal', validate({ params: UpworkJobIdParamsSchem
   res.json(await proposal.getProposal(actor(req), valid.params.id));
 });
 
-upworkRouter.post('/jobs/:id/proposal/run-all', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
-  res.json(startedView(await proposal.runAll(actor(req), valid.params.id)));
+upworkRouter.post('/jobs/:id/proposal/run-all', validate({ params: UpworkJobIdParamsSchema, body: RunAllSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof RunAllSchema>, { id: string }>;
+  res.json(startedView(await proposal.runAll(actor(req), valid.params.id, valid.body.reference ?? true)));
 });
 
 upworkRouter.post('/jobs/:id/proposal/stop', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
@@ -401,6 +418,44 @@ upworkRouter.put('/jobs/:id/proposal/use-links', validate({ params: UpworkJobIdP
   res.json(await proposal.saveUseLinks(actor(req), valid.params.id, valid.body.use));
 });
 
+// Before "/jobs/:id/proposal/:step": "prompts" and "bidder" are no step.
+upworkRouter.get('/jobs/:id/proposal/prompts', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await proposal.getJobPrompts(actor(req), valid.params.id));
+});
+
+upworkRouter.put('/jobs/:id/proposal/prompts', validate({ params: UpworkJobIdParamsSchema, body: JobPromptSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof JobPromptSchema>, { id: string }>;
+  res.json(await proposal.saveJobPrompt(actor(req), valid.params.id, proposal.stepOf(valid.body.step), valid.body.text));
+});
+
+upworkRouter.put('/jobs/:id/proposal/bidder', validate({ params: UpworkJobIdParamsSchema, body: BidderSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BidderSchema>, { id: string }>;
+  res.json(await proposal.saveBidder(actor(req), valid.params.id, valid.body));
+});
+
+// The proposal by email (PLAN.md §1 phase 2): the email as it would go out, its style, the AI's HTML, Apply.
+upworkRouter.get('/jobs/:id/proposal/email', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await proposalMail.getEmail(actor(req), valid.params.id));
+});
+
+upworkRouter.put('/jobs/:id/proposal/style', validate({ params: UpworkJobIdParamsSchema, body: StyleChoiceSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof StyleChoiceSchema>, { id: string }>;
+  res.json(await proposalMail.saveStyleChoice(actor(req), valid.params.id, valid.body));
+});
+
+upworkRouter.post('/jobs/:id/proposal/html/generate', validate({ params: UpworkJobIdParamsSchema, body: GenerateStepSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof GenerateStepSchema>, { id: string }>;
+  const { done: _done, ...view } = await proposalMail.generateHtml(actor(req), valid.params.id, valid.body);
+  res.json(view);
+});
+
+upworkRouter.post('/jobs/:id/proposal/apply', validate({ params: UpworkJobIdParamsSchema, body: ApplySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ApplySchema>, { id: string }>;
+  res.json(await proposalMail.applyByEmail(actor(req), valid.params.id, valid.body));
+});
+
 upworkRouter.post(
   '/jobs/:id/proposal/:step/generate',
   validate({ params: ProposalStepParamsSchema, body: GenerateStepSchema }),
@@ -412,8 +467,9 @@ upworkRouter.post(
 );
 
 upworkRouter.put('/jobs/:id/proposal/:step', validate({ params: ProposalStepParamsSchema, body: StepTextSchema }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<{ text: string }, StepParams>;
-  res.json(await proposal.saveStepText(actor(req), valid.params.id, proposal.stepOf(valid.params.step), valid.body.text));
+  const { valid } = req as ValidatedRequest<z.infer<typeof StepTextSchema>, StepParams>;
+  const { text, subject } = valid.body;
+  res.json(await proposal.saveStepText(actor(req), valid.params.id, proposal.stepOf(valid.params.step), text, subject));
 });
 
 upworkRouter.post('/jobs/:id/proposal/:step/undo', validate({ params: ProposalStepParamsSchema }), async (req, res) => {
@@ -454,13 +510,101 @@ upworkRouter.put('/me/methods', validate({ body: MethodsSchema }), async (req, r
   res.json({ methods: await saveMethods(actor(req).id, body) });
 });
 
+/** My profile → Prompts: the user's system prompts (custom, else the default); an Upwork Admin may edit the defaults. */
 upworkRouter.get('/me/prompts', async (req, res) => {
-  res.json(await proposal.getPrompts(actor(req).id));
+  const who = actor(req);
+  res.json(await proposal.getPrompts(who.id, who.upwork === 'admin'));
 });
 
 upworkRouter.put('/me/prompts', validate({ body: PromptsSchema }), async (req, res) => {
+  const who = actor(req);
   const body = (req as ValidatedRequest<z.infer<typeof PromptsSchema>>).valid.body;
-  res.json(await proposal.savePrompts(actor(req).id, body));
+  res.json(await proposal.savePrompts(who.id, body, who.upwork === 'admin'));
+});
+
+/** (Upwork Admin) the default system prompts, for every user without a custom one; null: romva's built-in. */
+upworkRouter.put('/prompt-defaults', validate({ body: PromptsSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<z.infer<typeof PromptsSchema>>).valid.body;
+  res.json(await proposal.saveDefaultPrompts(actor(req), body));
+});
+
+/** The × in the bidder ▾: a name out of the user's list. */
+upworkRouter.delete('/me/bidders', validate({ query: BidderQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof BidderQuerySchema>>;
+  res.json(await proposal.removeBidder(actor(req).id, valid.query.name));
+});
+
+// My profile → Mail (PLAN.md §1 phase 2): the mailboxes proposals go out from, the US cold-email footer, No more emails.
+upworkRouter.get('/me/mailboxes', async (req, res) => {
+  res.json({ mailboxes: await mailboxes.listMailboxes(actor(req).id) });
+});
+
+/** An app-password mailbox: its login is checked first (a wrong password is said now). */
+upworkRouter.post('/me/mailboxes', validate({ body: AddMailboxSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof AddMailboxSchema>>;
+  res.json({ mailboxes: await mailboxes.addSmtpMailbox(actor(req).id, valid.body) });
+});
+
+/** Outlook: the Microsoft sign-in's link (Mail.Send); Microsoft comes back to /api/mail/outlook/callback. */
+upworkRouter.post('/me/mailboxes/outlook', validate({ body: OutlookConnectSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof OutlookConnectSchema>>;
+  const origin = req.get('origin') ?? (req.get('referer') ? new URL(req.get('referer')!).origin : undefined);
+  res.json(await mailboxes.outlookConnectUrl(actor(req).id, origin, valid.body.returnPath));
+});
+
+upworkRouter.post('/me/mailboxes/:mailboxId/test', validate({ params: MailboxParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailboxParamsSchema>>;
+  res.json({ mailboxes: await mailboxes.testMailbox(actor(req).id, valid.params.mailboxId) });
+});
+
+upworkRouter.put('/me/mailboxes/:mailboxId/default', validate({ params: MailboxParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailboxParamsSchema>>;
+  res.json({ mailboxes: await mailboxes.setDefaultMailbox(actor(req).id, valid.params.mailboxId) });
+});
+
+upworkRouter.delete('/me/mailboxes/:mailboxId', validate({ params: MailboxParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailboxParamsSchema>>;
+  res.json({ mailboxes: await mailboxes.removeMailbox(actor(req).id, valid.params.mailboxId) });
+});
+
+upworkRouter.get('/me/mail', async (req, res) => {
+  res.json(await proposalMail.mailSettings(actor(req).id));
+});
+
+upworkRouter.put('/me/mail', validate({ body: UpworkMailSettingsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof UpworkMailSettingsSchema>>;
+  res.json(await proposalMail.saveMailSettings(actor(req).id, valid.body));
+});
+
+upworkRouter.post('/me/no-more-emails', validate({ body: NoMoreEmailSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof NoMoreEmailSchema>>;
+  res.json(await proposalMail.markNoMoreEmails(actor(req).id, valid.body.email, true));
+});
+
+upworkRouter.delete('/me/no-more-emails', validate({ query: NoMoreEmailSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof NoMoreEmailSchema>>;
+  res.json(await proposalMail.markNoMoreEmails(actor(req).id, valid.query.email, false));
+});
+
+/** The HTML styles: the built-in ones and the user's own (upload / make your own), and the ★ one. */
+upworkRouter.get('/mail-styles', async (req, res) => {
+  const id = actor(req).id;
+  res.json({ styles: await mailStyles.listStyles(id), defaultStyle: (await proposalMail.mailSettings(id)).defaultStyle });
+});
+
+upworkRouter.post('/mail-styles', validate({ body: MailStyleSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailStyleSchema>>;
+  res.json({ styles: await mailStyles.addStyle(actor(req).id, valid.body) });
+});
+
+upworkRouter.put('/mail-styles/:styleId', validate({ params: StyleParamsSchema, body: MailStyleChangeSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailStyleChangeSchema>, z.infer<typeof StyleParamsSchema>>;
+  res.json({ styles: await mailStyles.changeStyle(actor(req).id, valid.params.styleId, valid.body) });
+});
+
+upworkRouter.delete('/mail-styles/:styleId', validate({ params: StyleParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof StyleParamsSchema>>;
+  res.json({ styles: await mailStyles.removeStyle(actor(req).id, valid.params.styleId) });
 });
 
 upworkRouter.get('/me/portfolio', async (req, res) => {

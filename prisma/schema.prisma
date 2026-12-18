@@ -668,9 +668,12 @@ model UpworkStudyCase {
   /// Who saved the job, and the betaU version whose rules missed.
   userId       String?   @db.Uuid
   betaUVersion String?
-  /// What the facts are checked against: the job's title and description.
+  /// The job's title. The facts are checked against it, the description, the About box and the reviews.
   title        String
-  description  String
+  /// Only cases saved before 2026-12-18 keep the whole description; new ones keep `parts`.
+  description  String?
+  /// A little part of the text around each missed fact: [{ fact, where, text }] (the user, 2026-12-18).
+  parts        Json      @default("[]")
   /// What betaU's rules found: { clientName, clientCompany, website }.
   rules        Json
   /// What the AI found: { name, company, website, people: [{ name, title, role }] }.

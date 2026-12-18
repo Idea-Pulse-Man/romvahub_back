@@ -445,6 +445,21 @@ describe('the study log', () => {
     expect(missedFacts({ ...text, clientName: 'Maria and Justin', clientCompany: 'Apps Built With AI' }, { people, client }).missed).toEqual([]);
   });
 
+  it('checks the reviews too, and keeps only a little part around what was missed', () => {
+    const client = { name: 'Sarah', company: null, website: null, companyLinkedin: null, companyEmail: null, companyPhone: null };
+    const job = {
+      title: 'Logo design',
+      description: 'We need a logo. '.repeat(40),
+      clientName: null,
+      clientCompany: null,
+      clientReviewText: `${'Mobile app build. '.repeat(20)}Great client, thank you Sarah for the clear brief!${' Billed: $1,200.'.repeat(20)}`,
+    };
+    const { missed, parts } = missedFacts(job, { people: [], client });
+    expect(missed).toEqual(['name']);
+    expect(parts).toEqual([{ fact: 'name', where: 'reviews', text: expect.stringContaining('thank you Sarah for the clear brief!') }]);
+    expect(parts[0]!.text.length).toBeLessThan(300);
+  });
+
   it('does not count the company given as the name as a missed name', () => {
     const job = { title: 'Base44 developer', description: 'Company: Instructo Ltd\nProject: a driving lesson marketplace.', clientName: null, clientCompany: 'Instructo Ltd' };
     const client = { name: 'Instructo Ltd', company: 'INSTRUCTO LTD (Company No. 17142218)', website: null, companyLinkedin: null, companyEmail: null, companyPhone: null };
@@ -477,6 +492,8 @@ describe('the study log', () => {
     expect(first.headers['content-disposition']).toMatch(/attachment; filename="betaU-study-\d{4}-\d\d-\d\d\.json"/);
     expect(first.body).toMatchObject({ kind: 'betaU study log', count: 1 });
     expect(first.body.cases[0]).toMatchObject({ betaUVersion: '1.4.0', foundBy: 'Gemini', missed: expect.arrayContaining(['company', 'name']) });
+    expect(first.body.cases[0].parts.map((part: { fact: string }) => part.fact)).toEqual(expect.arrayContaining(['company', 'name']));
+    expect(first.body.cases[0]).not.toHaveProperty('description');
     expect((await admin.agent.get('/api/upwork/study/download').expect(200)).body.count).toBe(0);
     expect((await admin.agent.get('/api/upwork/study/download?all=1').expect(200)).body.count).toBe(1);
   });

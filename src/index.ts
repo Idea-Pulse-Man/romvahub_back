@@ -9,6 +9,7 @@ import { startJobCheckBackfill } from './bids/job-check-backfill.js';
 import { startMailSync } from './mail/mail-sync.js';
 import { startTelegramBot } from './telegram/link.js';
 import { startUpworkTrash } from './upwork/trash.js';
+import { startClientReread } from './upwork/client-reread.js';
 import { startWatchCheck } from './upwork/watch.js';
 import { startUpworkAlerts } from './telegram/upwork-alerts.js';
 import { startQuickFind } from './upwork/linkedin.service.js';
@@ -44,6 +45,8 @@ const server = app.listen(env.PORT, () => {
   startQuickFind();
   // A minute after start: the last 30 days' Upwork jobs linked to their clients again (same person, same post).
   startClientRelink();
+  // Every 10 seconds while some are left: jobs read by older client rules read again by romva's (PLAN.md §3 B).
+  startClientReread();
 });
 
 /**

@@ -557,7 +557,7 @@ async function backupOf(userId: string, main: Route): Promise<QuickFindBackup | 
 const asked = new Map<string, number>();
 const ASKED_MS = 60 * 60_000;
 
-function noteAsked(userId: string, upworkId: string): void {
+export function noteAsked(userId: string, upworkId: string): void {
   const now = Date.now();
   if (asked.size > 20_000) for (const [key, at] of asked) if (now - at > ASKED_MS) asked.delete(key);
   asked.set(`${userId} ${upworkId}`, now);

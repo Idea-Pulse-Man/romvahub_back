@@ -87,8 +87,9 @@ import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
 import { AI_KEY_SERVICE, AI_SITES, type AiSite } from '../ai/web-search/index.js';
-import { askedAbout, quickFindQuestion, quickFindRun, startQuickFindRun } from './linkedin.service.js';
+import { askedAbout, noteAsked, quickFindQuestion, quickFindRun, startQuickFindRun } from './linkedin.service.js';
 import { tokenLimits } from './token-limits.js';
+import { knowsNobody, knownOnlyByCountry, withRules } from './client-read.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
@@ -194,16 +195,33 @@ upworkRouter.post('/jobs', validate({ body: SaveUpworkJobsSchema }), async (req,
   res.json(await upwork.saveJobs(actor(req), body, betaUVersion(req)));
 });
 
-/** betaU, before it saves a job: the quick find's question for its AI window (then it saves once, with the answer). */
+/**
+ * betaU, before it saves a job: the quick find's question for its AI window (then it saves once, with the answer).
+ * betaU 2.6.0+ asks before every save (PLAN.md §3 B): `skip` says why a watch's job is not to be saved (the
+ * rules read only the client's country, or this client was searched before and nobody was found).
+ */
 upworkRouter.post('/quick-find/question', validate({ body: QuickFindQuestionSchema }), async (req, res) => {
-  const body = (req as ValidatedRequest<{ job: UpworkJobInput }>).valid.body;
-  res.json(await quickFindQuestion(actor(req).id, body.job));
+  const body = (req as ValidatedRequest<{ job: UpworkJobInput; source?: 'page' | 'watch'; knownClients?: boolean }>).valid.body;
+  const job = withRules(body.job);
+  const watch = body.source === 'watch';
+  if (watch && body.knownClients !== false && knownOnlyByCountry(job)) {
+    // Asked about all the same: a later "nobody found" for it still counts.
+    noteAsked(actor(req).id, job.upworkId);
+    res.json({ ask: null, why: 'skip', skip: 'client known only by their country (no reviews, city, company or name)' });
+    return;
+  }
+  const answer = await quickFindQuestion(actor(req).id, job);
+  if (watch && answer.why === 'nobody' && knowsNobody(job)) {
+    res.json({ ...answer, skip: 'this client was searched before (another job of theirs) and nobody was found' });
+    return;
+  }
+  res.json(answer);
 });
 
 /** betaU 1.6.7+, before it saves a job: romva's quick find with the user's API key, started (then asked for below). */
 upworkRouter.post('/quick-find/run', validate({ body: QuickFindRunSchema }), async (req, res) => {
   const body = (req as ValidatedRequest<{ job: UpworkJobInput; backup?: boolean }>).valid.body;
-  res.json(await startQuickFindRun(actor(req).id, body.job, { backup: body.backup === true }));
+  res.json(await startQuickFindRun(actor(req).id, withRules(body.job), { backup: body.backup === true }));
 });
 
 /** betaU 2.3.0+: a watch's job skipped because its quick find found nothing: the client is not asked about again. */
@@ -215,7 +233,7 @@ upworkRouter.post('/quick-find/nobody', validate({ body: QuickFindNobodySchema }
     res.json({ noted: false });
     return;
   }
-  res.json(await noteNobody(body.job, body.site));
+  res.json(await noteNobody(withRules(body.job), body.site));
 });
 
 /** Where that search is: `running`, or `done` with the answer or why there is none; 404 once it is gone (15 minutes). */

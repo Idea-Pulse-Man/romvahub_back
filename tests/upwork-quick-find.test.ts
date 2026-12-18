@@ -370,7 +370,8 @@ describe('the quick find', () => {
       expect(seen.linkedin).toMatchObject({ status: 'found', service: 'gemini', via: 'tab' });
       expect(seen.people.map((p: { name: string }) => p.name)).toContain('Justin Reed');
       const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
-      expect(row).toMatchObject({ clientName: 'Anna Reed', clientNames: ['Anna Reed'], clientCity: 'Jacksonville', clientCountry: 'United States' });
+      // romva's rules read Anna in the reviews (PLAN.md §3 B); the AI fills only what is still empty: the city.
+      expect(row).toMatchObject({ clientName: 'Anna', clientNames: ['Anna'], clientCity: 'Jacksonville', clientCountry: 'United States' });
     });
 
     it('keeps the client’s reviews; Copy reviews gives only the freelancers’ reviews of the client; a save without them keeps them', async () => {
@@ -397,7 +398,9 @@ describe('the quick find', () => {
 
     it('betaU’s quick find found nobody: no second search by itself; Find people clicked asks with the kept reviews', async () => {
       await user.agent.put('/api/upwork/me').send({ preferredAi: 'chatgpt' }).expect(200);
-      const sent = rich({ quickFind: { site: 'gemini', answer: JSON.stringify({ client_name: null, people: [] }) } });
+      // Reviews that name nobody: romva's rules read no one either (PLAN.md §3 B).
+      const quiet = { ...context, reviews: context.reviews.replace('Working with Anna was great.', 'Great work.') };
+      const sent = rich({ context: quiet, quickFind: { site: 'gemini', answer: JSON.stringify({ client_name: null, people: [] }) } });
       const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
       const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
       pages.clear();
@@ -409,7 +412,7 @@ describe('the quick find', () => {
       await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ again: true }).expect(202);
       const task = await prisma.upworkAiTask.findFirstOrThrow({ where: { jobId } });
       expect(task).toMatchObject({ site: 'chatgpt', level: 'deep', auto: false, kind: 'linkedin' });
-      expect((questionData(task.question)?.['job'] as { client_reviews?: string }).client_reviews).toBe(context.reviews);
+      expect((questionData(task.question)?.['job'] as { client_reviews?: string }).client_reviews).toBe(quiet.reviews);
     });
 
     it('what the rules found stays; a failed ask is the job’s failure, not a second search', async () => {
@@ -491,8 +494,9 @@ describe('the study log', () => {
     const first = await admin.agent.get('/api/upwork/study/download').expect(200);
     expect(first.headers['content-disposition']).toMatch(/attachment; filename="betaU-study-\d{4}-\d\d-\d\d\.json"/);
     expect(first.body).toMatchObject({ kind: 'betaU study log', count: 1 });
-    expect(first.body.cases[0]).toMatchObject({ betaUVersion: '1.4.0', foundBy: 'Gemini', missed: expect.arrayContaining(['company', 'name']) });
-    expect(first.body.cases[0].parts.map((part: { fact: string }) => part.fact)).toEqual(expect.arrayContaining(['company', 'name']));
+    // romva's rules read the company ("Apps Built With AI builds apps", PLAN.md §3 B): only the name is missed.
+    expect(first.body.cases[0]).toMatchObject({ betaUVersion: '1.4.0', rulesVersion: 1, foundBy: 'Gemini', missed: ['name'] });
+    expect(first.body.cases[0].parts.map((part: { fact: string }) => part.fact)).toEqual(['name']);
     expect(first.body.cases[0]).not.toHaveProperty('description');
     expect((await admin.agent.get('/api/upwork/study/download').expect(200)).body.count).toBe(0);
     expect((await admin.agent.get('/api/upwork/study/download?all=1').expect(200)).body.count).toBe(1);

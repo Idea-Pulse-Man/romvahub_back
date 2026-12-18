@@ -20,7 +20,9 @@ import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
-import { linkJob } from './clients.js';
+import { linkJob, noteNobody } from './clients.js';
+import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
+import { RULES_VERSION } from './client-rules.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { contactInEnglish, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
@@ -142,7 +144,7 @@ export function clientCompany(
   const typed = found?.mode === 'manual' ? found : null;
   const sure = found?.sure ? found : null;
   const own = realCompany(row.clientCompany, row.title);
-  const site = ownWebsite(row.description, own);
+  const site = ownWebsite(row.description, own, row.title);
   return {
     company:
       typed?.company || own || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
@@ -352,6 +354,7 @@ function scraped(job: UpworkJobInput) {
     clientAbout: job.context?.about?.trim() || null,
     clientReviewText: job.context?.reviews?.trim() || null,
     freelancerReviewText: job.context?.freelancerReviews?.trim() || null,
+    clientHistory: historyOf(job),
     clientUpworkId: job.clientUpworkId?.trim() || null,
   };
 }
@@ -387,23 +390,32 @@ export const FILLED_ONCE = [
   'clientAbout',
   'clientReviewText',
   'freelancerReviewText',
+  'clientHistory',
 ] as const;
 
-/** The shared job, made or updated, with its client key and client up to date. */
-async function upsertJob(job: UpworkJobInput, betaUVersion: string | null) {
+/**
+ * The shared job, made or updated, with its client key and client up to date. Who the client is comes from
+ * romva's rules (`client-read.ts`, PLAN.md §3 B): betaU 2.6.0+ sends only what the page shows.
+ */
+async function upsertJob(input: UpworkJobInput, betaUVersion: string | null) {
+  const job = withRules(input);
+  const read = { clientName: job.clientName, clientNames: job.clientNames, clientCompany: job.clientCompany };
   const data = { ...scraped(job), betaUVersion };
   // Screening questions: a list read now replaces the one known; "none" ([]) only fills a job never read.
   const questions = job.screeningQuestions ? [...new Set(job.screeningQuestions)] : null;
-  const update: Partial<typeof data> = known(data);
+  const update: Prisma.UpworkJobUpdateInput = known(data);
   const had = await prisma.upworkJob.findUnique({
     where: { upworkId: job.upworkId },
-    select: Object.fromEntries(FILLED_ONCE.map((key) => [key, true])) as Record<(typeof FILLED_ONCE)[number], true>,
+    select: { ...(Object.fromEntries(FILLED_ONCE.map((key) => [key, true])) as Record<(typeof FILLED_ONCE)[number], true>), rulesVersion: true, rulesFacts: true },
   });
   if (had) for (const key of FILLED_ONCE) if (!empty(had[key])) delete update[key];
+  // Newer rules may replace what older ones wrote (never what a user picked or an AI found).
+  const rules = had ? newerRules(had, read) : { data: {}, stamp: true };
+  const stamp = rules.stamp ? { rulesVersion: RULES_VERSION, rulesFacts: read as unknown as Prisma.InputJsonObject } : {};
   let row = await prisma.upworkJob.upsert({
     where: { upworkId: job.upworkId },
-    create: { upworkId: job.upworkId, ...data, ...(questions ? { screeningQuestions: questions } : {}) },
-    update: { ...update, ...(questions?.length ? { screeningQuestions: questions } : {}) },
+    create: { upworkId: job.upworkId, ...data, ...stamp, ...(questions ? { screeningQuestions: questions } : {}) },
+    update: { ...update, ...rules.data, ...stamp, ...(questions?.length ? { screeningQuestions: questions } : {}) },
   });
   if (questions && !questions.length && row.screeningQuestions === null) {
     row = await prisma.upworkJob.update({ where: { id: row.id }, data: { screeningQuestions: [] } });
@@ -466,7 +478,19 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput, b
   const live: LiveEvent[] = [];
   const kept: string[] = [];
   const extras: Record<string, SavedExtra> = {};
+  const skipped: Array<{ upworkId: string; why: string }> = [];
   for (const job of input.jobs) {
+    // betaU 2.6.0+ leaves it to romva (PLAN.md §3 B): a watch's job whose quick find found nothing, or did not
+    // answer, and that names nobody is not kept; its client is noted as searched (nobody found).
+    if (versionAtLeast(betaUVersion, RULES_BETAU)) {
+      const ruled = withRules(job);
+      const skip = skipAfterQuickFind(ruled);
+      if (skip) {
+        skipped.push({ upworkId: job.upworkId, why: skip.why });
+        if (skip.nobody && ruled.quickFind) await noteNobody(ruled, ruled.quickFind.site).catch(() => undefined);
+        continue;
+      }
+    }
     let result: Awaited<ReturnType<typeof saveOne>>;
     try {
       result = await saveOne(actor, job, betaUVersion);
@@ -495,7 +519,7 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput, b
       logger.warn({ why: error instanceof Error ? error.message : String(error) }, 'Upwork: new jobs were not counted for Telegram'),
     );
   }
-  return { created, updated, restored, jobs: saved };
+  return { created, updated, restored, jobs: saved, ...(skipped.length ? { skipped } : {}) };
 }
 
 export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {

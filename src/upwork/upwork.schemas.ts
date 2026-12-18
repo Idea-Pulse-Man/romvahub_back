@@ -90,7 +90,22 @@ export const UpworkJobInputSchema = z.object({
   context: z
     // betaU 2.3.1+: freelancerReviews = the freelancers' reviews of the client ("Copy reviews").
     // clientReviews (2.2.0–2.3.0: the client's own reviews of their freelancers) is taken and not kept.
-    .object({ about: text(3_000), reviews: text(10_000), freelancerReviews: text(10_000), clientReviews: text(10_000) })
+    .object({
+      about: text(3_000),
+      reviews: text(10_000),
+      freelancerReviews: text(10_000),
+      clientReviews: text(10_000),
+      /**
+       * betaU 2.6.0+ (PLAN.md §3 B): the client's recent history as the page shows it, WITH the "To freelancer:"
+       * parts (their names are left out of the client's), for romva's rules (`client-rules.ts`); or the same
+       * from Upwork's own data (the Upwork API refresh), each job's review of the client and its freelancer.
+       */
+      history: text(15_000),
+      historyItems: z
+        .array(z.object({ review: text(3_000), freelancer: text(100) }))
+        .max(30)
+        .nullish(),
+    })
     .nullish(),
   /**
    * betaU 1.5.0+: the quick find it asked before saving (`POST /quick-find/question`):
@@ -112,7 +127,15 @@ export const SaveUpworkJobsSchema = z.object({
 });
 
 /** betaU, before it saves a job: what to ask the quick-find AI about it, if anything. */
-export const QuickFindQuestionSchema = z.object({ job: UpworkJobInputSchema });
+/**
+ * betaU 2.6.0+ (PLAN.md §3 B) asks before every save, the quick find on or off: `source` (a watch's job may be
+ * skipped) and its dashboard's "Hide clients known only by their country" (`knownClients`, on when left out).
+ */
+export const QuickFindQuestionSchema = z.object({
+  job: UpworkJobInputSchema,
+  source: z.enum(['page', 'watch']).optional(),
+  knownClients: z.boolean().optional(),
+});
 /** betaU 2.1.0+: `backup` asks with the key on the quick find's backup (its own AI was busy with another job). */
 export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: z.boolean().optional() });
 /** betaU 2.3.0+: a watch's job skipped because the quick find (`site`) found nothing about its client. */

@@ -1,9 +1,10 @@
 /**
  * The study log: jobs where an AI found basic facts about the client — their
  * name, company or website — that are written in the job's own text, but that
- * betaU's rules (no AI) missed or got wrong. Users never see it. An admin
- * downloads it (Upwork Admin, Super Admin); its cases are handed to whoever
- * updates betaU's rules, so the next betaU finds them without AI.
+ * romva's rules (`client-rules.ts`, no AI; betaU's own before 2026-12-18) missed
+ * or got wrong. Users never see it. An admin downloads it (Upwork Admin, Super
+ * Admin); its cases are handed to whoever updates the rules, so that, after one
+ * update.bat, romva finds them without AI (old jobs too: `client-reread.ts`).
  *
  * Only facts in the job's text count — its title and description, the "About
  * the client" box, the reviews — what the AI found elsewhere on the web is not
@@ -109,7 +110,7 @@ export function missedFacts(job: StudyJob, answer: PeopleAnswer): { missed: stri
   const rules: StudyRules = {
     clientName: job.clientName,
     clientCompany: job.clientCompany,
-    website: ownWebsite(job.description, job.clientCompany),
+    website: ownWebsite(job.description, job.clientCompany, job.title),
   };
   const missed: string[] = [];
   const parts: StudyPart[] = [];
@@ -174,6 +175,7 @@ export async function recordStudy(job: JobRow, answer: PeopleAnswer, foundBy: st
       upworkId: job.upworkId,
       userId,
       betaUVersion: job.betaUVersion,
+      rulesVersion: job.rulesVersion,
       title: job.title,
       // Only the parts around what was missed, never the whole description (it stays on the job).
       description: null,
@@ -207,6 +209,7 @@ export async function downloadStudy(all: boolean) {
       upworkId: row.upworkId,
       url: `https://www.upwork.com/jobs/${row.upworkId}`,
       betaUVersion: row.betaUVersion,
+      rulesVersion: row.rulesVersion,
       missed: row.missed,
       foundBy: row.foundBy,
       rules: row.rules,

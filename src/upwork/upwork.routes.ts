@@ -87,7 +87,8 @@ import * as keys from './service-keys.js';
 import { saveUpworkChoices, upworkChoices } from './upwork-settings.js';
 import { answerTask, failTask, nextTask, taskForBetaU } from './ai-tasks.js';
 import { AI_KEY_SERVICE, AI_SITES, type AiSite } from '../ai/web-search/index.js';
-import { quickFindQuestion, quickFindRun, startQuickFindRun } from './linkedin.service.js';
+import { askedAbout, quickFindQuestion, quickFindRun, startQuickFindRun } from './linkedin.service.js';
+import { tokenLimits } from './token-limits.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
@@ -171,7 +172,7 @@ import type { PortfolioItem } from './proposal-text.js';
  * (`upwork-tokens.ts`). The keys (/me) are for the website's sign-in only.
  */
 export const upworkRouter: Router = Router();
-upworkRouter.use(requireAuth, requireArea('upwork'));
+upworkRouter.use(requireAuth, requireArea('upwork'), tokenLimits);
 
 function actor(req: Request): upwork.UpworkActor {
   if (!req.user) throw new UnauthorizedError('Authentication required.');
@@ -207,8 +208,13 @@ upworkRouter.post('/quick-find/run', validate({ body: QuickFindRunSchema }), asy
 
 /** betaU 2.3.0+: a watch's job skipped because its quick find found nothing: the client is not asked about again. */
 upworkRouter.post('/quick-find/nobody', validate({ body: QuickFindNobodySchema }), async (req, res) => {
-  actor(req);
+  const who = actor(req);
   const body = (req as ValidatedRequest<{ job: UpworkJobInput; site: AiSite }>).valid.body;
+  // PLAN.md §3 A.2: only for a job this user's betaU asked romva about in the last hour; any other is not noted.
+  if (!askedAbout(who.id, body.job.upworkId)) {
+    res.json({ noted: false });
+    return;
+  }
   res.json(await noteNobody(body.job, body.site));
 });
 

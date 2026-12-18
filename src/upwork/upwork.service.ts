@@ -369,15 +369,41 @@ function known<T extends Record<string, unknown>>(data: T): Partial<T> {
 const isPrismaError = (error: unknown, code: string) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
 
+/**
+ * What a save fills only while the shared job lacks it (PLAN.md §3 A.1, 2026-12-18): the job's own words,
+ * who the client is, and the client's texts romva reads them from. Every user's betaU saves into the same
+ * shared job, so a later save never replaces these; the numbers that really change (proposals,
+ * interviewing, spent, hires, reviews, rating, connects…) still update.
+ */
+export const FILLED_ONCE = [
+  'title',
+  'description',
+  'clientName',
+  'clientNames',
+  'clientCompany',
+  'clientCity',
+  'clientCountry',
+  'clientUpworkId',
+  'clientAbout',
+  'clientReviewText',
+  'freelancerReviewText',
+] as const;
+
 /** The shared job, made or updated, with its client key and client up to date. */
 async function upsertJob(job: UpworkJobInput, betaUVersion: string | null) {
   const data = { ...scraped(job), betaUVersion };
   // Screening questions: a list read now replaces the one known; "none" ([]) only fills a job never read.
   const questions = job.screeningQuestions ? [...new Set(job.screeningQuestions)] : null;
+  const update: Partial<typeof data> = known(data);
+  const had = await prisma.upworkJob.findUnique({
+    where: { upworkId: job.upworkId },
+    select: Object.fromEntries(FILLED_ONCE.map((key) => [key, true])) as Record<(typeof FILLED_ONCE)[number], true>,
+  });
+  if (had) for (const key of FILLED_ONCE) if (!empty(had[key])) delete update[key];
   let row = await prisma.upworkJob.upsert({
     where: { upworkId: job.upworkId },
     create: { upworkId: job.upworkId, ...data, ...(questions ? { screeningQuestions: questions } : {}) },
-    update: { ...known(data), ...(questions?.length ? { screeningQuestions: questions } : {}) },
+    update: { ...update, ...(questions?.length ? { screeningQuestions: questions } : {}) },
   });
   if (questions && !questions.length && row.screeningQuestions === null) {
     row = await prisma.upworkJob.update({ where: { id: row.id }, data: { screeningQuestions: [] } });

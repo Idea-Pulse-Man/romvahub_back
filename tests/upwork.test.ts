@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
 import { purgeExpired } from '../src/upwork/upwork.service.js';
+import { TOKEN_LIMITS } from '../src/upwork/token-limits.js';
 import { agent, createAdmin, createUser, request, type TestUser } from './helpers.js';
 
 /** Signs the account in again, so its session carries the access it has now. */
@@ -119,14 +120,16 @@ describe('Upwork jobs', () => {
     const id = first.body.jobs[0].id as string;
     await bidder.agent.patch(`/api/upwork/jobs/${id}`).send({ status: 'applied', notes: 'Sent' }).expect(200);
 
+    // PLAN.md §3 A.1: the job's words and its client are filled once; numbers that change still update.
     const again = await bidder.agent
       .post('/api/upwork/jobs')
-      .send({ jobs: [job('1', { title: 'React developer (updated)' })] })
+      .send({ jobs: [job('1', { title: 'React developer (updated)', clientCountry: 'Canada', proposals: '10 to 15' })] })
       .expect(200);
     expect(again.body).toMatchObject({ created: 0, updated: 1 });
 
     const one = await bidder.agent.get(`/api/upwork/jobs/${id}`).expect(200);
-    expect(one.body).toMatchObject({ title: 'React developer (updated)', status: 'applied', notes: 'Sent' });
+    expect(one.body).toMatchObject({ title: 'React developer 1', proposals: '10 to 15', status: 'applied', notes: 'Sent' });
+    expect(one.body.client).toMatchObject({ country: 'United States' });
     expect(one.body.upworkId).toBe('~010000000000000001');
 
     const ids = await bidder.agent.get('/api/upwork/jobs/ids').expect(200);
@@ -334,9 +337,9 @@ describe('one job, shared by the users who saved it', () => {
     expect(idA).not.toBe(idB);
     expect(await prisma.upworkJob.count()).toBe(1);
 
-    // A newer save updates the job; an empty value never erases a known one.
+    // Another user's save never replaces the job's words or its client (PLAN.md §3 A.1); an empty value erases nothing.
     const seenByA = await a.agent.get(`/api/upwork/jobs/${idA}`).expect(200);
-    expect(seenByA.body).toMatchObject({ title: 'React developer (newer)', description: 'Build a dashboard.', client: { name: 'Allan', city: 'Atlanta' } });
+    expect(seenByA.body).toMatchObject({ title: 'React developer 31', description: 'Build a dashboard.', client: { name: 'Allan', city: 'Atlanta' } });
 
     await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ status: 'applied', notes: 'A’s own note' }).expect(200);
     const seenByB = await b.agent.get(`/api/upwork/jobs/${idB}`).expect(200);
@@ -509,6 +512,22 @@ describe('Upwork tokens (betaU)', () => {
 
     await admin.agent.delete(`/api/upwork/tokens/${made.body.item.id}`).expect(204);
     await request().get('/api/upwork/jobs/ids').set(bearer(token)).expect(401);
+  });
+
+  it('limits what one token sends in an hour (PLAN.md §3 A.3)', async () => {
+    const admin = await upworkUser('ADMIN');
+    const { body } = await admin.agent.post('/api/upwork/tokens').send({ userId: admin.id }).expect(201);
+    const was = TOKEN_LIMITS.saves;
+    TOKEN_LIMITS.saves = 2;
+    try {
+      for (const id of ['81', '82']) await request().post('/api/upwork/jobs').set(bearer(body.token)).send({ jobs: [job(id)] }).expect(200);
+      const over = await request().post('/api/upwork/jobs').set(bearer(body.token)).send({ jobs: [job('83')] }).expect(429);
+      expect(over.body.error.message).toMatch(/more than 2 saves in an hour\. Wait \d+ minutes?\./);
+      // The website's sign-in is not counted.
+      await admin.agent.post('/api/upwork/jobs').send({ jobs: [job('84')] }).expect(200);
+    } finally {
+      TOKEN_LIMITS.saves = was;
+    }
   });
 
   it('an admin’s own token is still only for saving jobs', async () => {

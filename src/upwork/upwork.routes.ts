@@ -25,6 +25,10 @@ import {
   ProposalUseLinksSchema,
   ProposalStepParamsSchema,
   StepTextSchema,
+  RunAllSchema,
+  JobPromptSchema,
+  BidderSchema,
+  BidderQuerySchema,
   ListUpworkJobsQuerySchema,
   MarkPersonSchema,
   MyUpworkSchema,
@@ -376,9 +380,9 @@ upworkRouter.get('/jobs/:id/proposal', validate({ params: UpworkJobIdParamsSchem
   res.json(await proposal.getProposal(actor(req), valid.params.id));
 });
 
-upworkRouter.post('/jobs/:id/proposal/run-all', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
-  res.json(startedView(await proposal.runAll(actor(req), valid.params.id)));
+upworkRouter.post('/jobs/:id/proposal/run-all', validate({ params: UpworkJobIdParamsSchema, body: RunAllSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof RunAllSchema>, { id: string }>;
+  res.json(startedView(await proposal.runAll(actor(req), valid.params.id, valid.body.reference ?? true)));
 });
 
 upworkRouter.post('/jobs/:id/proposal/stop', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
@@ -401,6 +405,22 @@ upworkRouter.put('/jobs/:id/proposal/use-links', validate({ params: UpworkJobIdP
   res.json(await proposal.saveUseLinks(actor(req), valid.params.id, valid.body.use));
 });
 
+// Before "/jobs/:id/proposal/:step": "prompts" and "bidder" are no step.
+upworkRouter.get('/jobs/:id/proposal/prompts', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await proposal.getJobPrompts(actor(req), valid.params.id));
+});
+
+upworkRouter.put('/jobs/:id/proposal/prompts', validate({ params: UpworkJobIdParamsSchema, body: JobPromptSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof JobPromptSchema>, { id: string }>;
+  res.json(await proposal.saveJobPrompt(actor(req), valid.params.id, proposal.stepOf(valid.body.step), valid.body.text));
+});
+
+upworkRouter.put('/jobs/:id/proposal/bidder', validate({ params: UpworkJobIdParamsSchema, body: BidderSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BidderSchema>, { id: string }>;
+  res.json(await proposal.saveBidder(actor(req), valid.params.id, valid.body));
+});
+
 upworkRouter.post(
   '/jobs/:id/proposal/:step/generate',
   validate({ params: ProposalStepParamsSchema, body: GenerateStepSchema }),
@@ -412,8 +432,9 @@ upworkRouter.post(
 );
 
 upworkRouter.put('/jobs/:id/proposal/:step', validate({ params: ProposalStepParamsSchema, body: StepTextSchema }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<{ text: string }, StepParams>;
-  res.json(await proposal.saveStepText(actor(req), valid.params.id, proposal.stepOf(valid.params.step), valid.body.text));
+  const { valid } = req as ValidatedRequest<z.infer<typeof StepTextSchema>, StepParams>;
+  const { text, subject } = valid.body;
+  res.json(await proposal.saveStepText(actor(req), valid.params.id, proposal.stepOf(valid.params.step), text, subject));
 });
 
 upworkRouter.post('/jobs/:id/proposal/:step/undo', validate({ params: ProposalStepParamsSchema }), async (req, res) => {
@@ -454,13 +475,28 @@ upworkRouter.put('/me/methods', validate({ body: MethodsSchema }), async (req, r
   res.json({ methods: await saveMethods(actor(req).id, body) });
 });
 
+/** My profile → Prompts: the user's system prompts (custom, else the default); an Upwork Admin may edit the defaults. */
 upworkRouter.get('/me/prompts', async (req, res) => {
-  res.json(await proposal.getPrompts(actor(req).id));
+  const who = actor(req);
+  res.json(await proposal.getPrompts(who.id, who.upwork === 'admin'));
 });
 
 upworkRouter.put('/me/prompts', validate({ body: PromptsSchema }), async (req, res) => {
+  const who = actor(req);
   const body = (req as ValidatedRequest<z.infer<typeof PromptsSchema>>).valid.body;
-  res.json(await proposal.savePrompts(actor(req).id, body));
+  res.json(await proposal.savePrompts(who.id, body, who.upwork === 'admin'));
+});
+
+/** (Upwork Admin) the default system prompts, for every user without a custom one; null: romva's built-in. */
+upworkRouter.put('/prompt-defaults', validate({ body: PromptsSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<z.infer<typeof PromptsSchema>>).valid.body;
+  res.json(await proposal.saveDefaultPrompts(actor(req), body));
+});
+
+/** The × in the bidder ▾: a name out of the user's list. */
+upworkRouter.delete('/me/bidders', validate({ query: BidderQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof BidderQuerySchema>>;
+  res.json(await proposal.removeBidder(actor(req).id, valid.query.name));
 });
 
 upworkRouter.get('/me/portfolio', async (req, res) => {

@@ -40,6 +40,7 @@ import {
   referenceLinksText,
   withSignOff,
   splitProposal,
+  splitTitle,
   STEP_TITLES,
   type PortfolioItem,
   type ProposalCheck,
@@ -49,7 +50,10 @@ import {
   type StepData,
 } from './proposal-text.js';
 import { afterUse } from './service-keys.js';
-import { findOwned, type UpworkActor } from './upwork.service.js';
+import { savedContact } from './contact.service.js';
+import { peopleOf } from './people.js';
+import { english } from './translate.js';
+import { clientPeople, findOwned, reachOf, type UpworkActor } from './upwork.service.js';
 
 /** The texts kept for Undo. */
 const HISTORY_MAX = 5;
@@ -65,6 +69,8 @@ type LinkRow = Awaited<ReturnType<typeof findOwned>>;
 
 interface HistoryEntry {
   text: string;
+  /** Steps 2–4: the title with that text (undefined: kept before titles existed, 2026-12-17). */
+  subject?: string | null;
   basedOn: number | null;
   inputs: Inputs | null;
   site: string | null;
@@ -85,7 +91,8 @@ const INPUT_WHY: Record<string, string> = {
   job: 'the job changed',
   portfolio: 'your portfolio changed',
   links: 'your portfolio’s links changed',
-  reference: 'step 1’s links changed (Use value or the ticks)',
+  reference: 'step 1’s value changed (Use value, the ticks or its text)',
+  client: 'the client info changed',
 };
 
 const hashOf = (value: unknown) => createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12);
@@ -117,6 +124,7 @@ function historyOf(value: Prisma.JsonValue | null | undefined): HistoryEntry[] {
     return [
       {
         text: row['text'],
+        ...('subject' in row ? { subject: str('subject') } : {}),
         basedOn: typeof row['basedOn'] === 'number' ? row['basedOn'] : null,
         inputs: inputsOf(row['inputs']),
         site: str('site'),
@@ -133,7 +141,16 @@ function pushed(row: StepRow | null | undefined): HistoryEntry[] {
   const history = historyOf(row?.history);
   if (!row?.text) return history;
   return [
-    { text: row.text, basedOn: row.basedOn, inputs: inputsOf(row.inputs), site: row.site, via: row.via, model: row.model, at: row.madeAt?.toISOString() ?? null },
+    {
+      text: row.text,
+      subject: row.subject,
+      basedOn: row.basedOn,
+      inputs: inputsOf(row.inputs),
+      site: row.site,
+      via: row.via,
+      model: row.model,
+      at: row.madeAt?.toISOString() ?? null,
+    },
     ...history,
   ].slice(0, HISTORY_MAX);
 }
@@ -143,43 +160,123 @@ const asJson = (history: HistoryEntry[]) => history as unknown as Prisma.InputJs
 // ------------------------------------------------------------------ prompts and portfolio (My profile)
 
 const settingsOf = (userId: string) =>
-  prisma.upworkUserSettings.findUnique({ where: { userId }, select: { proposalPrompts: true, portfolio: true } });
+  prisma.upworkUserSettings.findUnique({ where: { userId }, select: { proposalPrompts: true, portfolio: true, proposalBidders: true } });
 
 const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
-/** Each step's prompt: the user's own, else the default. */
-export function promptsOf(saved: Prisma.JsonValue | null | undefined): Record<ProposalStep, { text: string; custom: boolean }> {
-  const own = obj(saved);
-  const out = {} as Record<ProposalStep, { text: string; custom: boolean }>;
+type StepKey = '1' | '2' | '3' | '4';
+
+/**
+ * Where a step's system prompt comes from (the user's names, 2026-12-17):
+ * `job` this job's own (the card's ✎), `custom` the user's custom system
+ * prompt, `default` the default system prompt an Upwork Admin saved, `builtin`
+ * romva's built-in one (the default system prompt while no admin saved one).
+ */
+export type PromptSource = 'job' | 'custom' | 'default' | 'builtin';
+export interface PromptNow {
+  text: string;
+  /** The user's custom system prompt (My profile → Prompts). */
+  custom: boolean;
+  source: PromptSource;
+}
+
+/** The saved texts per step ({ "1": "…" }); empty ones left out. */
+function stepTexts(value: unknown): Partial<Record<StepKey, string>> {
+  const saved = obj(value);
+  const out: Partial<Record<StepKey, string>> = {};
   for (const step of PROPOSAL_STEPS) {
-    const text = own[String(step)];
-    out[step] = typeof text === 'string' && text.trim() ? { text, custom: true } : { text: DEFAULT_PROMPTS[step], custom: false };
+    const text = saved[String(step)];
+    if (typeof text === 'string' && text.trim()) out[String(step) as StepKey] = text;
   }
   return out;
 }
 
-export async function getPrompts(userId: string) {
-  const row = await settingsOf(userId);
-  return { prompts: promptsOf(row?.proposalPrompts), defaults: DEFAULT_PROMPTS, titles: STEP_TITLES };
+/** The default system prompts an Upwork Admin saved; a step missing: romva's built-in. */
+async function adminDefaults(): Promise<Partial<Record<StepKey, string>>> {
+  const row = await prisma.serverSettings.findUnique({ where: { id: 1 }, select: { upworkPromptDefaults: true } });
+  return stepTexts(row?.upworkPromptDefaults);
 }
 
-/** Saves the prompts given; null or empty: back to the default. */
-export async function savePrompts(userId: string, input: Partial<Record<'1' | '2' | '3' | '4', string | null>>) {
-  const row = await settingsOf(userId);
-  const next: Record<string, string> = {};
-  for (const [key, value] of Object.entries(obj(row?.proposalPrompts))) if (typeof value === 'string') next[key] = value;
+/** Each step's default system prompt now: the admins', else romva's built-in. */
+const defaultsOf = (admin: Partial<Record<StepKey, string>>) =>
+  Object.fromEntries(PROPOSAL_STEPS.map((step) => [String(step), admin[String(step) as StepKey] ?? DEFAULT_PROMPTS[step]])) as Record<StepKey, string>;
+
+/**
+ * Each step's system prompt for a user: their custom one (an admin's change
+ * never touches it), else the default system prompt (an admin's, else romva's).
+ */
+export function promptsOf(saved: Prisma.JsonValue | null | undefined, admin: Partial<Record<StepKey, string>> = {}): Record<ProposalStep, PromptNow> {
+  const own = stepTexts(saved);
+  const out = {} as Record<ProposalStep, PromptNow>;
   for (const step of PROPOSAL_STEPS) {
-    const key = String(step) as '1' | '2' | '3' | '4';
+    const key = String(step) as StepKey;
+    const custom = own[key];
+    const byAdmin = admin[key];
+    out[step] = custom
+      ? { text: custom, custom: true, source: 'custom' }
+      : byAdmin
+        ? { text: byAdmin, custom: false, source: 'default' }
+        : { text: DEFAULT_PROMPTS[step], custom: false, source: 'builtin' };
+  }
+  return out;
+}
+
+/** My profile → Prompts: the user's system prompt per step, the default system prompts, and whether they may edit those. */
+export async function getPrompts(userId: string, canEditDefaults = false) {
+  const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
+  return {
+    prompts: promptsOf(row?.proposalPrompts, admin),
+    /** The default system prompt per step now: the admins', else romva's built-in. */
+    defaults: defaultsOf(admin),
+    /** romva's built-in ones: an admin's Reset goes back to them. */
+    builtins: DEFAULT_PROMPTS,
+    /** The steps whose default system prompt an Upwork Admin saved. */
+    adminSaved: Object.fromEntries(PROPOSAL_STEPS.map((step) => [String(step), Boolean(admin[String(step) as StepKey])])) as Record<StepKey, boolean>,
+    titles: STEP_TITLES,
+    canEditDefaults,
+  };
+}
+
+/**
+ * Saves the user's custom system prompts given; null, empty or the default
+ * system prompt itself: back to following the default (an admin's later change
+ * reaches it again).
+ */
+export async function savePrompts(userId: string, input: Partial<Record<StepKey, string | null>>, canEditDefaults = false) {
+  const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
+  const defaults = defaultsOf(admin);
+  const next: Record<string, string> = { ...stepTexts(row?.proposalPrompts) };
+  for (const step of PROPOSAL_STEPS) {
+    const key = String(step) as StepKey;
     if (!(key in input)) continue;
     const text = input[key]?.trim();
-    // The default again is no prompt of one's own (a later change of the default reaches it).
-    if (!text || text === DEFAULT_PROMPTS[step]) delete next[key];
+    if (!text || text === defaults[key].trim()) delete next[key];
     else next[key] = text;
   }
   const data = { proposalPrompts: Object.keys(next).length ? (next as Prisma.InputJsonObject) : Prisma.DbNull };
   await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, ...data }, update: data });
-  return getPrompts(userId);
+  return getPrompts(userId, canEditDefaults);
+}
+
+/**
+ * An Upwork Admin saves the default system prompts given (2026-12-17); null,
+ * empty or romva's built-in text: back to romva's built-in. Users with a custom
+ * system prompt keep theirs.
+ */
+export async function saveDefaultPrompts(actor: UpworkActor, input: Partial<Record<StepKey, string | null>>) {
+  if (actor.upwork !== 'admin') throw new ForbiddenError('Only an Upwork Admin can change the default system prompts.');
+  const next: Record<string, string> = { ...(await adminDefaults()) };
+  for (const step of PROPOSAL_STEPS) {
+    const key = String(step) as StepKey;
+    if (!(key in input)) continue;
+    const text = input[key]?.trim();
+    if (!text || text === DEFAULT_PROMPTS[step]) delete next[key];
+    else next[key] = text;
+  }
+  const data = { upworkPromptDefaults: Object.keys(next).length ? (next as Prisma.InputJsonObject) : Prisma.DbNull };
+  await prisma.serverSettings.upsert({ where: { id: 1 }, create: { id: 1, ...data }, update: data });
+  return getPrompts(actor.id, true);
 }
 
 export function portfolioOf(saved: Prisma.JsonValue | null | undefined): PortfolioItem[] {
@@ -212,28 +309,59 @@ const allowedLinks = (portfolio: PortfolioItem[]) => portfolio.map((item) => ite
 
 /** Everything a step reads besides the step before, as it is now. */
 interface Ctx {
-  prompts: Record<ProposalStep, { text: string; custom: boolean }>;
+  /** Each step's system prompt for this job: this job's own, else the user's custom one, else the default. */
+  prompts: Record<ProposalStep, PromptNow>;
   portfolio: PortfolioItem[];
   job: LinkRow['job'];
-  /** "Use value" on card 1: step 2 gets step 1's links. */
+  /** "Use value" on card 1: step 2 gets step 1's value. */
   useLinks: boolean;
-  /** What step 2 gets from step 1: the ticked works' links, one a line; null: nothing (Use value off, or no links). */
+  /**
+   * What step 2 gets from step 1 ("Past project"): the ticked works' links, one a line, or all of card 1 when the
+   * user typed or edited it (2026-12-17); null: nothing (Use value off, or nothing in it).
+   */
   reference: string | null;
+  /** Card 1 was typed or edited by the user: all of it is the value. */
+  referenceAll: boolean;
+  /** Step 2's "Client info" (2026-12-17). */
+  client: { name: string | null; location: string | null };
+}
+
+/**
+ * Step 2's "Client info" (2026-12-17): the person chosen on the Job tab (else
+ * the client's name as read on Upwork), and the client's city and country.
+ */
+function clientOf(job: LinkRow['job']): Ctx['client'] {
+  const people = peopleOf(job.people);
+  const reach = reachOf(people, savedContact(job.contact));
+  const name = english(reach.person) ?? english(clientPeople(job, people).name);
+  const location = [job.clientCity, job.clientCountry].filter(Boolean).join(', ');
+  return { name: name?.trim() || null, location: location || null };
 }
 
 async function contextOf(link: { id: string; userId: string; job: LinkRow['job'] }): Promise<Ctx> {
-  const [settings, own, first] = await Promise.all([
+  const [settings, own, first, admin] = await Promise.all([
     settingsOf(link.userId),
-    prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalUseLinks: true } }),
-    prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId: link.id, step: 1 } }, select: { text: true, picks: true, version: true } }),
+    prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalUseLinks: true, proposalPrompts: true } }),
+    prisma.upworkProposalStep.findUnique({
+      where: { jobUserId_step: { jobUserId: link.id, step: 1 } },
+      select: { text: true, picks: true, version: true, via: true },
+    }),
+    adminDefaults(),
   ]);
   const useLinks = own?.proposalUseLinks ?? false;
+  const prompts = promptsOf(settings?.proposalPrompts, admin);
+  for (const [key, text] of Object.entries(stepTexts(own?.proposalPrompts))) prompts[Number(key) as ProposalStep] = { text, custom: false, source: 'job' };
+  // Typed or edited by the user (2026-12-17): all of it goes to step 2, links or not.
+  const referenceAll = first?.via === 'hand' && Boolean(first.text?.trim());
+  const value = !useLinks || !first?.text ? null : referenceAll ? first.text.trim() : referenceLinksText(referenceLinks(first.text, picksOf(first)));
   return {
-    prompts: promptsOf(settings?.proposalPrompts),
+    prompts,
     portfolio: portfolioOf(settings?.portfolio),
     job: link.job,
     useLinks,
-    reference: useLinks && first ? referenceLinksText(referenceLinks(first.text, picksOf(first))) : null,
+    reference: value || null,
+    referenceAll,
+    client: clientOf(link.job),
   };
 }
 
@@ -246,8 +374,9 @@ function currentInputs(step: ProposalStep, ctx: Ctx): Inputs {
       // From the web, not the portfolio (2026-12-07).
       return { prompt: prompt(1), job };
     case 2:
-      // Since 2026-12-08 step 2 reads only the job description and step 1's links (Use value): these, not step 1's version, make it out of date.
-      return { prompt: prompt(2), job, reference: hashOf(ctx.reference) };
+      // Step 2 reads only the job description, step 1's value (Use value) and, since 2026-12-17, the client info:
+      // these, not step 1's version, make it out of date.
+      return { prompt: prompt(2), job, reference: hashOf(ctx.reference), client: hashOf([ctx.client.name, ctx.client.location]) };
     default:
       // Steps 3 and 4 (2026-12-10): their prompt and the step before's result (its version), nothing else.
       return { prompt: prompt(step) };
@@ -275,6 +404,10 @@ export interface StepView {
   step: ProposalStep;
   title: string;
   text: string | null;
+  /** Steps 2–4 (2026-12-17): the proposal's title, the email subject (null: none yet). */
+  subject: string | null;
+  /** Where this step's system prompt comes from now: this job's own, the user's custom, the default or romva's built-in. */
+  promptSource: PromptSource;
   version: number;
   status: 'idle' | 'waiting' | 'working' | 'done' | 'failed';
   message: string | null;
@@ -298,8 +431,15 @@ export interface StepView {
   /** Step 1: the works in its text, and the ones ticked for step 2 (the first, until the user changes it). */
   items?: ReferenceItem[];
   picked?: number[];
-  /** Step 1: the links step 2 gets when "Use value" is on (the ticked works', or every link of a text that is no list). */
+  /** Step 1: the links step 2 gets when "Use value" is on (the ticked works'). */
   valueLinks?: ReferenceItem['links'];
+  /** Step 1 typed or edited by the user (2026-12-17): with Use value, step 2 gets all of its text, not only links. */
+  valueAll?: boolean;
+}
+
+export interface Bidder {
+  name: string;
+  country: string | null;
 }
 
 export interface ProposalView {
@@ -315,6 +455,12 @@ export interface ProposalView {
   final: string | null;
   /** The step `final` is from (null: no text yet). */
   finalStep: number | null;
+  /** That step's title (the email subject; null: none). */
+  finalSubject: string | null;
+  /** The bidder this proposal goes out as (null: none chosen). */
+  bidder: Bidder | null;
+  /** The user's bidders, newest first (their own proposal only; [] for another user's). */
+  bidders: Bidder[];
   /** The screening answers after the cover letter: each pasted in its own box on Upwork. */
   finalAnswers: ScreeningAnswer[];
   /** Why the final text may not be ready ("Step 2 is out of date: your note changed."): Copy final asks first. */
@@ -374,9 +520,19 @@ function needsRun(row: StepRow | undefined, before: StepRow | undefined, step: P
   return whyOutOfDate(step, row, before, ctx).length > 0;
 }
 
+/**
+ * Run all's need (2026-12-17): card 1 runs only with reference work (Use value
+ * on) and only while it has no text: made by the AI or typed by the user, it is
+ * never made again by Run all, even when out of date. The other steps as always.
+ */
+function runAllNeeds(row: StepRow | undefined, before: StepRow | undefined, step: ProposalStep, ctx: Ctx): boolean {
+  if (step === 1) return ctx.useLinks && !row?.text;
+  return needsRun(row, before, step, ctx);
+}
+
 /** The first step Run all would run (none: every step is done and up to date). */
 const nextToRun = (rows: Map<number, StepRow>, ctx: Ctx) =>
-  PROPOSAL_STEPS.find((step) => needsRun(rows.get(step), rows.get(step - 1), step, ctx));
+  PROPOSAL_STEPS.find((step) => runAllNeeds(rows.get(step), rows.get(step - 1), step, ctx));
 
 /** The kinds of the free check that must not reach the client. */
 const RED_KINDS = ['contact', 'link', 'length', 'placeholder'];
@@ -388,7 +544,8 @@ function finalWarnings(steps: StepView[], last: StepView | undefined, answers: S
   if (steps.some((step) => RUNNING.includes(step.status))) out.push('A step is running: the text may still change.');
   if (last.step < 4) out.push(`Step 4 (${STEP_TITLES[4]}) has not run: this is step ${last.step}’s text.`);
   for (const step of steps) {
-    if (step.step <= last.step && step.text && step.outOfDate) out.push(`Step ${step.step} is out of date: ${step.staleWhy.join(', ')}.`);
+    // Card 1 is never made again by Run all (2026-12-17): its own "Out of date" stays on the card, not here.
+    if (step.step > 1 && step.step <= last.step && step.text && step.outOfDate) out.push(`Step ${step.step} is out of date: ${step.staleWhy.join(', ')}.`);
   }
   const red = (last.check?.issues ?? []).filter((issue) => RED_KINDS.includes(issue.kind)).map((issue) => issue.label);
   if (red.length) out.push(`Still in the text: ${red.join(', ')}.`);
@@ -406,8 +563,12 @@ function isOutOfDate(row: StepRow | undefined, before: StepRow | undefined): boo
 async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   let rows = await stepRows(link.id);
   if (await expireStale(link, rows)) rows = await stepRows(link.id);
-  const fresh = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id: link.id }, select: { proposalNote: true, proposalRunAll: true, userId: true } });
+  const fresh = await prisma.upworkJobUser.findUniqueOrThrow({
+    where: { id: link.id },
+    select: { proposalNote: true, proposalRunAll: true, userId: true, proposalBidderName: true, proposalBidderCountry: true },
+  });
   const ctx = await contextOf({ id: link.id, userId: fresh.userId, job: link.job });
+  const mine = fresh.userId === actorId;
   const portfolio = ctx.portfolio;
   const links = allowedLinks(portfolio);
   const map = byStep(rows);
@@ -422,6 +583,8 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       step,
       title: STEP_TITLES[step],
       text: row?.text ?? null,
+      subject: step > 1 ? (row?.subject ?? null) : null,
+      promptSource: ctx.prompts[step].source,
       version: row?.version ?? 0,
       status: (row?.status ?? 'idle') as StepView['status'],
       message: row?.message ?? null,
@@ -442,15 +605,19 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   const last = [...steps].reverse().find((step) => step.text);
   const parts = last?.text ? (last.step > 1 ? splitProposal(last.text) : { letter: last.text, answers: [] }) : null;
   const questions = questionsOf(link.job.screeningQuestions);
+  const bidders = mine ? biddersOf((await settingsOf(fresh.userId))?.proposalBidders) : [];
   return {
     id: link.id,
-    mine: fresh.userId === actorId,
+    mine,
     note: fresh.proposalNote,
     runAll: fresh.proposalRunAll,
     useLinks: ctx.useLinks,
     steps,
     final: parts?.letter ?? null,
     finalStep: last?.step ?? null,
+    finalSubject: last?.subject ?? null,
+    bidder: fresh.proposalBidderName ? { name: fresh.proposalBidderName, country: fresh.proposalBidderCountry } : null,
+    bidders,
     finalAnswers: parts?.answers ?? [],
     finalWarnings: finalWarnings(steps, last, parts?.answers ?? [], questions),
     questions,
@@ -476,10 +643,90 @@ function picksOf(row: Pick<StepRow, 'picks' | 'version'> | null | undefined): nu
   return saved['items'].filter((n): n is number => Number.isInteger(n));
 }
 
-function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'picked' | 'valueLinks'> {
+function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'picked' | 'valueLinks' | 'valueAll'> {
   const items = referenceItems(row?.text);
   const picks = picksOf(row);
-  return { items, picked: pickedNumbers(items, picks), valueLinks: referenceLinks(row?.text, picks) };
+  // Typed or edited by the user (2026-12-17): all of it is the value, so there is nothing to tick.
+  const valueAll = row?.via === 'hand' && Boolean(row.text?.trim());
+  return { items: valueAll ? [] : items, picked: pickedNumbers(items, picks), valueLinks: referenceLinks(row?.text, picks), valueAll };
+}
+
+// ------------------------------------------------------------------ the bidder (2026-12-17)
+
+/** The most bidders a user's list keeps. */
+const BIDDERS_MAX = 20;
+
+function biddersOf(value: unknown): Bidder[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((raw): Bidder[] => {
+    const row = obj(raw);
+    const name = typeof row['name'] === 'string' ? row['name'].trim() : '';
+    if (!name) return [];
+    const country = typeof row['country'] === 'string' && row['country'].trim() ? row['country'].trim() : null;
+    return [{ name, country }];
+  });
+}
+
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * The bidder on this job's Proposal tab: kept on the job, and put first in the
+ * user's list (the profile's last one; a used name brings its country back).
+ * No name: the job has no bidder.
+ */
+export async function saveBidder(actor: UpworkActor, id: string, input: { name: string | null; country: string | null }): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  const name = input.name?.trim().slice(0, 80) || null;
+  const country = name ? input.country?.trim().slice(0, 60) || null : null;
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalBidderName: name, proposalBidderCountry: country } });
+  if (name) {
+    const before = biddersOf((await settingsOf(link.userId))?.proposalBidders).filter((bidder) => !sameName(bidder.name, name));
+    const list = [{ name, country }, ...before].slice(0, BIDDERS_MAX);
+    const data = { proposalBidders: list as unknown as Prisma.InputJsonArray };
+    await prisma.upworkUserSettings.upsert({ where: { userId: link.userId }, create: { userId: link.userId, ...data }, update: data });
+  }
+  return view(link, actor.id);
+}
+
+/** Takes a name out of the user's list (the × in the bidder ▾); a job that has it keeps it. */
+export async function removeBidder(userId: string, name: string): Promise<{ bidders: Bidder[] }> {
+  const list = biddersOf((await settingsOf(userId))?.proposalBidders);
+  const next = list.filter((bidder) => !sameName(bidder.name, name));
+  if (next.length !== list.length) {
+    await prisma.upworkUserSettings.update({ where: { userId }, data: { proposalBidders: next as unknown as Prisma.InputJsonArray } });
+  }
+  return { bidders: next };
+}
+
+// ------------------------------------------------------------------ this job's own system prompts (the card's ✎)
+
+/** Each step's system prompt for this job, and where it comes from (the card's ✎ pop-up). */
+export async function getJobPrompts(actor: UpworkActor, id: string) {
+  const link = await findOwned(actor, id);
+  const ctx = await contextOf(link);
+  return { prompts: ctx.prompts, titles: STEP_TITLES };
+}
+
+/**
+ * Saves this job's own system prompt for one step (2026-12-17): only this job
+ * uses it. Null, empty or the user's own system prompt itself: this job follows
+ * the user's system prompt again ("Back to my system prompt").
+ */
+export async function saveJobPrompt(actor: UpworkActor, id: string, step: ProposalStep, text: string | null): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  const [own, settings, admin] = await Promise.all([
+    prisma.upworkJobUser.findUniqueOrThrow({ where: { id: link.id }, select: { proposalPrompts: true } }),
+    settingsOf(link.userId),
+    adminDefaults(),
+  ]);
+  const key = String(step) as StepKey;
+  const next: Record<string, string> = { ...stepTexts(own.proposalPrompts) };
+  const value = text?.trim();
+  if (!value || value === promptsOf(settings?.proposalPrompts, admin)[step].text.trim()) delete next[key];
+  else next[key] = value;
+  const data = { proposalPrompts: Object.keys(next).length ? (next as Prisma.InputJsonObject) : Prisma.DbNull };
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data });
+  return view(link, actor.id);
 }
 
 // ------------------------------------------------------------------ the data each step gets
@@ -511,10 +758,16 @@ function jobOf(job: LinkRow['job']): ProposalJob {
 
 function questionFor(step: ProposalStep, rows: Map<number, StepRow>, ctx: Ctx): string {
   const data: StepData = { job: jobOf(ctx.job) };
-  // Step 2 (the user's base, 2026-12-08): the job description, and card 1's links when Use value is on. Nothing else.
-  if (step === 2) data.reference = ctx.reference;
-  // Steps 3 and 4 (2026-12-10): the step before's result.
-  if (step >= 3) data.before = rows.get(step - 1)?.text ?? null;
+  // Step 2 (the user's template, 2026-12-17): the job description, the client info, and card 1's value when Use value is on.
+  if (step === 2) {
+    data.reference = ctx.reference;
+    data.client = ctx.client;
+  }
+  // Steps 3 and 4 (2026-12-10): the step before's result, and its title (2026-12-17).
+  if (step >= 3) {
+    data.before = rows.get(step - 1)?.text ?? null;
+    data.beforeSubject = rows.get(step - 1)?.subject ?? null;
+  }
   return proposalQuestion(step, ctx.prompts[step].text, data);
 }
 
@@ -644,11 +897,33 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
       return false;
     }
     const used = inputsOf(row.runInputs);
+    // Steps 2–4 (2026-12-17): the title on the answer's first line goes to its own box; without one, steps 3 and 4
+    // keep the step before's title, and step 2 keeps its own.
+    let text = outcome.text;
+    let subject = row.subject;
+    if (step >= 2) {
+      const parts = splitTitle(outcome.text);
+      text = parts.text;
+      subject = parts.subject ?? subject;
+      if (!parts.subject && step >= 3) {
+        const before = await tx.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId, step: step - 1 } }, select: { subject: true } });
+        subject = before?.subject ?? subject;
+      }
+      if (!text.trim()) {
+        await tx.upworkProposalStep.update({
+          where: { id: row.id },
+          data: { status: 'failed', message: 'The AI gave a title but no proposal text. Try again.', taskId: null, runBasedOn: null, runInputs: Prisma.DbNull },
+        });
+        await tx.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false } });
+        return false;
+      }
+    }
     await tx.upworkProposalStep.update({
       where: { id: row.id },
       data: {
         // Steps 2–4: the proposal ends with a sign-off ("Best Regards" when the AI left it out).
-        text: step >= 2 ? withSignOff(outcome.text) : outcome.text,
+        text: step >= 2 ? withSignOff(text) : text,
+        subject: step >= 2 ? subject : null,
         history: asJson(pushed(row)),
         version: row.version + 1,
         basedOn: row.runBasedOn,
@@ -712,10 +987,15 @@ export async function generateStep(actor: UpworkActor, id: string, step: Proposa
   return { view: await view(link, actor.id), ...started };
 }
 
-/** Run all: every step that is empty, out of date or failed, in order. The first is handed to betaU by the page. */
-export async function runAll(actor: UpworkActor, id: string): Promise<ProposalStarted> {
+/**
+ * Run all: every step that is empty, out of date or failed, in order. The first is handed to betaU by the page.
+ * With reference work (the default, 2026-12-17) Use value turns on and card 1 runs only while it is empty;
+ * without, Use value turns off and card 1 never runs (step 2 gets no "Past project").
+ */
+export async function runAll(actor: UpworkActor, id: string, reference = true): Promise<ProposalStarted> {
   const link = await ownLink(actor, id);
   await expireStale(link, await stepRows(link.id));
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: reference } });
   const rows = byStep(await stepRows(link.id));
   if (PROPOSAL_STEPS.some((step) => RUNNING.includes(rows.get(step)?.status ?? ''))) {
     // A step runs now: Run all goes on after it.
@@ -751,17 +1031,23 @@ export async function stopProposal(actor: UpworkActor, id: string): Promise<Prop
   return view(link, actor.id);
 }
 
-/** The user's own edit: the next steps use it (and are out of date). */
-export async function saveStepText(actor: UpworkActor, id: string, step: ProposalStep, text: string): Promise<ProposalView> {
+/**
+ * The user's own edit: the next steps use it (and are out of date). Steps 2–4 may change their title too
+ * (`subject`; left out: it stays). Card 1 typed or edited (2026-12-17): all of it is step 2's value, and Use
+ * value turns on by itself.
+ */
+export async function saveStepText(actor: UpworkActor, id: string, step: ProposalStep, text: string, subject?: string | null): Promise<ProposalView> {
   const link = await ownLink(actor, id);
   const rows = byStep(await stepRows(link.id));
   const row = rows.get(step);
   if (row && RUNNING.includes(row.status)) throw new ConflictError(`Step ${step} is running. Wait for it, or press Stop.`);
   const value = text.replace(/\r\n?/g, '\n');
-  if ((row?.text ?? '') === value) return view(link, actor.id);
+  const title = step === 1 ? null : subject === undefined ? (row?.subject ?? null) : subject?.trim().slice(0, 200) || null;
+  if ((row?.text ?? '') === value && (row?.subject ?? null) === title) return view(link, actor.id);
   const before = step > 1 ? rows.get(step - 1) : undefined;
   const data = {
     text: value.trim() ? value : null,
+    subject: title,
     history: asJson(pushed(row)),
     version: (row?.version ?? 0) + 1,
     // What it was made from stays; typed from nothing: from the step before as it is now, and nothing else.
@@ -774,6 +1060,7 @@ export async function saveStepText(actor: UpworkActor, id: string, step: Proposa
   };
   if (row) await prisma.upworkProposalStep.update({ where: { id: row.id }, data });
   else await prisma.upworkProposalStep.create({ data: { jobUserId: link.id, step, ...data } });
+  if (step === 1 && value.trim()) await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: true } });
   return view(link, actor.id);
 }
 
@@ -788,6 +1075,8 @@ export async function undoStep(actor: UpworkActor, id: string, step: ProposalSte
     where: { id: row.id },
     data: {
       text: last.text,
+      // A text kept before titles existed keeps the title there is now.
+      subject: last.subject !== undefined ? last.subject : row.subject,
       history: asJson(rest),
       version: row.version + 1,
       basedOn: last.basedOn,

@@ -378,7 +378,18 @@ export const GenerateStepSchema = z.object({
   via,
   keyId: z.uuid().nullish(),
 });
-export const StepTextSchema = z.object({ text: z.string().max(20_000) });
+/** A step's text typed by the user, and (steps 2–4) its title, the email subject (left out: it stays). */
+export const StepTextSchema = z.object({ text: z.string().max(20_000), subject: z.string().max(300).nullish() });
+/** Run all (2026-12-17): with reference work (the default) or without. */
+export const RunAllSchema = z.object({ reference: z.boolean().optional() });
+/** This job's own system prompt for one step (the card's ✎); null: back to the user's system prompt. */
+export const JobPromptSchema = z.object({
+  step: z.number().int().min(1).max(4),
+  text: z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
+});
+/** The bidder on a job's Proposal tab: the name (null or empty: none) and the country. */
+export const BidderSchema = z.object({ name: z.string().max(80).nullable(), country: z.string().max(60).nullable() });
+export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(80) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */
 export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).max(99) });
 export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });

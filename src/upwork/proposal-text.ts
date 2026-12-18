@@ -8,9 +8,9 @@
  *
  * Step 1 searches the web for public solutions that match the job (since
  * 2026-12-07, the user's wish: no portfolio); the user ticks one or two, and
- * step 2 uses them as ideas only, never as the user's own work. Step 2 gets the
- * person the user picked on the job: their name, role and company, never their
- * email, phone or LinkedIn. A "possible" person gives only the company (answer 6a).
+ * step 2 gets them as "Past project". Step 2 also gets the client's name and
+ * location (2026-12-17), never an email, phone or LinkedIn. Steps 2–4 answer
+ * with a title (the email subject) on their first line.
  */
 import type { ProposalStep } from './methods.js';
 import { PROPOSAL_RULE } from './proposal-rule.js';
@@ -71,10 +71,16 @@ export interface ProposalJob {
 
 export interface StepData {
   job: ProposalJob;
-  /** Step 2: the links of the step-1 products the user ticked, only when "Use value" is on (after "--" at the prompt's end). */
+  /**
+   * Step 2's "Past project:" (only when "Use value" is on): the links of the step-1 products the user ticked,
+   * or all of card 1 when the user typed or edited it (2026-12-17).
+   */
   reference?: string | null;
-  /** Steps 3 and 4: the text to work on (step 2's result, step 3's result). */
+  /** Step 2's "Client info:" (2026-12-17): the client's name and location (null: not known). */
+  client?: { name: string | null; location: string | null } | null;
+  /** Steps 3 and 4: the text to work on (step 2's result, step 3's result), and its title. */
   before?: string | null;
+  beforeSubject?: string | null;
 }
 
 /** The job's screening questions as saved (null: betaU has not read them yet; []: none). */
@@ -160,19 +166,51 @@ export const REFERENCE_FORMAT =
   '"Website: <link>", and for a mobile app also "Google Play: <link>" and "Apple App Store: <link>" (leave out a store it is not in), ' +
   'then a line "Why: …". One item per product, nothing between the items.';
 
-/** Step 2's data, the user's own base (2026-12-08): the job description. Nothing else. */
-export function stepTwoBase(data: Pick<StepData, 'job'>): string {
-  return `jd is \`${cut(data.job.description, 12_000)}\``;
+/**
+ * Step 2's data, the user's template (2026-12-17): the job description after
+ * "JD:", the client's name and location after "Client info:", and card 1's
+ * value after "Past project:" (only with Use value). Nothing else. Until
+ * 2026-12-17: the links after a "--" line, and "jd is `…`".
+ */
+export function stepTwoData(data: Pick<StepData, 'job' | 'client' | 'reference'>): string {
+  const name = data.client?.name?.trim() || 'name not known';
+  const location = data.client?.location?.trim() || 'location not known';
+  const lines = [`JD: ${cut(data.job.description, 12_000)}`, '', `Client info: ${name}, ${location}`];
+  const value = String(data.reference ?? '').trim();
+  if (value) lines.push('', `Past project:${value.includes('\n') ? '\n' : ' '}${cut(value, 6000)}`);
+  return lines.join('\n');
 }
 
+/** Step 2 (the user, 2026-12-17): the proposal must name the client and their location. */
+export const CLIENT_FORMAT =
+  'Address the client once by the name in "Client info" (when it says "name not known", use no name), and mention their location ' +
+  'once in a natural way (when it is known). It is the client\'s location, never yours.';
+
+/** Steps 2–4 (2026-12-17): the proposal's title, the subject of the email to the client, as the result's first line. */
+export const TITLE_FORMAT =
+  'Before the proposal, the result starts with one line "Title: <a short, specific title for this proposal, as an email subject to the client>", ' +
+  'then a blank line. No "Re:" and nothing misleading.';
+
+/** Steps 3 and 4: the title of the step before comes with the text, and is kept or made better the same way. */
+export const KEEP_TITLE =
+  'Before the proposal, the result starts with one line "Title: <the title>": the title given below, made better the same way as the ' +
+  'proposal (or kept), then a blank line.';
+
+/** "Title: …", "**Subject:** …": the title line at the top of a result. */
+const TITLE_LINE = /^[ \t]*[*_#>]*[ \t]*(?:title|subject)[ \t]*[*_]*[ \t]*[:：][ \t]*[*_]*[ \t]*(.*?)[ \t]*[*_]*[ \t]*$/i;
+
 /**
- * Step 2's prompt (the user, 2026-12-11): when card 1 has ticked works (Use
- * value on), their links go at the end of the prompt after a "--" line, one a
- * line, the link only. None: the prompt alone.
+ * Steps 2–4 (2026-12-17): the title at the top of a result, and the text
+ * without it. None there: the text as it is, and no title.
  */
-export function stepTwoPrompt(prompt: string, reference: string | null | undefined): string {
-  const links = String(reference ?? '').trim();
-  return links ? `${prompt.trim()}\n--\n${cut(links, 6000)}` : prompt.trim();
+export function splitTitle(text: string | null | undefined): { subject: string | null; text: string } {
+  const value = String(text ?? '').replace(/\r\n?/g, '\n').trim();
+  const lines = value.split('\n');
+  const first = lines.findIndex((line) => line.trim() !== '');
+  const match = first >= 0 ? TITLE_LINE.exec(lines[first]!) : null;
+  if (!match) return { subject: null, text: value };
+  const subject = match[1]!.replace(/^["“'*_\s]+|["”'*_\s]+$/g, '').trim().slice(0, 200);
+  return { subject: subject || null, text: lines.slice(first + 1).join('\n').trim() };
 }
 
 /** How many solutions step 2 may get: the user ticks one or two (the best match is ticked at first). */
@@ -210,24 +248,25 @@ export function withSignOff(text: string): string {
   return `${letter}\n\n${SIGN_OFF}${rest ? `\n\n${rest}` : ''}`;
 }
 
-/** The question for one step: the user's instruction, how to answer, then the data. */
+/**
+ * The question for one step. Step 2 (the user's template, 2026-12-17): the
+ * prompt, its data (JD, Client info, Past project), then how to answer. Steps
+ * 1, 3 and 4: the prompt, how to answer, then the data.
+ */
 export function proposalQuestion(step: ProposalStep, prompt: string, data: StepData): string {
-  const blocks: Array<string | null> = [];
-  if (step === 1) {
-    blocks.push(jobBlock(data.job));
-  } else if (step === 2) {
-    blocks.push(stepTwoBase(data));
-  } else {
-    // Steps 3 and 4 (the user's roles, 2026-12-10): the prompt and the step before's result, nothing else.
-    blocks.push(`### The proposal\n${cut(data.before, 12_000)}`);
-  }
   const format: string[] = [];
   if (step === 1) format.push(REFERENCE_FORMAT);
-  if (step >= 2) format.push(PROPOSAL_ONLY);
+  if (step === 2) format.push(CLIENT_FORMAT);
+  if (step >= 2) format.push(PROPOSAL_ONLY, step >= 3 && data.beforeSubject ? KEEP_TITLE : TITLE_FORMAT);
   if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
   format.push(ANSWER_FORMAT);
-  const head = step === 2 ? stepTwoPrompt(prompt, data.reference) : prompt.trim();
-  return [head, ...format,...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
+  if (step === 2) return [prompt.trim(), stepTwoData(data), ...format].join('\n\n');
+  // Steps 3 and 4 (the user's roles, 2026-12-10): the prompt and the step before's result (and its title), nothing else.
+  const blocks =
+    step === 1
+      ? [jobBlock(data.job)]
+      : [data.beforeSubject ? `### The title\n${data.beforeSubject}` : null, `### The proposal\n${cut(data.before, 12_000)}`];
+  return [prompt.trim(), ...format, ...blocks.filter((block): block is string => Boolean(block))].join('\n\n');
 }
 
 // ------------------------------------------------------------------ step 1's works

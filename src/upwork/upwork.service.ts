@@ -122,7 +122,7 @@ type JobRow = LinkRow['job'];
  * The client's people the reviews name, newest first (at most 3), and the one
  * shown: the poster picked as the right person, else the newest.
  */
-function clientPeople(row: { clientName: string | null; clientNames: string[] }, people: UpworkPerson[]) {
+export function clientPeople(row: { clientName: string | null; clientNames: string[] }, people: UpworkPerson[]) {
   const names = clientNames(row);
   const picked = people.find((person) => person.right && person.role === 'poster');
   const shown = picked && names.some((name) => name.toLowerCase() === picked.name.toLowerCase()) ? picked.name : (names[0] ?? row.clientName);

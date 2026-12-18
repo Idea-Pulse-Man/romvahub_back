@@ -11,7 +11,11 @@ import { capOf, routeFor } from '../src/upwork/methods.js';
 import { problemHooks } from '../src/upwork/problems.js';
 import {
   ANSWER_FORMAT,
+  CLIENT_FORMAT,
+  KEEP_TITLE,
   PROPOSAL_ONLY,
+  TITLE_FORMAT,
+  splitTitle,
   withSignOff,
   DEFAULT_PROMPTS,
   PROMPT_MAX,
@@ -173,23 +177,31 @@ describe('the proposal’s words (no AI)', () => {
 
   const JOB = { title: 'T', description: 'D', skills: [], pay: null, category: null, experience: null, duration: null, workload: null, location: null };
 
-  it('step 2 is the user’s base: the prompt, "--" and card 1’s links (only when Use value is on), then "jd is `…`"', () => {
+  it('step 2 is the user’s template: the prompt, "JD:", "Client info:" and "Past project:" (only with Use value), then the answer lines', () => {
     const job = { ...JOB, title: 'Dating app', description: 'Build a Christian dating app.', skills: ['Flutter'] };
     const links = 'https://www.arkdating.app/\nhttps://play.google.com/store/apps/details?id=app.ark.dating';
-    const question = proposalQuestion(2, 'Write it.', { job, reference: links });
-    expect(question.startsWith(`Write it.\n--\n${links}\n\n`)).toBe(true);
-    expect(question).toContain('jd is `Build a Christian dating app.`');
-    expect(question).not.toContain('my past project');
-    // Only the description and the links: no title, skills, client, person, note or screening questions.
+    const client = { name: 'Justin', location: 'Atlanta, United States' };
+    const question = proposalQuestion(2, 'Write it.', { job, reference: links, client });
+    expect(question.startsWith(`Write it.\n\nJD: Build a Christian dating app.\n\nClient info: Justin, Atlanta, United States\n\nPast project:\n${links}\n\n`)).toBe(true);
+    expect(question).toContain(TITLE_FORMAT);
+    expect(question.endsWith(ANSWER_FORMAT)).toBe(true);
+    // Nothing else: no job title, skills or screening questions.
     expect(question).not.toContain('Dating app');
     expect(question).not.toContain('Flutter');
     expect(question).not.toContain('###');
-    expect(question.startsWith('Write it.')).toBe(true);
-    expect(question).toContain('===BEGIN===');
-    // Use value off: the jd only.
-    const alone = proposalQuestion(2, 'Write it.', { job, reference: null });
-    expect(alone).toContain('jd is `Build a Christian dating app.`');
-    expect(alone).not.toContain('\n--\n');
+    // Use value off and nothing known of the client: no "Past project", and the client info says so.
+    const alone = proposalQuestion(2, 'Write it.', { job, reference: null, client: null });
+    expect(alone).toContain('Client info: name not known, location not known');
+    expect(alone).not.toContain('Past project');
+  });
+
+  it('steps 2–4 answer with a title on the first line; steps 3–4 get it with the text', () => {
+    expect(splitTitle('Title: Fix your GPS routing\n\nHi Sarah,\nBody.')).toEqual({ subject: 'Fix your GPS routing', text: 'Hi Sarah,\nBody.' });
+    expect(splitTitle('**Subject:** "A dashboard in 2 weeks"\nHi.')).toEqual({ subject: 'A dashboard in 2 weeks', text: 'Hi.' });
+    expect(splitTitle('Hi Sarah, no title here.')).toEqual({ subject: null, text: 'Hi Sarah, no title here.' });
+    const three = proposalQuestion(3, 'Rewrite.', { job: JOB, before: 'Draft.', beforeSubject: 'Fix your GPS routing' });
+    expect(three).toContain('### The title\nFix your GPS routing\n\n### The proposal\nDraft.');
+    expect(three).toContain(KEEP_TITLE);
   });
 
   it('step 2’s default is the user’s proposal rule made for romva: its skeleton, the "--" links, the jd, the markers and the screening frame', () => {
@@ -201,12 +213,12 @@ describe('the proposal’s words (no AI)', () => {
     expect(rule.split('\n')).toContain('Warm regards from');
     expect(rule).toContain('## 12. Sites already used');
     expect(rule).toContain('7daysperformance.co.uk');
-    // Made for the generator: the "--" links are the sites, the jd comes after "jd is", romva's answer format, no code block.
-    expect(rule).toContain('Links under the "--" line come first');
-    expect(rule).toContain('the job description after "jd is"');
+    // Made for the generator: the "Past project:" links are the sites, the jd comes after "JD:", romva's answer format, no code block.
+    expect(rule).toContain('Links under "Past project:" come first');
+    expect(rule).toContain('the job description after "JD:"');
     expect(rule).toContain('No code block');
-    // No line of the rule is "--" and no backtick in it: the links' line and the jd's quotes stay the only ones.
-    expect(rule.split('\n').some((line) => line.trim() === '--')).toBe(false);
+    // No line of the rule starts like the question's own lines, and no backtick in it.
+    expect(rule.split('\n').some((line) => /^(JD|Client info|Past project):/.test(line))).toBe(false);
     expect(rule).not.toContain('`');
     expect(rule).toBe(rule.trim());
     // The two sites are never claimed as the user's work (left out of the file: "invent credible experience").
@@ -214,13 +226,15 @@ describe('the proposal’s words (no AI)', () => {
     expect(rule).not.toMatch(/imagine you were one of its developers|invent credible experience|Invented portfolio experience/i);
     expect(rule.length).toBeLessThanOrEqual(PROMPT_MAX);
 
-    // The question: the rule, "--" and the links, the answer format, then the jd.
+    // The question: the rule, the jd, the client info, the links, then the answer lines.
     const job = { ...JOB, description: 'Build a Christian dating app.' };
     const links = 'https://www.arkdating.app/\nhttps://play.google.com/store/apps/details?id=app.ark.dating';
     const question = proposalQuestion(2, rule, { job, reference: links });
-    expect(question.startsWith(`${rule}\n--\n${links}\n\n${PROPOSAL_ONLY}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
-    expect(question.endsWith('jd is `Build a Christian dating app.`')).toBe(true);
-    expect(proposalQuestion(2, rule, { job, reference: null }).startsWith(`${rule}\n\n${PROPOSAL_ONLY}\n\n${ANSWER_FORMAT}\n\n`)).toBe(true);
+    expect(question).toBe(
+      `${rule}\n\nJD: Build a Christian dating app.\n\nClient info: name not known, location not known\n\nPast project:\n${links}\n\n` +
+        `${CLIENT_FORMAT}\n\n${PROPOSAL_ONLY}\n\n${TITLE_FORMAT}\n\n${ANSWER_FORMAT}`,
+    );
+    expect(proposalQuestion(2, rule, { job, reference: null })).not.toContain('\n\nPast project:');
 
     // An answer in the rule's skeleton, with its screening answers: Copy final splits the letter from them.
     const answer = [
@@ -429,11 +443,10 @@ describe('the Proposal tab', () => {
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
     const question2 = asked[1]!.turns[0]!.text;
-    // The user's base (2026-12-08): the jd and card 1's links, nothing else (no note, no client).
-    expect(question2).toContain(
-      'jd is `We need a React dashboard for our sales team. Please share relevant references from similar projects.`',
-    );
-    expect(question2).toContain('\n--\nhttps://github.com/me/dash\n\n');
+    // The user's template (2026-12-17): the jd, the client info and card 1's links, nothing else (no note).
+    expect(question2).toContain('JD: We need a React dashboard for our sales team. Please share relevant references from similar projects.');
+    expect(question2).toContain('\n\nClient info: Justin, Atlanta, United States\n\n');
+    expect(question2).toContain('\n\nPast project: https://github.com/me/dash\n\n');
     expect(question2).not.toContain('1. Sales dashboard');
     expect(question2).not.toContain('Say I can start Monday.');
     // No data block of romva's after the prompt (the default prompt, the proposal rule, has its own "### Screening questions" line).
@@ -459,7 +472,7 @@ describe('the Proposal tab', () => {
     await settle(id);
     seen = await proposalOf(id);
     expect(seen.steps.map((s: { outOfDate: boolean }) => s.outOfDate)).toEqual([false, true, false, false]);
-    expect(seen.steps[1].staleWhy).toEqual(['step 1’s links changed (Use value or the ticks)']);
+    expect(seen.steps[1].staleWhy).toEqual(['step 1’s value changed (Use value, the ticks or its text)']);
     expect(seen.steps[1].text).toBeTruthy();
 
     // Runs are counted per method.
@@ -505,7 +518,8 @@ describe('the Proposal tab', () => {
     const bearer = { Authorization: `Bearer ${token}` };
     const id = await save();
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/1`).send({ text: 'My references, typed:\nhttps://ref.example/app\nIt has a nice onboarding.' }).expect(200);
-    await user.agent.put(`/api/upwork/jobs/${id}/proposal/use-links`).send({ use: true }).expect(200);
+    // Typed by the user (2026-12-17): Use value turns on by itself, and all of it is the value (nothing to tick).
+    expect(await proposalOf(id)).toMatchObject({ useLinks: true, steps: expect.arrayContaining([expect.objectContaining({ step: 1, valueAll: true, items: [] })]) });
 
     const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     const task = started.body.task as { id: string; site: string };
@@ -516,9 +530,8 @@ describe('the Proposal tab', () => {
 
     const read = await request().get(`/api/upwork/ai-tasks/${task.id}`).set(bearer).expect(200);
     expect(read.body).toMatchObject({ kind: 'proposal', step: 2, webSearch: false, choice: { model: 'GPT-6.2 Sol', effort: 'medium' } });
-    // A typed step 1 that is no list: its links, only the links.
-    expect(read.body.question).toContain('\n--\nhttps://ref.example/app\n\n');
-    expect(read.body.question).not.toContain('nice onboarding');
+    // A typed step 1: all of it.
+    expect(read.body.question).toContain('\n\nPast project:\nMy references, typed:\nhttps://ref.example/app\nIt has a nice onboarding.\n\n');
     expect((await proposalOf(id)).steps[1].status).toBe('working');
 
     const again = await request().post(`/api/upwork/ai-tasks/${task.id}/answer`).set(bearer).send({ answer: '===BEGIN===\n===END===' }).expect(200);
@@ -585,15 +598,15 @@ describe('the Proposal tab', () => {
     // Use value not clicked: step 2 gets nothing from step 1.
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[1]!.turns[0]!.text).not.toContain('\n--\n');
+    expect(asked[1]!.turns[0]!.text).not.toContain('\n\nPast project:');
     expect(asked[1]!.turns[0]!.text).not.toContain('github.com/me/dash');
 
     // Use value: step 2 made without it is out of date; then it gets the ticked work's links, only the links.
     const used = await user.agent.put(`/api/upwork/jobs/${id}/proposal/use-links`).send({ use: true }).expect(200);
-    expect(used.body.steps[1]).toMatchObject({ outOfDate: true, staleWhy: ['step 1’s links changed (Use value or the ticks)'] });
+    expect(used.body.steps[1]).toMatchObject({ outOfDate: true, staleWhy: ['step 1’s value changed (Use value, the ticks or its text)'] });
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
-    expect(asked[2]!.turns[0]!.text).toContain('\n--\nhttps://github.com/me/dash\n\n');
+    expect(asked[2]!.turns[0]!.text).toContain('\n\nPast project: https://github.com/me/dash\n\n');
     expect(asked[2]!.turns[0]!.text).not.toContain('**Sales dashboard**');
     expect(asked[2]!.turns[0]!.text).not.toContain('example.com/invoice');
 
@@ -607,7 +620,7 @@ describe('the Proposal tab', () => {
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
     await settle(id);
     const question = asked[3]!.turns[0]!.text;
-    expect(question).toContain('\n--\nhttps://github.com/me/dash\nhttps://example.com/crm\n\n');
+    expect(question).toContain('\n\nPast project:\nhttps://github.com/me/dash\nhttps://example.com/crm\n\n');
     expect(question).not.toContain('CRM sync');
     expect(question).not.toContain('example.com/shop');
     expect(question).not.toContain('example.com/invoice');
@@ -634,7 +647,7 @@ describe('the Proposal tab', () => {
   it('prompts: one’s own per step, Reset to default; and they reach the question', async () => {
     await onKeys();
     const saved = await user.agent.put('/api/upwork/me/prompts').send({ '1': 'Pick ONE project only.' }).expect(200);
-    expect(saved.body.prompts['1']).toEqual({ text: 'Pick ONE project only.', custom: true });
+    expect(saved.body.prompts['1']).toEqual({ text: 'Pick ONE project only.', custom: true, source: 'custom' });
     expect(saved.body.prompts['2'].custom).toBe(false);
     const id = await save();
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/1/generate`).send({}).expect(200);
@@ -646,8 +659,12 @@ describe('the Proposal tab', () => {
 
     // Step 2's default is the long proposal rule (2026-12-11): it can be saved with one's own lines; saved as it is, it stays the default.
     const longer = `${DEFAULT_PROMPTS[2]}\nMy rate is $40/hour.`;
-    expect((await user.agent.put('/api/upwork/me/prompts').send({ '2': longer }).expect(200)).body.prompts['2']).toEqual({ text: longer, custom: true });
-    expect((await user.agent.put('/api/upwork/me/prompts').send({ '2': DEFAULT_PROMPTS[2] }).expect(200)).body.prompts['2']).toEqual({ text: DEFAULT_PROMPTS[2], custom: false });
+    expect((await user.agent.put('/api/upwork/me/prompts').send({ '2': longer }).expect(200)).body.prompts['2']).toEqual({ text: longer, custom: true, source: 'custom' });
+    expect((await user.agent.put('/api/upwork/me/prompts').send({ '2': DEFAULT_PROMPTS[2] }).expect(200)).body.prompts['2']).toEqual({
+      text: DEFAULT_PROMPTS[2],
+      custom: false,
+      source: 'builtin',
+    });
     const tooLong = await user.agent.put('/api/upwork/me/prompts').send({ '2': 'x'.repeat(PROMPT_MAX + 1) }).expect(400);
     expect(JSON.stringify(tooLong.body)).toContain('30,000 characters at most');
   });
@@ -677,12 +694,12 @@ describe('the Proposal tab', () => {
     // Step 4 reads only its prompt and step 3's result: the portfolio does not count (2026-12-10).
     expect(seen.steps[3].staleWhy).toEqual([]);
 
-    // Run all: step 1 first (out of date), then every step after it.
+    // Run all (2026-12-17): card 1 has text, so it is not made again (it stays out of date); every step after it runs.
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({}).expect(200);
     await settle(id);
     seen = await proposalOf(id);
-    expect(asked).toHaveLength(8);
-    expect(seen.steps.every((s: { outOfDate: boolean }) => !s.outOfDate)).toBe(true);
+    expect(asked).toHaveLength(7);
+    expect(seen.steps.map((s: { outOfDate: boolean }) => s.outOfDate)).toEqual([true, false, false, false]);
     expect(seen.finalWarnings).toEqual([]);
     // Undo brings back the old text and what it was made from: out of date again.
     const undone = await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/undo`).send({}).expect(200);
@@ -766,5 +783,63 @@ describe('the Proposal tab', () => {
     expect((await proposalOf(id)).questions).toBeNull();
     const none = await save(user, { screeningQuestions: [] });
     expect((await proposalOf(none)).questions).toEqual([]);
+  });
+
+  it('system prompts: the default an admin saves reaches users without a custom one; a custom one and this job’s own stay', async () => {
+    const admin = await upworkUser('ADMIN');
+    await user.agent.put('/api/upwork/prompt-defaults').send({ '3': 'x' }).expect(403);
+    const mine = await user.agent.put('/api/upwork/me/prompts').send({ '4': 'My own step 4.' }).expect(200);
+    expect(mine.body).toMatchObject({ canEditDefaults: false, prompts: { '4': { source: 'custom' } } });
+    const saved = await admin.agent.put('/api/upwork/prompt-defaults').send({ '3': 'Admin step 3.', '4': 'Admin step 4.' }).expect(200);
+    expect(saved.body).toMatchObject({ canEditDefaults: true, adminSaved: { '3': true, '4': true }, defaults: { '3': 'Admin step 3.' } });
+    const seen = (await user.agent.get('/api/upwork/me/prompts').expect(200)).body;
+    expect(seen.prompts['3']).toEqual({ text: 'Admin step 3.', custom: false, source: 'default' });
+    expect(seen.prompts['4']).toEqual({ text: 'My own step 4.', custom: true, source: 'custom' });
+
+    // This job's own (the card's ✎): only this job; "Back to my system prompt" drops it.
+    const id = await save();
+    const own = await user.agent.put(`/api/upwork/jobs/${id}/proposal/prompts`).send({ step: 3, text: 'Only for this job.' }).expect(200);
+    expect(own.body.steps[2].promptSource).toBe('job');
+    expect((await user.agent.get(`/api/upwork/jobs/${id}/proposal/prompts`).expect(200)).body.prompts['3']).toMatchObject({ text: 'Only for this job.', source: 'job' });
+    expect((await proposalOf(await save())).steps[2].promptSource).toBe('default');
+    const back = await user.agent.put(`/api/upwork/jobs/${id}/proposal/prompts`).send({ step: 3, text: null }).expect(200);
+    expect(back.body.steps[2].promptSource).toBe('default');
+    // The admin's Reset: romva's built-in again.
+    await admin.agent.put('/api/upwork/prompt-defaults').send({ '3': null }).expect(200);
+    expect((await proposalOf(id)).steps[2].promptSource).toBe('builtin');
+  });
+
+  it('titles, the client info, Run all without reference work, and the bidder', async () => {
+    await onKeys();
+    const id = await save();
+    replies.push('===BEGIN===\nTitle: A sales dashboard in two weeks\n\nHi Justin, …\n===END===', '===BEGIN===\nHi Justin, by hand.\n===END===');
+    // Without reference work: card 1 does not run, Use value is off, no "Past project".
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({ reference: false }).expect(200);
+    expect(started.body.useLinks).toBe(false);
+    await settle(id);
+    expect(asked).toHaveLength(3);
+    expect(asked[0]!.turns[0]!.text).toContain('\n\nClient info: Justin, Atlanta, United States\n\n');
+    expect(asked[0]!.turns[0]!.text).not.toContain('\n\nPast project:');
+    // Step 3 got the title with the text and gave none back: it keeps step 2's, and so does step 4.
+    expect(asked[1]!.turns[0]!.text).toContain('### The title\nA sales dashboard in two weeks');
+    let seen = await proposalOf(id);
+    expect(seen.steps[0].text).toBeNull();
+    expect(seen.steps[1]).toMatchObject({ subject: 'A sales dashboard in two weeks', text: 'Hi Justin, …\n\nBest Regards' });
+    expect(seen.finalSubject).toBe('A sales dashboard in two weeks');
+
+    // A title typed by hand; Undo brings back the one before with its text.
+    const typed = await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Hi Justin, mine.', subject: 'My title' }).expect(200);
+    expect(typed.body.steps[1]).toMatchObject({ subject: 'My title', text: 'Hi Justin, mine.', via: 'hand' });
+    expect((await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/undo`).send({}).expect(200)).body.steps[1].subject).toBe('A sales dashboard in two weeks');
+
+    // The bidder: kept on the job and first in the user's list; × takes a name out.
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland' }).expect(200);
+    seen = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Maria Lopez', country: 'Spain' }).expect(200)).body;
+    expect(seen.bidder).toEqual({ name: 'Maria Lopez', country: 'Spain' });
+    expect(seen.bidders).toEqual([
+      { name: 'Maria Lopez', country: 'Spain' },
+      { name: 'Alex Smith', country: 'Poland' },
+    ]);
+    expect((await user.agent.delete('/api/upwork/me/bidders').query({ name: 'alex smith' }).expect(200)).body.bidders).toEqual([{ name: 'Maria Lopez', country: 'Spain' }]);
   });
 });

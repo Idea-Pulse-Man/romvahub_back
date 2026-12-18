@@ -424,6 +424,11 @@ model UpworkJobUser {
   /// "Use value" on step 1 (2026-12-08): step 2 gets the links of the works ticked there, only the links.
   /// Off (not clicked): step 2 gets nothing from step 1.
   proposalUseLinks Boolean @default(false)
+  /// The bidder this proposal goes out as (2026-12-17, PLAN.md §1): the name and country on the Proposal tab.
+  proposalBidderName    String?
+  proposalBidderCountry String?
+  /// This job's own system prompts ({ "1": "…" }, the card's ✎): over the user's custom and the default system prompt.
+  proposalPrompts       Json?
   proposalSteps  UpworkProposalStep[]
 
   /// When this user saved it.
@@ -488,7 +493,9 @@ model UpworkProposalStep {
   jobUser   UpworkJobUser @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
   step      Int
   text      String?
-  /// The texts before, newest first (5 at most): Undo. Each { text, basedOn, site, via, model, at }.
+  /// Steps 2–4 (2026-12-17): the proposal's title, the email subject ("Title: …" in the AI's answer, or typed).
+  subject   String?
+  /// The texts before, newest first (5 at most): Undo. Each { text, subject, basedOn, site, via, model, at }.
   history   Json?
   /// Goes up each time the text changes (made, edited by hand, undone).
   version   Int           @default(0)
@@ -662,8 +669,11 @@ model UpworkUserSettings {
   /// an API key, only the one picked here), the key, the models, and web search (proposal step 1).
   /// Null or a method missing: from the fields above, in the window.
   methods           Json?
-  /// The four proposal prompts the user wrote ({ "1": "…" }); a step missing or null: romva's default.
+  /// The user's custom system prompts of the four proposal steps ({ "1": "…" }); a step missing: the
+  /// default system prompt (an Upwork Admin's, else romva's built-in). An admin's change never touches these.
   proposalPrompts   Json?
+  /// The bidders used on proposals, newest first: [{ name, country, at }]. The first is the profile's last one.
+  proposalBidders   Json?
   /// The user's own projects for proposal step 1: [{ title, link, description, skills }].
   portfolio         Json?
   /// The AI and key problems already sent to Telegram ("signout:gemini", "no credits:hunter"),
@@ -1778,6 +1788,10 @@ model ServerSettings {
   telegramUpworkAlerts Json?
   /// When TELEGRAM_BOT_TOKEN was moved into `telegram_bots` (once; null: not yet).
   telegramEnvImportedAt DateTime?
+
+  /// The default system prompts of the Upwork proposal steps ({ "1": "…" }), saved by an Upwork Admin
+  /// (2026-12-17). A step missing: romva's built-in one. Users without a custom system prompt follow these.
+  upworkPromptDefaults Json?
 
   updatedAt DateTime @updatedAt
 

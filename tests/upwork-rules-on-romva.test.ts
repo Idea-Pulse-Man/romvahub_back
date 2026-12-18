@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
 import { rereadJobs } from '../src/upwork/client-reread.js';
+import { checkPage, pageHooks } from '../src/upwork/page-check.js';
 import { createUser, type TestUser } from './helpers.js';
 
 // PLAN.md §3 B (2026-12-18): betaU 2.6.0+ sends what the page shows; romva's rules read the client and decide the skips.
@@ -71,5 +72,33 @@ describe('betaU 2.6.0: the client read on romva', () => {
     expect(await after(old.id)).toMatchObject({ clientCompany: 'THS Concepts Ltd', rulesVersion: 1 });
     expect(await after(byRules.id)).toMatchObject({ clientCompany: 'AFK Algo', rulesVersion: 1 });
     expect(await after(byAi.id)).toMatchObject({ clientCompany: 'AFK Trading', rulesVersion: 1 });
+  });
+});
+
+describe('Upwork changed its page? (PLAN.md §3 D)', () => {
+  it('tells the Super Admin once when a usual part is missing from the last 20 watch saves', async () => {
+    const user = await upworkUser();
+    const lines: string[] = [];
+    const was = pageHooks.alert;
+    pageHooks.alert = async (line) => {
+      lines.push(line);
+    };
+    try {
+      const add = async (i: number, country: string | null) => {
+        const id = `~03${String(i).padStart(16, '0')}`;
+        const row = await prisma.upworkJob.create({
+          data: { upworkId: id, url: `https://www.upwork.com/jobs/${id}`, title: 'T', description: 'D', payType: 'hourly', clientCountry: country, clientAbout: 'A', clientReviewText: 'R', betaUVersion: '2.6.0' },
+        });
+        await prisma.upworkJobUser.create({ data: { userId: user.id, jobId: row.id, source: 'watch', createdAt: new Date(Date.now() - (100 - i) * 60_000) } });
+      };
+      for (let i = 0; i < 60; i += 1) await add(i, 'United States');
+      for (let i = 60; i < 80; i += 1) await add(i, null);
+      expect(await checkPage()).toEqual(['client country']);
+      expect(await checkPage()).toEqual(['client country']);
+      // Once a day per part.
+      expect(lines).toEqual(['Upwork changed its page? client country is empty in the last 20 jobs (betaU 2.6.0)']);
+    } finally {
+      pageHooks.alert = was;
+    }
   });
 });

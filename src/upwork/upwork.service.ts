@@ -23,6 +23,7 @@ import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompa
 import { linkJob, noteNobody } from './clients.js';
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
 import { RULES_VERSION } from './client-rules.js';
+import { afterWatchSave } from './page-check.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { contactInEnglish, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
@@ -514,6 +515,8 @@ export async function saveJobs(actor: UpworkActor, input: SaveUpworkJobsInput, b
   }
   publish(live);
   if (kept.length > 0) jobHooks.saved?.(actor.id, kept, extras);
+  // PLAN.md §3 D: did Upwork change its page? (every 5 minutes at most, in the background)
+  if (watched.length > 0) afterWatchSave();
   if (watched.length > 0 && jobHooks.watchSaved) {
     await jobHooks.watchSaved(actor.id, watched).catch((error: unknown) =>
       logger.warn({ why: error instanceof Error ? error.message : String(error) }, 'Upwork: new jobs were not counted for Telegram'),

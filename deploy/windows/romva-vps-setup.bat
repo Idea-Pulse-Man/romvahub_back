@@ -380,21 +380,9 @@ Ok 'Backups go to C:\romva\backups (full every Sunday, the changes every other n
 
 # ---------------------------------------------------------------- 9. update file
 Say '9/9 Writing C:\romva\update.bat (for later updates)'
-$update = @(
-  '@echo off',
-  'rem Gets the newest code, builds it and restarts the server. Run as administrator.',
-  'set COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
-  'cd /d C:\romva\frontend && git pull && call yarn install --immutable && call yarn build || goto :failed',
-  'cd /d C:\romva\backend && git pull && call yarn install --immutable && call yarn build && call yarn prisma:deploy || goto :failed',
-  'nssm restart romva',
-  'echo Updated.',
-  'pause',
-  'exit /b',
-  ':failed',
-  'echo Update FAILED. Send a screenshot of this window.',
-  'pause'
-)
-Set-Content -Path "$Root\update.bat" -Value $update -Encoding ascii
+# It runs the newest code's romva-update.ps1: the code, the database changes AND this server's settings
+# (Caddy, backup), so a later change to them arrives with a normal update. Every update copies it again.
+Copy-Item "$Root\backend\deploy\windows\romva-update.bat" "$Root\update.bat" -Force
 
 # The move kit: everything needed to move romva to another VPS (or keep a copy on your PC). The same
 # for a database in Supabase or on this VPS (make-move-kit.ps1 reads the database link from .env).

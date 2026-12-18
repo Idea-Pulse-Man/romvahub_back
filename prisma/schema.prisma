@@ -176,8 +176,76 @@ model User {
   upworkSettings        UpworkUserSettings?
   upworkAiTasks         UpworkAiTask[]
   telegramBots          TelegramBot[]
+  /// The mailboxes this user sends proposals from, and their HTML styles (PLAN.md §1, phase 2).
+  upworkMailboxes       UpworkMailbox[]
+  upworkMailStyles      UpworkMailStyle[]
 
   @@map("users")
+}
+
+/// A mailbox an Upwork user sends proposals from (2026-12-17, PLAN.md §1 part D): an app password (SMTP:
+/// Gmail, Yahoo, iCloud, Zoho or another server) or Outlook (the Microsoft sign-in, Mail.Send). The
+/// password or refresh token is encrypted (`crypto/secret-box.ts`).
+model UpworkMailbox {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// `smtp` (an app password) or `outlook` (Microsoft Graph).
+  kind       String
+  /// gmail, yahoo, icloud, zoho, other (smtp) or outlook.
+  provider   String
+  address    String
+  /// The name Microsoft gives the account (Outlook); emails go out under the bidder's name when there is one.
+  fromName   String?
+  smtpHost   String?
+  smtpPort   Int?
+  /// TLS from the start (port 465); false: STARTTLS (port 587).
+  smtpSecure Boolean?
+  /// The app password (smtp) or the refresh token (outlook), encrypted.
+  secret     String
+  /// The ★ mailbox: used when this browser has none of its own and the profile none last used.
+  isDefault  Boolean   @default(false)
+  /// Why the last send or test failed (null: it worked).
+  lastError  String?
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  sent       UpworkMailSent[]
+
+  @@unique([userId, kind, address])
+  @@index([userId])
+  @@map("upwork_mailboxes")
+}
+
+/// One of a user's own HTML styles for proposal emails (uploaded as a file, or made on a job's HTML Style tab).
+model UpworkMailStyle {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  html      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@map("upwork_mail_styles")
+}
+
+/// A proposal Apply emailed: from which mailbox, to whom, the subject and when.
+model UpworkMailSent {
+  id          String         @id @default(uuid()) @db.Uuid
+  jobUserId   String         @db.Uuid
+  jobUser     UpworkJobUser  @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  mailboxId   String?        @db.Uuid
+  mailbox     UpworkMailbox? @relation(fields: [mailboxId], references: [id], onDelete: SetNull)
+  fromAddress String
+  toAddress   String
+  subject     String
+  messageId   String?
+  sentAt      DateTime       @default(now())
+
+  @@index([jobUserId, sentAt(sort: Desc)])
+  @@map("upwork_mail_sent")
 }
 
 /// One Upwork job (the betaU extension scrapes it), saved once and shared by
@@ -429,7 +497,13 @@ model UpworkJobUser {
   proposalBidderCountry String?
   /// This job's own system prompts ({ "1": "…" }, the card's ✎): over the user's custom and the default system prompt.
   proposalPrompts       Json?
+  /// The HTML style of this job's email (a built-in key like "us-cold", or one of the user's style ids; null: the
+  /// user's default), and who makes the HTML: "romva" (fills the style, free; null) or "ai" (step 5's row).
+  proposalStyle         String?
+  proposalHtmlBy        String?
   proposalSteps  UpworkProposalStep[]
+  /// The proposal emails Apply sent for this job.
+  mailSent       UpworkMailSent[]
 
   /// When this user saved it.
   createdAt DateTime @default(now())
@@ -674,6 +748,13 @@ model UpworkUserSettings {
   proposalPrompts   Json?
   /// The bidders used on proposals, newest first: [{ name, country, at }]. The first is the profile's last one.
   proposalBidders   Json?
+  /// Proposal emails (US cold-email style, 2026-12-17): the sender's postal address and the "no more emails" line
+  /// in every footer, the addresses never to email again, the ★ HTML style for new jobs, the last mailbox used.
+  mailAddress       String?
+  mailOptOut        String?
+  noMoreEmails      Json?
+  mailStyleDefault  String?
+  lastMailboxId     String?      @db.Uuid
   /// The user's own projects for proposal step 1: [{ title, link, description, skills }].
   portfolio         Json?
   /// The AI and key problems already sent to Telegram ("signout:gemini", "no credits:hunter"),

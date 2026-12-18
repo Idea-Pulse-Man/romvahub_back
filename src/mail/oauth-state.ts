@@ -8,6 +8,8 @@ import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { env } from '../env.js';
 
 export interface OAuthState {
+  /** `profile` (a Profile's Outlook, read by the server) or `upwork` (an Upwork user's mailbox to send from). */
+  kind?: 'profile' | 'upwork';
   profileId: string;
   userId: string;
   origin: string;
@@ -43,7 +45,13 @@ export function verifyState(value: string): OAuthState | null {
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as OAuthState & { exp: number };
     if (typeof data.exp !== 'number' || data.exp < Date.now()) return null;
-    return { profileId: data.profileId, userId: data.userId, origin: data.origin, returnPath: data.returnPath };
+    return {
+      kind: data.kind === 'upwork' ? 'upwork' : 'profile',
+      profileId: data.profileId,
+      userId: data.userId,
+      origin: data.origin,
+      returnPath: data.returnPath,
+    };
   } catch {
     return null;
   }

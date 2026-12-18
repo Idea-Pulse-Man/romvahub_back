@@ -28,7 +28,9 @@ import { onRouteKeys, PROPOSAL_STEPS, routeFor, stepMethod, type ProposalStep, t
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
 import {
   AGAIN_QUESTION,
+  DEFAULT_HTML_PROMPT,
   DEFAULT_PROMPTS,
+  htmlResult,
   proposalCheck,
   proposalQuestion,
   pickedNumbers,
@@ -66,6 +68,8 @@ const WORK_MS = 15 * 60_000;
 
 type StepRow = UpworkProposalStep;
 type LinkRow = Awaited<ReturnType<typeof findOwned>>;
+/** A user's copy of a job, as the proposal reads it (the job and its user). */
+export type ProposalLink = LinkRow;
 
 interface HistoryEntry {
   text: string;
@@ -166,6 +170,17 @@ const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
 type StepKey = '1' | '2' | '3' | '4';
+/** The four steps' system prompts, and the HTML email's (the HTML Style tab's AI option, 2026-12-17). */
+type PromptKey = StepKey | 'html';
+const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html'];
+const BUILTIN_PROMPTS: Record<PromptKey, string> = {
+  '1': DEFAULT_PROMPTS[1],
+  '2': DEFAULT_PROMPTS[2],
+  '3': DEFAULT_PROMPTS[3],
+  '4': DEFAULT_PROMPTS[4],
+  html: DEFAULT_HTML_PROMPT,
+};
+const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)' };
 
 /**
  * Where a step's system prompt comes from (the user's names, 2026-12-17):
@@ -181,59 +196,69 @@ export interface PromptNow {
   source: PromptSource;
 }
 
-/** The saved texts per step ({ "1": "…" }); empty ones left out. */
-function stepTexts(value: unknown): Partial<Record<StepKey, string>> {
+/** The saved texts per key ({ "1": "…", "html": "…" }); empty ones left out. */
+function savedTexts(value: unknown): Partial<Record<PromptKey, string>> {
   const saved = obj(value);
-  const out: Partial<Record<StepKey, string>> = {};
-  for (const step of PROPOSAL_STEPS) {
-    const text = saved[String(step)];
-    if (typeof text === 'string' && text.trim()) out[String(step) as StepKey] = text;
+  const out: Partial<Record<PromptKey, string>> = {};
+  for (const key of PROMPT_KEYS) {
+    const text = saved[key];
+    if (typeof text === 'string' && text.trim()) out[key] = text;
   }
   return out;
 }
 
-/** The default system prompts an Upwork Admin saved; a step missing: romva's built-in. */
-async function adminDefaults(): Promise<Partial<Record<StepKey, string>>> {
+/** The saved texts of the four steps only (this job's own prompts are steps only). */
+function stepTexts(value: unknown): Partial<Record<StepKey, string>> {
+  const { html: _html, ...steps } = savedTexts(value);
+  return steps;
+}
+
+/** The default system prompts an Upwork Admin saved; a key missing: romva's built-in. */
+async function adminDefaults(): Promise<Partial<Record<PromptKey, string>>> {
   const row = await prisma.serverSettings.findUnique({ where: { id: 1 }, select: { upworkPromptDefaults: true } });
-  return stepTexts(row?.upworkPromptDefaults);
+  return savedTexts(row?.upworkPromptDefaults);
 }
 
-/** Each step's default system prompt now: the admins', else romva's built-in. */
-const defaultsOf = (admin: Partial<Record<StepKey, string>>) =>
-  Object.fromEntries(PROPOSAL_STEPS.map((step) => [String(step), admin[String(step) as StepKey] ?? DEFAULT_PROMPTS[step]])) as Record<StepKey, string>;
+/** Each default system prompt now: the admins', else romva's built-in. */
+const defaultsOf = (admin: Partial<Record<PromptKey, string>>) =>
+  Object.fromEntries(PROMPT_KEYS.map((key) => [key, admin[key] ?? BUILTIN_PROMPTS[key]])) as Record<PromptKey, string>;
 
-/**
- * Each step's system prompt for a user: their custom one (an admin's change
- * never touches it), else the default system prompt (an admin's, else romva's).
- */
-export function promptsOf(saved: Prisma.JsonValue | null | undefined, admin: Partial<Record<StepKey, string>> = {}): Record<ProposalStep, PromptNow> {
-  const own = stepTexts(saved);
+/** One system prompt for a user: their custom one (an admin's change never touches it), else the default (an admin's, else romva's). */
+function promptNow(key: PromptKey, own: Partial<Record<PromptKey, string>>, admin: Partial<Record<PromptKey, string>>): PromptNow {
+  const custom = own[key];
+  const byAdmin = admin[key];
+  if (custom) return { text: custom, custom: true, source: 'custom' };
+  if (byAdmin) return { text: byAdmin, custom: false, source: 'default' };
+  return { text: BUILTIN_PROMPTS[key], custom: false, source: 'builtin' };
+}
+
+/** Each step's system prompt for a user. */
+export function promptsOf(saved: Prisma.JsonValue | null | undefined, admin: Partial<Record<PromptKey, string>> = {}): Record<ProposalStep, PromptNow> {
+  const own = savedTexts(saved);
   const out = {} as Record<ProposalStep, PromptNow>;
-  for (const step of PROPOSAL_STEPS) {
-    const key = String(step) as StepKey;
-    const custom = own[key];
-    const byAdmin = admin[key];
-    out[step] = custom
-      ? { text: custom, custom: true, source: 'custom' }
-      : byAdmin
-        ? { text: byAdmin, custom: false, source: 'default' }
-        : { text: DEFAULT_PROMPTS[step], custom: false, source: 'builtin' };
-  }
+  for (const step of PROPOSAL_STEPS) out[step] = promptNow(String(step) as StepKey, own, admin);
   return out;
 }
 
-/** My profile → Prompts: the user's system prompt per step, the default system prompts, and whether they may edit those. */
+/** The HTML email's system prompt for a user (the HTML Style tab's AI option). */
+export async function htmlPromptOf(userId: string): Promise<PromptNow> {
+  const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
+  return promptNow('html', savedTexts(row?.proposalPrompts), admin);
+}
+
+/** My profile → Prompts: the user's system prompts (the steps' and the HTML email's), the defaults, and whether they may edit those. */
 export async function getPrompts(userId: string, canEditDefaults = false) {
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
+  const own = savedTexts(row?.proposalPrompts);
   return {
-    prompts: promptsOf(row?.proposalPrompts, admin),
-    /** The default system prompt per step now: the admins', else romva's built-in. */
+    prompts: Object.fromEntries(PROMPT_KEYS.map((key) => [key, promptNow(key, own, admin)])) as Record<PromptKey, PromptNow>,
+    /** The default system prompt per key now: the admins', else romva's built-in. */
     defaults: defaultsOf(admin),
     /** romva's built-in ones: an admin's Reset goes back to them. */
-    builtins: DEFAULT_PROMPTS,
-    /** The steps whose default system prompt an Upwork Admin saved. */
-    adminSaved: Object.fromEntries(PROPOSAL_STEPS.map((step) => [String(step), Boolean(admin[String(step) as StepKey])])) as Record<StepKey, boolean>,
-    titles: STEP_TITLES,
+    builtins: BUILTIN_PROMPTS,
+    /** The keys whose default system prompt an Upwork Admin saved. */
+    adminSaved: Object.fromEntries(PROMPT_KEYS.map((key) => [key, Boolean(admin[key])])) as Record<PromptKey, boolean>,
+    titles: PROMPT_TITLES,
     canEditDefaults,
   };
 }
@@ -243,12 +268,11 @@ export async function getPrompts(userId: string, canEditDefaults = false) {
  * system prompt itself: back to following the default (an admin's later change
  * reaches it again).
  */
-export async function savePrompts(userId: string, input: Partial<Record<StepKey, string | null>>, canEditDefaults = false) {
+export async function savePrompts(userId: string, input: Partial<Record<PromptKey, string | null>>, canEditDefaults = false) {
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
   const defaults = defaultsOf(admin);
-  const next: Record<string, string> = { ...stepTexts(row?.proposalPrompts) };
-  for (const step of PROPOSAL_STEPS) {
-    const key = String(step) as StepKey;
+  const next: Record<string, string> = { ...savedTexts(row?.proposalPrompts) };
+  for (const key of PROMPT_KEYS) {
     if (!(key in input)) continue;
     const text = input[key]?.trim();
     if (!text || text === defaults[key].trim()) delete next[key];
@@ -264,14 +288,13 @@ export async function savePrompts(userId: string, input: Partial<Record<StepKey,
  * empty or romva's built-in text: back to romva's built-in. Users with a custom
  * system prompt keep theirs.
  */
-export async function saveDefaultPrompts(actor: UpworkActor, input: Partial<Record<StepKey, string | null>>) {
+export async function saveDefaultPrompts(actor: UpworkActor, input: Partial<Record<PromptKey, string | null>>) {
   if (actor.upwork !== 'admin') throw new ForbiddenError('Only an Upwork Admin can change the default system prompts.');
   const next: Record<string, string> = { ...(await adminDefaults()) };
-  for (const step of PROPOSAL_STEPS) {
-    const key = String(step) as StepKey;
+  for (const key of PROMPT_KEYS) {
     if (!(key in input)) continue;
     const text = input[key]?.trim();
-    if (!text || text === DEFAULT_PROMPTS[step]) delete next[key];
+    if (!text || text === BUILTIN_PROMPTS[key]) delete next[key];
     else next[key] = text;
   }
   const data = { upworkPromptDefaults: Object.keys(next).length ? (next as Prisma.InputJsonObject) : Prisma.DbNull };
@@ -330,7 +353,7 @@ interface Ctx {
  * Step 2's "Client info" (2026-12-17): the person chosen on the Job tab (else
  * the client's name as read on Upwork), and the client's city and country.
  */
-function clientOf(job: LinkRow['job']): Ctx['client'] {
+export function clientOf(job: LinkRow['job']): Ctx['client'] {
   const people = peopleOf(job.people);
   const reach = reachOf(people, savedContact(job.contact));
   const name = english(reach.person) ?? english(clientPeople(job, people).name);
@@ -560,6 +583,9 @@ function isOutOfDate(row: StepRow | undefined, before: StepRow | undefined): boo
   return row.basedOn !== null && row.basedOn !== before.version;
 }
 
+/** The proposal as the page shows it (`proposal-mail.ts` reads the final letter and title from it). */
+export const proposalView = (link: LinkRow, actorId: string) => view(link, actorId);
+
 async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   let rows = await stepRows(link.id);
   if (await expireStale(link, rows)) rows = await stepRows(link.id);
@@ -630,7 +656,7 @@ export async function getProposal(actor: UpworkActor, id: string): Promise<Propo
 }
 
 /** The user's own copy only: an Upwork Admin reads another user's proposal, never changes it. */
-async function ownLink(actor: UpworkActor, id: string): Promise<LinkRow> {
+export async function ownLink(actor: UpworkActor, id: string): Promise<LinkRow> {
   const link = await findOwned(actor, id);
   if (link.userId !== actor.id) throw new ForbiddenError('This is another user’s proposal: you can read it, not change it.');
   return link;
@@ -839,30 +865,37 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
   return { task: null, done };
 }
 
-async function runOnKey(link: LinkRow, step: ProposalStep, route: Route & { key: NonNullable<Route['key']> }, runId: string, question: string): Promise<void> {
+/** Step 5 (2026-12-17): the HTML email of the HTML Style tab's AI option, kept as a row like the steps' (no card). */
+export const HTML_STEP = 5;
+
+/** What a run's answer holds: the step's text, or (step 5) the HTML. */
+const resultOf = (step: number, answer: string) => (step === HTML_STEP ? htmlResult(answer) : proposalResult(answer));
+
+async function runOnKey(link: LinkRow, step: number, route: Route & { key: NonNullable<Route['key']> }, runId: string, question: string): Promise<void> {
   const { site, level, api } = route;
-  // Step 1 searches the web for reference solutions; steps 2–4 only write: no web search (cheaper, faster).
+  // Step 1 searches the web for reference solutions; steps 2–4 (and the HTML) only write: no web search (cheaper, faster).
   const options = { webSearch: step === 1 };
   try {
     // The route's key, else (no credits, too many requests, refused) its owner's next ones.
     const text = await onRouteKeys(route, link.userId, async (key) => {
       const first: Turn[] = [{ role: 'user', text: question }];
       let answer = await askWithWebSearch(site, key.key, first, level, api, options);
-      let text = proposalResult(answer);
+      let text = resultOf(step, answer);
       if (!text) {
         const again: Turn[] = [...first, { role: 'assistant', text: answer }, { role: 'user', text: AGAIN_QUESTION }];
         answer = await askWithWebSearch(site, key.key, again, level, api, options);
-        text = proposalResult(answer);
+        text = resultOf(step, answer);
       }
       return text;
     });
     afterUse(route.key, AI_KEY_SERVICE[site], link.userId);
     await reportWorks(link.userId, site);
     if (!text) {
-      await endStep(link.id, step, runId, { failed: `${AI_NAMES[site]} gave no proposal text. Try again.` });
+      await endStep(link.id, step, runId, { failed: `${AI_NAMES[site]} gave no ${step === HTML_STEP ? 'HTML' : 'proposal text'}. Try again.` });
       return;
     }
-    if (await endStep(link.id, step, runId, { text, site, via: 'api', model: api.model })) await continueRunAll(link.id, { wait: true });
+    const saved = await endStep(link.id, step, runId, { text, site, via: 'api', model: api.model });
+    if (saved && step <= 4) await continueRunAll(link.id, { wait: true });
   } catch (error) {
     // The key that failed last was noted by `onRouteKeys`.
     const keyFailed = error instanceof AiKeyError;
@@ -901,7 +934,8 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
     // keep the step before's title, and step 2 keeps its own.
     let text = outcome.text;
     let subject = row.subject;
-    if (step >= 2) {
+    const letterStep = step >= 2 && step <= 4;
+    if (letterStep) {
       const parts = splitTitle(outcome.text);
       text = parts.text;
       subject = parts.subject ?? subject;
@@ -922,8 +956,8 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
       where: { id: row.id },
       data: {
         // Steps 2–4: the proposal ends with a sign-off ("Best Regards" when the AI left it out).
-        text: step >= 2 ? withSignOff(text) : text,
-        subject: step >= 2 ? subject : null,
+        text: letterStep ? withSignOff(text) : text,
+        subject: letterStep ? subject : null,
         history: asJson(pushed(row)),
         version: row.version + 1,
         basedOn: row.runBasedOn,
@@ -1134,6 +1168,58 @@ export async function saveNote(actor: UpworkActor, id: string, note: string | nu
   return view(link, actor.id);
 }
 
+// ------------------------------------------------------------------ step 5: the HTML email (the HTML Style tab's AI option)
+
+/** The HTML email's row (step 5), runs that never ended failed first; null: never made. */
+export async function htmlRowOf(link: LinkRow): Promise<StepRow | null> {
+  const rows = await stepRows(link.id);
+  const changed = await expireStale(link, rows);
+  if (changed) return prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId: link.id, step: HTML_STEP } } });
+  return rows.find((row) => row.step === HTML_STEP) ?? null;
+}
+
+/**
+ * Starts the HTML email's run (step 5, 2026-12-17) in betaU's window (a `proposal` task with step 5) or on a key,
+ * with the question and what it is made from (`inputs`: another value later means "Out of date"), both from
+ * `proposal-mail.ts`. Its AI is the "Proposal · HTML email" method.
+ */
+export async function startHtmlRun(link: LinkRow, question: string, inputs: Record<string, string>, given: StepInput): Promise<{ task: ProposalStarted['task']; done: Promise<void> }> {
+  const row = await prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId: link.id, step: HTML_STEP } } });
+  if (row && RUNNING.includes(row.status)) throw new ConflictError('The HTML email is being made. Wait for it, or press Stop on the Proposal tab.');
+  const route = await routeFor(link.userId, 'proposalHtml', { site: given.site, via: given.via, keyId: given.keyId });
+  if (!route) throw new BadRequestError('No AI is set for the HTML email on My profile.');
+  if (route.via === 'api' && !route.key) throw new BadRequestError(`No ${AI_NAMES[route.site]} API key to use. Save one on My profile → Keys, or use the window.`);
+  const runId = randomUUID();
+  const running = {
+    status: route.via === 'api' ? 'working' : 'waiting',
+    message: route.fellBack === 'cap' ? 'The key reached its monthly cap: asked in the window.' : route.fellBack === 'gone' ? 'The key is gone: asked in the window.' : null,
+    taskId: runId,
+    runBasedOn: null,
+    runInputs: inputs as Prisma.InputJsonObject,
+    startedAt: new Date(),
+  };
+  if (row) {
+    const { count } = await prisma.upworkProposalStep.updateMany({ where: { id: row.id, status: { notIn: RUNNING } }, data: running });
+    if (!count) throw new ConflictError('The HTML email is being made.');
+  } else {
+    try {
+      await prisma.upworkProposalStep.create({ data: { jobUserId: link.id, step: HTML_STEP, ...running } });
+    } catch {
+      throw new ConflictError('The HTML email is being made.');
+    }
+  }
+  if (route.via === 'tab') {
+    await prisma.upworkAiTask.create({
+      data: { id: runId, userId: link.userId, jobId: link.jobId, kind: 'proposal', step: HTML_STEP, site: route.site, level: route.level, auto: false, question },
+    });
+    return { task: { id: runId, site: route.site }, done: Promise.resolve() };
+  }
+  const done = runOnKey(link, HTML_STEP, route as Route & { key: NonNullable<Route['key']> }, runId, question).catch((error: unknown) =>
+    logger.error({ err: error, jobUserId: link.id }, 'The HTML email could not be saved'),
+  );
+  return { task: null, done };
+}
+
 // ------------------------------------------------------------------ betaU's window (ai-tasks.ts)
 
 type TaskRow = { id: string; userId: string; jobId: string; step: number | null; site: string; status: string };
@@ -1153,14 +1239,16 @@ export async function proposalTaskTaken(task: TaskRow): Promise<void> {
   });
 }
 
-/** betaU's answer: the text, or (empty) asked once more by the caller. Ignored when the step moved on. */
+/** betaU's answer: the text (step 5: the HTML), or (empty) asked once more by the caller. Ignored when the step moved on. */
 export async function proposalTaskAnswer(task: TaskRow, answer: string, model: string | null): Promise<{ text: string | null }> {
-  const text = proposalResult(answer);
+  const text = resultOf(task.step ?? 0, answer);
   if (!text) return { text: null };
   const at = await stepOfTask(task);
   if (at && (await endStep(at.jobUserId, at.step, task.id, { text, site: task.site, via: 'tab', model }))) {
     await reportWorks(task.userId, task.site);
-    await continueRunAll(at.jobUserId, { wait: false }).catch((error: unknown) => logger.error({ err: error, jobUserId: at.jobUserId }, 'Run all could not go on'));
+    if (at.step <= 4) {
+      await continueRunAll(at.jobUserId, { wait: false }).catch((error: unknown) => logger.error({ err: error, jobUserId: at.jobUserId }, 'Run all could not go on'));
+    }
   }
   return { text };
 }

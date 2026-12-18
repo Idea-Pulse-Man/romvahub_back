@@ -123,7 +123,7 @@ export async function connectUrl(
 }
 
 /** Back to the website the person came from: one of the API's own origins, else the redirect URI's. */
-function safeOrigin(origin: string | undefined): string {
+export function safeOrigin(origin: string | undefined): string {
   const fallback = new URL(env.MICROSOFT_REDIRECT_URI).origin;
   if (!origin) return fallback;
   try {
@@ -141,6 +141,8 @@ function safeOrigin(origin: string | undefined): string {
 export async function finishConnect(query: Record<string, unknown>): Promise<string> {
   const state = verifyState(String(query.state ?? ''));
   if (!state) return `${new URL(env.MICROSOFT_REDIRECT_URI).origin}/profiles?mail=error&message=${encodeURIComponent('The sign-in link expired. Try Connect again.')}`;
+  // An Upwork user's mailbox to send proposals from (2026-12-17): the same redirect, its own handler.
+  if (state.kind === 'upwork') return (await import('../upwork/upwork-mailboxes.js')).finishOutlookConnect(state, query);
   const back = (outcome: string, message = '') =>
     `${state.origin}${state.returnPath}${state.returnPath.includes('?') ? '&' : '?'}tab=email&mail=${outcome}${message ? `&message=${encodeURIComponent(message)}` : ''}`;
 

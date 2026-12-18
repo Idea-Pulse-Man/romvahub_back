@@ -45,6 +45,59 @@ export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
 /** The longest prompt a user may save: step 2's default (the proposal rule) is about 17,000 characters, with room for one's own. */
 export const PROMPT_MAX = 30_000;
 
+/**
+ * The HTML email's built-in system prompt (the HTML Style tab's AI option, 2026-12-17): the AI makes the email in
+ * the style given from the final letter, keeping its words; romva adds the footer itself.
+ */
+export const DEFAULT_HTML_PROMPT =
+  'Turn this proposal into an HTML email in the style given below. Keep every word of the letter exactly as it is and in the same ' +
+  'order: change only how it looks. Follow the style\'s layout, colors and fonts, and fill its places ({{title}}, {{body}}, ' +
+  '{{bidder}}…) with the parts given. Make a paragraph of each paragraph of the letter and keep its line breaks; links stay ' +
+  'clickable. Use simple email-safe HTML: inline styles, tables for layout when needed, no scripts, no forms, no external CSS or ' +
+  'fonts, and no images but the style\'s own. Do not add a footer, an address or an unsubscribe line: romva adds them. Answer with ' +
+  'the whole HTML document.';
+
+/** What the HTML email is made of (the AI option). */
+export interface HtmlData {
+  styleHtml: string;
+  subject: string;
+  letter: string;
+  bidder: string | null;
+  bidderCountry: string | null;
+  client: string | null;
+  clientLocation: string | null;
+}
+
+/** The AI option's question: the system prompt, how to answer, then the style and the parts. */
+export function htmlQuestion(prompt: string, data: HtmlData): string {
+  const or = (value: string | null | undefined) => value?.trim() || 'not known';
+  return [
+    prompt.trim(),
+    ANSWER_FORMAT,
+    `### The style (HTML)\n${cut(data.styleHtml, 60_000)}`,
+    `### The title\n${data.subject}`,
+    `### The letter\n${cut(data.letter, 12_000)}`,
+    `### The sender\n${or(data.bidder)}, ${or(data.bidderCountry)}`,
+    `### The client\n${or(data.client)}, ${or(data.clientLocation)}`,
+  ].join('\n\n');
+}
+
+/**
+ * The HTML in an answer: what is between the markers, without a code block or the AI page's labels ("html",
+ * "Copy code"), from its first tag to its last. None: "".
+ */
+export function htmlResult(answer: string): string {
+  let text = String(answer ?? '').replace(/\r\n?/g, '\n');
+  const begin = /={2,}\s*BEGIN\s*={2,}/i.exec(text);
+  if (begin) text = text.slice(begin.index + begin[0].length);
+  const end = /={2,}\s*END\s*={2,}/i.exec(text);
+  if (end) text = text.slice(0, end.index);
+  const first = text.search(/<(?:!doctype|html|head|body|div|table|p|center|section|main)\b/i);
+  const last = text.lastIndexOf('>');
+  if (first < 0 || last <= first) return '';
+  return text.slice(first, last + 1).trim();
+}
+
 /** Upwork's cover-letter limit (characters), as the plan has it: to confirm on a live page. */
 export const COVER_LETTER_LIMIT = 5000;
 

@@ -326,9 +326,6 @@ export async function savePortfolio(userId: string, items: PortfolioItem[]) {
   return { items: clean };
 }
 
-/** The links a proposal may keep: the portfolio's. */
-const allowedLinks = (portfolio: PortfolioItem[]) => portfolio.map((item) => item.link).filter((link): link is string => Boolean(link));
-
 // ------------------------------------------------------------------ what a step is made from
 
 /** Everything a step reads besides the step before, as it is now. */
@@ -571,7 +568,7 @@ const nextToRun = (rows: Map<number, StepRow>, ctx: Ctx) =>
   PROPOSAL_STEPS.find((step) => runAllNeeds(rows.get(step), rows.get(step - 1), step, ctx));
 
 /** The kinds of the free check that must not reach the client. */
-const RED_KINDS = ['contact', 'link', 'length', 'placeholder'];
+const RED_KINDS = ['contact', 'length', 'placeholder'];
 
 /** Why the final text may not be the one to send: Copy final asks first. */
 function finalWarnings(steps: StepView[], last: StepView | undefined, answers: ScreeningAnswer[], questions: string[] | null): string[] {
@@ -608,8 +605,6 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   });
   const ctx = await contextOf({ id: link.id, userId: fresh.userId, job: link.job });
   const mine = fresh.userId === actorId;
-  const portfolio = ctx.portfolio;
-  const links = allowedLinks(portfolio);
   const map = byStep(rows);
   const taskIds = rows.filter((row) => row.taskId && RUNNING.includes(row.status)).map((row) => row.taskId as string);
   const tasks = taskIds.length ? await prisma.upworkAiTask.findMany({ where: { id: { in: taskIds } }, select: { id: true, site: true, auto: true } }) : [];
@@ -637,7 +632,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       blocked: step > 2 && !before?.text,
       undo: historyOf(row?.history).length,
       task: task ? { id: task.id, site: task.site, auto: task.auto } : null,
-      check: step > 1 && row?.text ? proposalCheck(row.text, links) : null,
+      check: step > 1 && row?.text ? proposalCheck(row.text) : null,
       ...(step === 1 ? referenceView(row) : {}),
     };
   });
@@ -660,7 +655,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     finalAnswers: parts?.answers ?? [],
     finalWarnings: finalWarnings(steps, last, parts?.answers ?? [], questions),
     questions,
-    portfolioCount: portfolio.length,
+    portfolioCount: ctx.portfolio.length,
   };
 }
 

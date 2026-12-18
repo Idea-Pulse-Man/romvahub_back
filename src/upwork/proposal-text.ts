@@ -638,7 +638,8 @@ export function withoutSectionLabels(text: string): string {
 
 // ------------------------------------------------------------------ the free check
 
-export type CheckKind = 'contact' | 'link' | 'placeholder' | 'ai' | 'dash' | 'repeat' | 'caps' | 'length';
+// No 'link' kind (2026-12-18): links in a proposal are never flagged, portfolio or not (the user's wish).
+export type CheckKind = 'contact' | 'placeholder' | 'ai' | 'dash' | 'repeat' | 'caps' | 'length';
 
 export interface CheckIssue {
   kind: CheckKind;
@@ -693,16 +694,6 @@ const AI_WORDS: Array<[string, string]> = [
   ['empower(?:s|ing)?', 'empower'],
 ];
 
-/** A link as compared: no scheme, no www, no trailing slash or punctuation, lower case. */
-const normalLink = (link: string) =>
-  link
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/^www\./, '')
-    .replace(/[).,;:!?'"]+$/, '')
-    .replace(/\/+$/, '');
-
 function matches(text: string, pattern: RegExp, keep: (match: RegExpExecArray) => boolean = () => true): Array<[number, number]> {
   const out: Array<[number, number]> = [];
   for (const match of text.matchAll(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`))) {
@@ -732,23 +723,6 @@ function contactRanges(value: string) {
   return { emails, phones, messengers, asks };
 }
 
-/** Links that are not the portfolio's (nor Upwork's). */
-function linkRanges(value: string, allowedLinks: string[], emails: Array<[number, number]>): Array<[number, number]> {
-  const allowed = allowedLinks.map(normalLink).filter(Boolean);
-  const inEmail = (start: number) => emails.some(([a, b]) => start >= a && start < b);
-  return matches(value, /\bhttps?:\/\/[^\s<>()]+|\bwww\.[^\s<>()]+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|app|co|ai|me|site|xyz|tech|design|studio)(?:\/[^\s<>()]*)?/gi, (m) => {
-    if (inEmail(m.index ?? 0) || value[(m.index ?? 0) - 1] === '@') return false;
-    const link = normalLink(m[0].replace(/[.,;:!?]+$/, ''));
-    if (/^([a-z0-9-]+\.)*upwork\.com(\/|$)/.test(link)) return false;
-    return !allowed.some((ok) => link === ok || link.startsWith(`${ok}/`));
-  }).map(([from, to]) => {
-    // A full stop or comma after a link ends the sentence, not the link.
-    let end = to;
-    while (end > from && /[.,;:!?]/.test(value[end - 1]!)) end -= 1;
-    return [from, end] as [number, number];
-  });
-}
-
 /** The same sentence a second time (and after): its places. */
 function repeatRanges(value: string): Array<[number, number]> {
   const seen = new Set<string>();
@@ -767,10 +741,10 @@ const CAPS = /\b[A-Z]{2,}(?:[ \t]+[A-Z]{2,}){2,}\b/g;
 /**
  * The free check of a proposal (no AI, instant): what Upwork or a client could
  * read as spam or as written by an AI, and the length. Only shown: nothing is
- * changed. `allowedLinks`: the portfolio's links (and Upwork's own) may stay.
- * The screening answers' frame is left out, and the length is the cover letter's.
+ * changed. Links are never flagged. The screening answers' frame is left out,
+ * and the length is the cover letter's.
  */
-export function proposalCheck(text: string, allowedLinks: string[] = []): ProposalCheck {
+export function proposalCheck(text: string): ProposalCheck {
   const raw = String(text ?? '');
   const value = masked(raw);
   const issues: CheckIssue[] = [];
@@ -783,7 +757,6 @@ export function proposalCheck(text: string, allowedLinks: string[] = []): Propos
   add('contact', 'Phone number', contact.phones);
   add('contact', 'Messenger (Skype, WhatsApp, Telegram…)', contact.messengers);
   add('contact', 'Asks to talk outside Upwork', contact.asks);
-  add('link', 'Link not in your portfolio', linkRanges(value, allowedLinks, contact.emails));
 
   // Left from a template.
   add(

@@ -167,18 +167,15 @@ describe('the proposal’s words (no AI)', () => {
     expect(withSignOff('Hi.', acian)).toBe('Hi.\n\nBest Regards,\nAcian');
   });
 
-  it('the free check finds contact info, other links, placeholders, AI words, em dashes, repeats and caps', () => {
+  it('the free check finds contact info, placeholders, AI words, em dashes, repeats and caps; never links', () => {
     const text =
       'Hi Justin. I can delve into this — fast. Email me at jane@example.com or call +1 404 555 0100. ' +
-      'See https://github.com/jane/dash and https://evil.example.com. I will finish in X days [Your name]. ' +
+      'See https://github.com/jane/dash and https://other.example.com. I will finish in X days [Your name]. ' +
       'I can start on your dashboard today. I can start on your dashboard today. THIS IS URGENT NOW.';
-    const check = proposalCheck(text, ['https://github.com/jane/dash']);
+    const check = proposalCheck(text);
     const kinds = check.issues.map((issue) => issue.kind);
-    expect(kinds).toEqual(expect.arrayContaining(['contact', 'link', 'placeholder', 'ai', 'dash', 'repeat', 'caps']));
-    const link = check.issues.find((issue) => issue.kind === 'link')!;
-    expect(link.count).toBe(1);
-    const [from, to] = link.ranges[0]!;
-    expect(text.slice(from, to)).toContain('evil.example.com');
+    expect(kinds).toEqual(expect.arrayContaining(['contact', 'placeholder', 'ai', 'dash', 'repeat', 'caps']));
+    expect(check.issues.map((issue) => issue.label).join()).not.toMatch(/link|portfolio/i);
     expect(check.limit).toBe(5000);
     expect(proposalCheck('A clean short proposal about the dashboard.').issues).toEqual([]);
   });

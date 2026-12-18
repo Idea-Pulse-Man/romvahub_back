@@ -11,6 +11,7 @@
  */
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
+import { withoutSignerName } from './proposal-text.js';
 
 /** The biggest style a user may save. */
 export const STYLE_MAX = 200_000;
@@ -121,14 +122,26 @@ function linkify(escaped: string): string {
   });
 }
 
-/** The letter as HTML: a paragraph at each blank line, its line breaks kept, links clickable. */
-export function letterHtml(letter: string): string {
-  return letter
-    .replace(/\r\n?/g, '\n')
-    .trim()
-    .split(/\n{2,}/)
-    .map((paragraph) => `<p style="margin:0 0 14px 0;">${linkify(escapeHtml(paragraph)).replace(/\n/g, '<br>')}</p>`)
+/** The letter as HTML: a paragraph at each blank line, its line breaks kept, links clickable. `signed`: the name follows. */
+export function letterHtml(letter: string, signed = false): string {
+  const paragraphs = letter.replace(/\r\n?/g, '\n').trim().split(/\n{2,}/);
+  return paragraphs
+    .map((paragraph, i) => {
+      const gap = signed && i === paragraphs.length - 1 ? 2 : 14;
+      return `<p style="margin:0 0 ${gap}px 0;">${linkify(escapeHtml(paragraph)).replace(/\n/g, '<br>')}</p>`;
+    })
     .join('\n');
+}
+
+/**
+ * The letter for a style's {{body}} (2026-12-18): romva signs the letter with the bidder's name, so a style that
+ * shows {{bidder}} under the letter gets it without that name ("Best Regards," then the style's name).
+ */
+export function letterFor(styleHtml: string, parts: Pick<EmailParts, 'letter' | 'bidder'>): { letter: string; signed: boolean } {
+  const body = styleHtml.search(/\{\{\s*body\s*\}\}/);
+  const shown = body >= 0 && /\{\{\s*bidder\s*\}\}/.test(styleHtml.slice(body));
+  const cut = shown ? withoutSignerName(parts.letter, parts.bidder) : null;
+  return cut ? { letter: cut, signed: true } : { letter: parts.letter, signed: false };
 }
 
 const senderLine = (parts: EmailParts) => [parts.bidder, parts.bidderCountry].filter(Boolean).join(', ');
@@ -149,9 +162,10 @@ export function footerText(parts: EmailParts): string {
   return ['--', senderLine(parts), parts.address.trim(), parts.optOut.trim()].filter(Boolean).join('\n');
 }
 
-/** The email as plain text (sent beside the HTML): the letter, the bidder, the footer. */
+/** The email as plain text (sent beside the HTML): the letter, the bidder (unless the letter is signed with it), the footer. */
 export function emailText(parts: EmailParts): string {
-  return [parts.letter.trim(), parts.bidder?.trim() || null, footerText(parts)].filter(Boolean).join('\n\n');
+  const signed = withoutSignerName(parts.letter, parts.bidder) !== null;
+  return [parts.letter.trim(), signed ? null : parts.bidder?.trim() || null, footerText(parts)].filter(Boolean).join('\n\n');
 }
 
 const PLACES = /\{\{\s*(title|body|bidder|bidderCountry|client|clientLocation|footer)\s*\}\}/g;
@@ -163,9 +177,10 @@ function beforeBodyEnd(html: string, piece: string): string {
 
 /** romva's own email (free): the style's places filled; the letter and the footer are always there. */
 export function fillStyle(html: string, parts: EmailParts): string {
+  const letter = letterFor(html, parts);
   const values: Record<string, string> = {
     title: escapeHtml(parts.subject),
-    body: letterHtml(parts.letter),
+    body: letterHtml(letter.letter, letter.signed),
     bidder: escapeHtml(parts.bidder ?? ''),
     bidderCountry: escapeHtml(parts.bidderCountry ?? ''),
     client: escapeHtml(parts.client ?? ''),

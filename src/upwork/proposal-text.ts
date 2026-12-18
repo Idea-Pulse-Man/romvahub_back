@@ -9,7 +9,8 @@
  * Step 1 searches the web for public solutions that match the job (since
  * 2026-12-07, the user's wish: no portfolio); the user ticks one or two, and
  * step 2 gets them as "Past project". Step 2 also gets the client's name and
- * location (2026-12-17), never an email, phone or LinkedIn. Steps 2–4 answer
+ * location (2026-12-17), never an email, phone or LinkedIn, and the bidder
+ * (2026-12-18), whose name romva puts under the sign-off. Steps 2–4 answer
  * with a title (the email subject) on their first line.
  */
 import type { ProposalStep } from './methods.js';
@@ -131,6 +132,8 @@ export interface StepData {
   reference?: string | null;
   /** Step 2's "Client info:" (2026-12-17): the client's name and location (null: not known). */
   client?: { name: string | null; location: string | null } | null;
+  /** Step 2's "Bidder:" (2026-12-18): who sends the proposal (no name: none chosen). */
+  bidder?: { name: string | null; country: string | null } | null;
   /** Steps 3 and 4: the text to work on (step 2's result, step 3's result), and its title. */
   before?: string | null;
   beforeSubject?: string | null;
@@ -221,14 +224,17 @@ export const REFERENCE_FORMAT =
 
 /**
  * Step 2's data, the user's template (2026-12-17): the job description after
- * "JD:", the client's name and location after "Client info:", and card 1's
- * value after "Past project:" (only with Use value). Nothing else. Until
- * 2026-12-17: the links after a "--" line, and "jd is `…`".
+ * "JD:", the client's name and location after "Client info:", the bidder after
+ * "Bidder:" (2026-12-18, when one is chosen), and card 1's value after "Past
+ * project:" (only with Use value). Nothing else. Until 2026-12-17: the links
+ * after a "--" line, and "jd is `…`".
  */
-export function stepTwoData(data: Pick<StepData, 'job' | 'client' | 'reference'>): string {
+export function stepTwoData(data: Pick<StepData, 'job' | 'client' | 'reference' | 'bidder'>): string {
   const name = data.client?.name?.trim() || 'name not known';
   const location = data.client?.location?.trim() || 'location not known';
   const lines = [`JD: ${cut(data.job.description, 12_000)}`, '', `Client info: ${name}, ${location}`];
+  const bidder = data.bidder?.name?.trim();
+  if (bidder) lines.push('', `Bidder: ${[bidder, data.bidder?.country?.trim()].filter(Boolean).join(', ')}`);
   const value = String(data.reference ?? '').trim();
   if (value) lines.push('', `Past project:${value.includes('\n') ? '\n' : ' '}${cut(value, 6000)}`);
   return lines.join('\n');
@@ -238,6 +244,17 @@ export function stepTwoData(data: Pick<StepData, 'job' | 'client' | 'reference'>
 export const CLIENT_FORMAT =
   'Address the client once by the name in "Client info" (when it says "name not known", use no name), and mention their location ' +
   'once in a natural way (when it is known). It is the client\'s location, never yours.';
+
+/**
+ * Step 2 (2026-12-18): who writes. The AI signed as a freelancer the job named (one the client invited) instead of
+ * the bidder; romva puts the bidder's name under the sign-off itself (withSignOff).
+ */
+export const BIDDER_FORMAT =
+  'You are the freelancer after "Bidder:" and write as them. Another freelancer named in the JD (for example one the client ' +
+  'invited) is someone else: never write or sign as them.';
+export const NO_BIDDER_FORMAT =
+  'A freelancer named in the JD (for example one the client invited) is someone else, not you: never write or sign as them, and ' +
+  'put no name under the sign-off.';
 
 /** Steps 2–4 (2026-12-17): the proposal's title, the subject of the email to the client, as the result's first line. */
 export const TITLE_FORMAT =
@@ -280,36 +297,148 @@ export const PROPOSAL_ONLY =
   'The result is only the proposal, exactly as the client will read it: no section letters or headings (like "A) Hook Sentence" or ' +
   '"B) Past Projects"), no notes, comments or explanations to me. The proposal ends with a sign-off line such as "Best Regards".';
 
-/** What romva adds when a proposal has no sign-off (the user, 2026-12-12). */
+/** What romva adds when a proposal has no sign-off (the user, 2026-12-12); with a bidder, their name goes under it. */
 export const SIGN_OFF = 'Best Regards';
 
-/** The letter's last line is a sign-off: "Best Regards", "Warm regards from", "Kind regards,", "Sincerely", "Thanks,"… */
-const SIGN_OFF_LINE = /^[ \t]*[*_]*(?:(?:best|warm|warmest|kind|kindest)(?: regards| wishes)?|regards|sincerely|cheers|thanks|thank you|many thanks|all the best|respectfully)\b[^\n]{0,40}$/i;
+/** The start of a sign-off line: "Best Regards", "Kind regards,", "Warm regards from", "Sincerely", "Thanks again,"… */
+const SIGN_OFF_START =
+  /^[ \t]*[*_]*(?:(?:best|warm|warmest|kind|kindest)(?:[ \t]+(?:regards|wishes))?|regards|sincerely|yours[ \t]+(?:truly|sincerely)|warmly|cheers|(?:many[ \t]+)?thanks(?:[ \t]+again)?|thank[ \t]+you(?:[ \t]+again)?|with[ \t]+thanks|all[ \t]+the[ \t]+best|respectfully)\b/i;
+
+/** A sign-off line: it starts so, with 40 characters at most after that ("Thanks for your time, Sarah!"). */
+function isSignOff(line: string): boolean {
+  const start = SIGN_OFF_START.exec(line);
+  return Boolean(start) && line.slice(start![0].length).trimEnd().length <= 40;
+}
+
+/** A person's name: one to four words, each starting with a capital ("Loieto", "Ana-María López", "J. Smith"). */
+const NAME = String.raw`[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}.'’-]*(?:[ \t]+[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}.'’-]*){0,3}`;
+/** A line that is only a name. */
+const NAME_LINE = new RegExp(String.raw`^[ \t]*[*_]*${NAME}[ \t]*[.,!]?[*_]*[ \t]*$`, 'u');
+/** The name after a sign-off, on its line: "Best Regards, Loieto", "Thanks – Ana", "Warm regards from Loieto". */
+const NAME_AFTER = new RegExp(String.raw`^([*_]*(?:[ \t]*[,–—-][ \t]*|[ \t]+[Ff]rom[ \t]+))(${NAME})[ \t]*[.!]?[*_]*[ \t]*$`, 'u');
+/** "P.S. …": a postscript, kept after the sign-off. */
+const POSTSCRIPT = /^[ \t]*[*_]*P\.?[ \t]?S\b/i;
+
+/** A short line under a sign-off: a name, a title, a link (not a sentence). */
+function isUnder(line: string): boolean {
+  const text = line.trim();
+  return text.length <= 60 && text.split(/\s+/).length <= 6 && (!/[.?!:]$/.test(text) || NAME_LINE.test(text));
+}
 
 /**
- * Steps 2–4: the cover letter ends with a sign-off; none there, romva adds
- * "Best Regards" (before the screening answers, which stay after it).
+ * The sign-off that ends `lines` before `end`: its line, then at most 3 short lines under it (blank lines between
+ * are fine). A short line ending with a comma counts too when a name is under it ("Looking forward to it,\nLoieto").
  */
-export function withSignOff(text: string): string {
+function signOffBefore(lines: string[], end: number): { at: number; under: number[] } | null {
+  const under: number[] = [];
+  for (let i = end - 1; i >= 0; i -= 1) {
+    const line = lines[i]!;
+    if (!line.trim()) continue;
+    if (isSignOff(line)) return { at: i, under: under.reverse() };
+    const top = under[under.length - 1];
+    if (top !== undefined && /,[*_ \t]*$/.test(line) && line.trim().length <= 60 && NAME_LINE.test(lines[top]!)) return { at: i, under: under.reverse() };
+    if (under.length >= 3 || !isUnder(line)) return null;
+    under.push(i);
+  }
+  return null;
+}
+
+/** The name on a sign-off's own line, and where it is. */
+function nameAfter(line: string): { name: string; start: number; end: number } | null {
+  const start = SIGN_OFF_START.exec(line);
+  const match = start ? NAME_AFTER.exec(line.slice(start[0].length)) : null;
+  if (!start || !match) return null;
+  const at = start[0].length + match[1]!.length;
+  return { name: match[2]!, start: at, end: at + match[2]!.length };
+}
+
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? [];
+
+/**
+ * Steps 2–4: the cover letter ends with a sign-off and, with a bidder, their name under it (2026-12-18: the AI
+ * signed as a freelancer the job named, and romva's check, reading only the last line, added a second "Best
+ * Regards"). No sign-off: romva adds "Best Regards" (and the name). Another name under the sign-off, or on its
+ * line, becomes the bidder's, except the client's ("Thanks, Sarah!"). Two sign-offs at the end ("Best
+ * Regards,\nLoieto\n\nBest Regards"): the bare last one goes. A "P.S." and the screening answers stay after it.
+ */
+export function withSignOff(text: string, signer: { bidder?: string | null; client?: string | null } = {}): string {
   const value = text.replace(/\r\n?/g, '\n').trim();
   if (!value) return value;
   const heading = HEADING_LINE.exec(value);
   const letter = (heading ? value.slice(0, heading.index) : value).trimEnd();
-  const rest = heading ? value.slice(heading.index) : '';
-  const last = letter.split('\n').filter((line) => line.trim()).pop() ?? '';
-  if (SIGN_OFF_LINE.test(last)) return value;
-  return `${letter}\n\n${SIGN_OFF}${rest ? `\n\n${rest}` : ''}`;
+  const answers = heading ? value.slice(heading.index) : '';
+  const name = signer.bidder?.replace(/\s+/g, ' ').trim() || null;
+  return [signLetter(letter, name, signer.client?.trim() || null), answers].filter(Boolean).join('\n\n');
+}
+
+function signLetter(letter: string, name: string | null, client: string | null): string {
+  const lines = letter.split('\n');
+  const ps = lines.findIndex((line, i) => i > 0 && POSTSCRIPT.test(line) && !lines[i - 1]!.trim());
+  const postscript = ps > 0 ? lines.slice(ps).join('\n').trim() : '';
+  let body = ps > 0 ? lines.slice(0, ps) : lines;
+  const out = (rows: string[]) => [rows.join('\n').trimEnd(), postscript].filter(Boolean).join('\n\n');
+
+  let block = signOffBefore(body, body.length);
+  if (block && !block.under.length) {
+    const above = signOffBefore(body, block.at);
+    if (above?.under.length) {
+      body = body.slice(0, block.at);
+      block = above;
+    }
+  }
+  if (!block) return out([...body, '', ...(name ? [`${SIGN_OFF},`, name] : [SIGN_OFF])]);
+  if (!name) return out(body);
+
+  const rows = [...body];
+  const line = rows[block.at]!;
+  const key = name.toLowerCase();
+  const has = (row: string) => row.toLowerCase().includes(key);
+  if (has(line) || block.under.some((i) => has(rows[i]!))) return out(rows);
+  const inline = nameAfter(line);
+  const first = block.under[0];
+  const clientWords: string[] = client ? wordsOf(client) : [];
+  if (inline && !wordsOf(inline.name).some((word) => clientWords.includes(word))) {
+    rows[block.at] = `${line.slice(0, inline.start)}${name}${line.slice(inline.end)}`;
+  } else if (first !== undefined && NAME_LINE.test(rows[first]!)) {
+    rows[first] = name;
+  } else if (first === undefined && /\bfrom[*_ \t]*$/i.test(line)) {
+    rows[block.at] = `${line.trimEnd()} ${name}`;
+  } else {
+    // "Best Regards" → "Best Regards,\nAcian".
+    if (/[\p{L}\p{M}][*_]*[ \t]*$/u.test(line)) rows[block.at] = line.replace(/([*_]*)[ \t]*$/, ',$1');
+    rows.splice(block.at + 1, 0, name);
+  }
+  return out(rows);
+}
+
+/**
+ * An email style that shows the bidder's name under the letter itself (2026-12-18): the letter without the name
+ * romva signed it with ("Best Regards,\nAcian" → "Best Regards,"), so it is not there twice. null: the letter does
+ * not end with that name.
+ */
+export function withoutSignerName(letter: string, bidder: string | null | undefined): string | null {
+  const name = bidder?.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!name) return null;
+  const rows = letter.replace(/\r\n?/g, '\n').trimEnd().split('\n');
+  const last = rows[rows.length - 1]!;
+  const bare = last.replace(/[.!*_ \t]+$/, '');
+  if (!bare.toLowerCase().endsWith(name)) return null;
+  const before = bare.slice(0, bare.length - name.length);
+  if (!before.replace(/^[*_ \t]+/, '')) return rows.slice(0, -1).join('\n').trimEnd() || null;
+  // On the sign-off's line ("Best Regards, Acian"): only a whole name after the sign-off.
+  if (!isSignOff(last) || /[\p{L}\p{M}]$/u.test(before)) return null;
+  return [...rows.slice(0, -1), before.trimEnd()].join('\n');
 }
 
 /**
  * The question for one step. Step 2 (the user's template, 2026-12-17): the
- * prompt, its data (JD, Client info, Past project), then how to answer. Steps
- * 1, 3 and 4: the prompt, how to answer, then the data.
+ * prompt, its data (JD, Client info, Bidder, Past project), then how to answer.
+ * Steps 1, 3 and 4: the prompt, how to answer, then the data.
  */
 export function proposalQuestion(step: ProposalStep, prompt: string, data: StepData): string {
   const format: string[] = [];
   if (step === 1) format.push(REFERENCE_FORMAT);
-  if (step === 2) format.push(CLIENT_FORMAT);
+  if (step === 2) format.push(CLIENT_FORMAT, data.bidder?.name?.trim() ? BIDDER_FORMAT : NO_BIDDER_FORMAT);
   if (step >= 2) format.push(PROPOSAL_ONLY, step >= 3 && data.beforeSubject ? KEEP_TITLE : TITLE_FORMAT);
   if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
   format.push(ANSWER_FORMAT);

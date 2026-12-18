@@ -97,6 +97,7 @@ const INPUT_WHY: Record<string, string> = {
   links: 'your portfolio’s links changed',
   reference: 'step 1’s value changed (Use value, the ticks or its text)',
   client: 'the client info changed',
+  bidder: 'the bidder changed',
 };
 
 const hashOf = (value: unknown) => createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12);
@@ -347,6 +348,8 @@ interface Ctx {
   referenceAll: boolean;
   /** Step 2's "Client info" (2026-12-17). */
   client: { name: string | null; location: string | null };
+  /** Step 2's "Bidder" (2026-12-18): the job's bidder, who signs the proposal. */
+  bidder: { name: string | null; country: string | null };
 }
 
 /**
@@ -364,7 +367,10 @@ export function clientOf(job: LinkRow['job']): Ctx['client'] {
 async function contextOf(link: { id: string; userId: string; job: LinkRow['job'] }): Promise<Ctx> {
   const [settings, own, first, admin] = await Promise.all([
     settingsOf(link.userId),
-    prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalUseLinks: true, proposalPrompts: true } }),
+    prisma.upworkJobUser.findUnique({
+      where: { id: link.id },
+      select: { proposalUseLinks: true, proposalPrompts: true, proposalBidderName: true, proposalBidderCountry: true },
+    }),
     prisma.upworkProposalStep.findUnique({
       where: { jobUserId_step: { jobUserId: link.id, step: 1 } },
       select: { text: true, picks: true, version: true, via: true },
@@ -385,6 +391,7 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
     reference: value || null,
     referenceAll,
     client: clientOf(link.job),
+    bidder: { name: own?.proposalBidderName ?? null, country: own?.proposalBidderCountry ?? null },
   };
 }
 
@@ -397,9 +404,15 @@ function currentInputs(step: ProposalStep, ctx: Ctx): Inputs {
       // From the web, not the portfolio (2026-12-07).
       return { prompt: prompt(1), job };
     case 2:
-      // Step 2 reads only the job description, step 1's value (Use value) and, since 2026-12-17, the client info:
-      // these, not step 1's version, make it out of date.
-      return { prompt: prompt(2), job, reference: hashOf(ctx.reference), client: hashOf([ctx.client.name, ctx.client.location]) };
+      // Step 2 reads only the job description, step 1's value (Use value), since 2026-12-17 the client info and since
+      // 2026-12-18 the bidder: these, not step 1's version, make it out of date.
+      return {
+        prompt: prompt(2),
+        job,
+        reference: hashOf(ctx.reference),
+        client: hashOf([ctx.client.name, ctx.client.location]),
+        bidder: hashOf([ctx.bidder.name, ctx.bidder.country]),
+      };
     default:
       // Steps 3 and 4 (2026-12-10): their prompt and the step before's result (its version), nothing else.
       return { prompt: prompt(step) };
@@ -784,10 +797,12 @@ function jobOf(job: LinkRow['job']): ProposalJob {
 
 function questionFor(step: ProposalStep, rows: Map<number, StepRow>, ctx: Ctx): string {
   const data: StepData = { job: jobOf(ctx.job) };
-  // Step 2 (the user's template, 2026-12-17): the job description, the client info, and card 1's value when Use value is on.
+  // Step 2 (the user's template, 2026-12-17): the job description, the client info, the bidder (2026-12-18), and card
+  // 1's value when Use value is on.
   if (step === 2) {
     data.reference = ctx.reference;
     data.client = ctx.client;
+    data.bidder = ctx.bidder;
   }
   // Steps 3 and 4 (2026-12-10): the step before's result, and its title (2026-12-17).
   if (step >= 3) {
@@ -952,11 +967,13 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
         return false;
       }
     }
+    // Steps 2–4 (2026-12-18): signed with the job's bidder now; the client's name is never taken for theirs.
+    const owner = letterStep ? await tx.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { proposalBidderName: true, job: true } }) : null;
     await tx.upworkProposalStep.update({
       where: { id: row.id },
       data: {
-        // Steps 2–4: the proposal ends with a sign-off ("Best Regards" when the AI left it out).
-        text: letterStep ? withSignOff(text) : text,
+        // Steps 2–4: the proposal ends with a sign-off ("Best Regards" when the AI left it out) and the bidder's name.
+        text: letterStep ? withSignOff(text, { bidder: owner?.proposalBidderName, client: owner ? clientOf(owner.job).name : null }) : text,
         subject: letterStep ? subject : null,
         history: asJson(pushed(row)),
         version: row.version + 1,

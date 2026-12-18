@@ -31,7 +31,7 @@ import {
   type ProposalView,
   type StepInput,
 } from './proposal.service.js';
-import { DEFAULT_OPT_OUT, DEFAULT_STYLE, emailText, fillStyle, styleOf, withFooter, type EmailParts } from './mail-styles.js';
+import { DEFAULT_OPT_OUT, DEFAULT_STYLE, emailText, fillStyle, letterFor, styleOf, withFooter, type EmailParts } from './mail-styles.js';
 import { isEmail, listMailboxes, sendFrom, type MailboxView } from './upwork-mailboxes.js';
 import { findOwned, reachOf, type UpworkActor } from './upwork.service.js';
 
@@ -263,7 +263,8 @@ export async function generateHtml(actor: UpworkActor, id: string, given: StepIn
   const question = htmlQuestion(prompt.text, {
     styleHtml: style.html,
     subject: parts.subject,
-    letter: parts.letter,
+    // A style that shows {{bidder}} under the letter gets the letter without the name it is signed with (2026-12-18).
+    letter: letterFor(style.html, parts).letter,
     bidder: parts.bidder,
     bidderCountry: parts.bidderCountry,
     client: parts.client,

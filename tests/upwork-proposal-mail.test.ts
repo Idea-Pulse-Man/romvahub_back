@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
 import { providers, type Turn } from '../src/ai/web-search/index.js';
-import { BUILTIN_STYLES, fillStyle, withFooter, type EmailParts } from '../src/upwork/mail-styles.js';
+import { BUILTIN_STYLES, emailText, fillStyle, withFooter, type EmailParts } from '../src/upwork/mail-styles.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
 
@@ -34,6 +34,10 @@ describe('HTML styles and the US cold-email footer', () => {
     expect(bare.indexOf('Hi Justin,')).toBeLessThan(bare.indexOf('data-romva-footer'));
     // The AI's HTML gets the footer too.
     expect(withFooter('<html><body><p>Styled.</p></body></html>', PARTS)).toMatch(/<p>Styled\.<\/p><div data-romva-footer="1"[^>]*>Alex Smith, Poland<br>12 Main St/);
+    // 2026-12-18: a letter signed with the bidder's name: the style's name under it is the only one, and so in the text.
+    const signed = { ...PARTS, letter: 'Hi Justin,\n\nBest Regards,\nAlex Smith' };
+    expect(fillStyle(BUILTIN_STYLES[0]!.html, signed)).toMatch(/Best Regards,<\/p>\n<p style="margin:0;">Alex Smith<\/p>/);
+    expect(emailText(signed).match(/Alex Smith/g)).toHaveLength(2);
   });
 });
 

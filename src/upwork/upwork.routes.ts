@@ -30,7 +30,10 @@ import {
   BidderSchema,
   BidderQuerySchema,
   AddMailboxSchema,
+  AddBrowserMailboxSchema,
   MailboxParamsSchema,
+  MailTaskParamsSchema,
+  MailTaskFailedSchema,
   OutlookConnectSchema,
   UpworkMailSettingsSchema,
   NoMoreEmailSchema,
@@ -97,6 +100,7 @@ import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type
 import * as proposal from './proposal.service.js';
 import * as proposalMail from './proposal-mail.js';
 import * as mailboxes from './upwork-mailboxes.js';
+import * as mailTasks from './upwork-mail-tasks.js';
 import * as mailStyles from './mail-styles.js';
 import * as cards from './person-cards.js';
 import type { PortfolioItem } from './proposal-text.js';
@@ -147,6 +151,10 @@ import type { PortfolioItem } from './proposal-text.js';
  *   GET    /ai-tasks/:id          (betaU) the question for the AI in a new tab
  *   POST   /ai-tasks/:id/answer   (betaU) its answer: { done } or { again, question }
  *   POST   /ai-tasks/:id/failed   (betaU, or the page without betaU) { reason }
+ *   GET    /mail-tasks/:id        (betaU 2.5.0+) an email to send from the mail signed in in the browser, taken once
+ *                                 (phase 3); ?peek=1 (the page): only its state
+ *   POST   /mail-tasks/:id/sent   (betaU) it went out: the job is marked Applied
+ *   POST   /mail-tasks/:id/failed (betaU, or the page that could not hand it over) { reason }
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
@@ -159,7 +167,7 @@ import type { PortfolioItem } from './proposal-text.js';
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
  *   DELETE /tokens/:id     (Upwork Admin) revoked: it stops working at once
  *
- * An Upwork token opens only POST /jobs, POST /quick-find/question, /quick-find/run, /quick-find/nobody, GET /jobs/ids, GET /token, the AI task routes and /watch
+ * An Upwork token opens only POST /jobs, POST /quick-find/question, /quick-find/run, /quick-find/nobody, GET /jobs/ids, GET /token, the AI and mail task routes and /watch
  * (`upwork-tokens.ts`). The keys (/me) are for the website's sign-in only.
  */
 export const upworkRouter: Router = Router();
@@ -552,9 +560,16 @@ upworkRouter.post('/me/mailboxes/outlook', validate({ body: OutlookConnectSchema
   res.json(await mailboxes.outlookConnectUrl(actor(req).id, origin, valid.body.returnPath));
 });
 
+/** Phase 3: a mailbox betaU sends from, signed in in the browser (no password). */
+upworkRouter.post('/me/mailboxes/browser', validate({ body: AddBrowserMailboxSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof AddBrowserMailboxSchema>>;
+  res.json({ mailboxes: await mailboxes.addBrowserMailbox(actor(req).id, valid.body) });
+});
+
+/** { mailboxes, mailTask? }: a browser mailbox's test is a task the page hands betaU. */
 upworkRouter.post('/me/mailboxes/:mailboxId/test', validate({ params: MailboxParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailboxParamsSchema>>;
-  res.json({ mailboxes: await mailboxes.testMailbox(actor(req).id, valid.params.mailboxId) });
+  res.json(await mailboxes.testMailbox(actor(req).id, valid.params.mailboxId));
 });
 
 upworkRouter.put('/me/mailboxes/:mailboxId/default', validate({ params: MailboxParamsSchema }), async (req, res) => {
@@ -710,6 +725,23 @@ upworkRouter.post('/ai-tasks/:id/failed', validate({ params: AiTaskParamsSchema,
   const { valid } = req as ValidatedRequest<{ reason: string }, { id: string }>;
   await failTask(actor(req).id, valid.params.id, valid.body.reason);
   res.status(204).end();
+});
+
+// ------------------------------------------------------------------ betaU: emails from the browser's mail (phase 3)
+
+upworkRouter.get('/mail-tasks/:id', validate({ params: MailTaskParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailTaskParamsSchema>>;
+  res.json(await mailTasks.takeMailTask(actor(req).id, valid.params.id, { peek: req.query['peek'] === '1' }));
+});
+
+upworkRouter.post('/mail-tasks/:id/sent', validate({ params: MailTaskParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailTaskParamsSchema>>;
+  res.json(await mailTasks.mailTaskSent(actor(req).id, valid.params.id));
+});
+
+upworkRouter.post('/mail-tasks/:id/failed', validate({ params: MailTaskParamsSchema, body: MailTaskFailedSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailTaskFailedSchema>, z.infer<typeof MailTaskParamsSchema>>;
+  res.json(await mailTasks.mailTaskFailed(actor(req).id, valid.params.id, valid.body.reason));
 });
 
 upworkRouter.post('/watch', validate({ body: WatchBeatSchema }), async (req, res) => {

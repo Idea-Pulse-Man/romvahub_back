@@ -403,7 +403,15 @@ export const AddMailboxSchema = z.object({
   port: z.number().int().min(1).max(65535).nullish(),
   secure: z.boolean().nullish(),
 });
+/** Phase 3: a mailbox betaU sends from in the browser (Gmail, Outlook.com, Outlook for work or school). */
+export const AddBrowserMailboxSchema = z.object({
+  provider: z.enum(['gmail', 'outlook', 'office']),
+  address: z.string().trim().min(3).max(200),
+});
 export const MailboxParamsSchema = z.object({ mailboxId: z.uuid('Not a valid mailbox id.') });
+/** An email betaU sends from the browser (phase 3). */
+export const MailTaskParamsSchema = z.object({ id: z.uuid('Not a valid email id.') });
+export const MailTaskFailedSchema = z.object({ reason: z.string().max(2000).default('') });
 export const OutlookConnectSchema = z.object({ returnPath: z.string().max(300).optional() });
 /** My profile → Mail: the postal address, the "no more emails" line, the ★ style (left out: it stays). */
 export const UpworkMailSettingsSchema = z.object({

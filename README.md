@@ -1618,6 +1618,10 @@ their jobs; the Upwork Admin sees everyone's. A job is removed with its last use
 | `GET` | `/api/upwork/ai-tasks/:id` | betaU (Upwork token): the question for the AI in a new tab (with `level`: `light` or `deep`, and `auto`), only the token user's |
 | `POST` | `/api/upwork/ai-tasks/:id/answer` | betaU: `{ answer }` → `{ done, status }`, or `{ again, question }` (not the JSON asked for: once more) |
 | `POST` | `/api/upwork/ai-tasks/:id/failed` | betaU, or the page that could not hand it to betaU: `{ reason }` |
+| `POST` | `/api/upwork/me/mailboxes/browser` | Proposal mail, phase 3: `{ provider: gmail \| outlook \| office, address }`, a mailbox betaU sends from in the browser (no password) |
+| `GET` | `/api/upwork/mail-tasks/:id` | betaU 2.5.0+ (Upwork token): an email Apply (or a browser mailbox's Test) asked it to send, taken once (a second take: 409): `{ id, provider, from, to, subject, html, text, test }`; `?peek=1` (the page): only its state |
+| `POST` | `/api/upwork/mail-tasks/:id/sent` | betaU: it went out; the job is marked Applied and the email joins its sent list |
+| `POST` | `/api/upwork/mail-tasks/:id/failed` | betaU, or the page that could not hand it to betaU: `{ reason }` (kept on the mailbox too) |
 | `POST` | `/api/upwork/watch` | betaU: `{ watching, reason?, byUser? }`, the watch's heartbeat |
 | `GET` | `/api/upwork/study` | Upwork Admin: the study log's `{ total, new }` |
 | `GET` | `/api/upwork/study/download` | Upwork Admin: the study cases not downloaded before, as a JSON file (they are marked); `?all=1` every case |

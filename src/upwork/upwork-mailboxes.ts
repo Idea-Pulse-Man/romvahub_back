@@ -6,6 +6,8 @@
  *     checked before the mailbox is saved, so a wrong password shows at once, not at Apply.
  *   - **Outlook**: the Microsoft sign-in romva already has for the Profiles' Outlook (the same app and redirect),
  *     with the Mail.Send permission. Graph sends the email under the account's own name.
+ *   - **Mail signed in in this browser** (phase 3, 2026-12-18): Gmail or Outlook on the web, sent by betaU in a
+ *     window of the user's Chrome (`upwork-mail-tasks.ts`). No password; the account's own name.
  *
  * The password or refresh token is kept encrypted (`crypto/secret-box.ts`) and never sent back to the page.
  * `mailSenders` is how a mail goes out; tests swap it, so they never reach a real server.
@@ -18,6 +20,7 @@ import { prisma } from '../prisma.js';
 import * as graph from '../mail/graph.js';
 import { microsoftApp, safeOrigin } from '../mail/mail.service.js';
 import { signState, type OAuthState } from '../mail/oauth-state.js';
+import { BROWSER_NAMES, startMailTask, type BrowserProvider, type MailTaskView } from './upwork-mail-tasks.js';
 
 /** The app-password services romva knows the server of. */
 export const SMTP_PROVIDERS = {
@@ -29,11 +32,20 @@ export const SMTP_PROVIDERS = {
 export type SmtpProvider = keyof typeof SMTP_PROVIDERS | 'other';
 export const SMTP_PROVIDER_VALUES = ['gmail', 'yahoo', 'icloud', 'zoho', 'other'] as const;
 
-const PROVIDER_NAMES: Record<string, string> = { gmail: 'Gmail', yahoo: 'Yahoo', icloud: 'iCloud', zoho: 'Zoho', other: 'Your mail server', outlook: 'Outlook' };
+const PROVIDER_NAMES: Record<string, string> = {
+  gmail: 'Gmail',
+  yahoo: 'Yahoo',
+  icloud: 'iCloud',
+  zoho: 'Zoho',
+  other: 'Your mail server',
+  outlook: 'Outlook',
+  office: 'Outlook (work or school)',
+};
 
 export interface MailboxView {
   id: string;
-  kind: 'smtp' | 'outlook';
+  /** `browser`: betaU sends from the mail signed in in the browser (phase 3). */
+  kind: 'smtp' | 'outlook' | 'browser';
   provider: string;
   address: string;
   fromName: string | null;
@@ -111,7 +123,7 @@ type MailboxRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkMailbox.fin
 
 const viewOf = (row: MailboxRow): MailboxView => ({
   id: row.id,
-  kind: row.kind === 'outlook' ? 'outlook' : 'smtp',
+  kind: row.kind === 'outlook' || row.kind === 'browser' ? row.kind : 'smtp',
   provider: row.provider,
   address: row.address,
   fromName: row.fromName,
@@ -131,10 +143,26 @@ export async function listMailboxes(userId: string): Promise<MailboxView[]> {
 }
 
 /** One of the user's own mailboxes (another user's is "not found"). */
-async function ownMailbox(userId: string, id: string): Promise<MailboxRow> {
+export async function ownMailbox(userId: string, id: string): Promise<MailboxRow> {
   const row = await prisma.upworkMailbox.findUnique({ where: { id } });
   if (!row || row.userId !== userId) throw new NotFoundError('No such mailbox on your account.');
   return row;
+}
+
+/**
+ * Adds (or keeps) a mailbox betaU sends from in the browser (phase 3): Gmail, Outlook.com or Outlook for work or
+ * school, signed in as `address` in the user's Chrome. Nothing to check here: betaU sees the account when it sends.
+ */
+export async function addBrowserMailbox(userId: string, input: { provider: BrowserProvider; address: string }): Promise<MailboxView[]> {
+  const address = input.address.trim().toLowerCase();
+  if (!isEmail(address)) throw new BadRequestError('That is not an email address.');
+  const any = await prisma.upworkMailbox.count({ where: { userId } });
+  await prisma.upworkMailbox.upsert({
+    where: { userId_kind_address: { userId, kind: 'browser', address } },
+    create: { userId, kind: 'browser', address, provider: input.provider, secret: '', isDefault: any === 0 },
+    update: { provider: input.provider, lastError: null },
+  });
+  return listMailboxes(userId);
 }
 
 /** What an SMTP server's refusal means, in a line. */
@@ -297,6 +325,7 @@ export async function sendFrom(
   mail: Omit<OutgoingMail, 'from' | 'listUnsubscribe'> & { fromName: string | null; unsubscribe?: boolean },
 ) {
   const row = await ownMailbox(userId, mailboxId);
+  if (row.kind === 'browser') throw new BadRequestError(`${row.address} sends through betaU in your browser, not from romva.`);
   const { fromName, unsubscribe, ...rest } = mail;
   const outgoing: OutgoingMail = {
     ...rest,
@@ -315,15 +344,24 @@ export async function sendFrom(
   }
 }
 
-/** Test: a short email to the mailbox itself. */
-export async function testMailbox(userId: string, id: string): Promise<MailboxView[]> {
+/**
+ * Test: a short email to the mailbox itself. A browser mailbox's goes through betaU: `mailTask` is the task the
+ * page hands it (the outcome comes later, on the task and the mailbox).
+ */
+export async function testMailbox(userId: string, id: string): Promise<{ mailboxes: MailboxView[]; mailTask?: MailTaskView }> {
   const row = await ownMailbox(userId, id);
-  await sendFrom(userId, id, {
-    fromName: null,
-    to: row.address,
+  const test = {
     subject: 'romva: this mailbox can send',
     text: 'romva sent this test from My profile → Mail. Proposal emails go out from this mailbox.',
     html: '<p>romva sent this test from My profile → Mail. Proposal emails go out from this mailbox.</p>',
-  });
-  return listMailboxes(userId);
+  };
+  if (row.kind === 'browser') {
+    const mailTask = await startMailTask({ userId, jobUserId: null, mailbox: row, to: row.address, ...test });
+    return { mailboxes: await listMailboxes(userId), mailTask };
+  }
+  await sendFrom(userId, id, { fromName: null, to: row.address, ...test });
+  return { mailboxes: await listMailboxes(userId) };
 }
+
+/** The name of a browser mailbox's site ("Gmail"), for messages. */
+export const browserName = (provider: string) => BROWSER_NAMES[provider as BrowserProvider] ?? provider;

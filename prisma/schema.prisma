@@ -179,6 +179,8 @@ model User {
   /// The mailboxes this user sends proposals from, and their HTML styles (PLAN.md §1, phase 2).
   upworkMailboxes       UpworkMailbox[]
   upworkMailStyles      UpworkMailStyle[]
+  /// Proposal emails betaU sends from the mail signed in in this user's browser (PLAN.md §1, phase 3).
+  upworkMailTasks       UpworkMailTask[]
 
   @@map("users")
 }
@@ -190,9 +192,11 @@ model UpworkMailbox {
   id         String    @id @default(uuid()) @db.Uuid
   userId     String    @db.Uuid
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  /// `smtp` (an app password) or `outlook` (Microsoft Graph).
+  /// `smtp` (an app password), `outlook` (Microsoft Graph) or `browser` (betaU sends from the mail signed in in the
+  /// browser, phase 3: no secret).
   kind       String
-  /// gmail, yahoo, icloud, zoho, other (smtp) or outlook.
+  /// gmail, yahoo, icloud, zoho, other (smtp); outlook; or, for `browser`, gmail, outlook (outlook.live.com) or
+  /// office (Outlook for work or school, outlook.office.com).
   provider   String
   address    String
   /// The name Microsoft gives the account (Outlook); emails go out under the bidder's name when there is one.
@@ -201,7 +205,7 @@ model UpworkMailbox {
   smtpPort   Int?
   /// TLS from the start (port 465); false: STARTTLS (port 587).
   smtpSecure Boolean?
-  /// The app password (smtp) or the refresh token (outlook), encrypted.
+  /// The app password (smtp) or the refresh token (outlook), encrypted; "" for `browser`.
   secret     String
   /// The ★ mailbox: used when this browser has none of its own and the profile none last used.
   isDefault  Boolean   @default(false)
@@ -211,6 +215,7 @@ model UpworkMailbox {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   sent       UpworkMailSent[]
+  tasks      UpworkMailTask[]
 
   @@unique([userId, kind, address])
   @@index([userId])
@@ -246,6 +251,37 @@ model UpworkMailSent {
 
   @@index([jobUserId, sentAt(sort: Desc)])
   @@map("upwork_mail_sent")
+}
+
+/// A proposal email (or a mailbox's Test) betaU sends from the mail signed in in the user's browser: Gmail or
+/// Outlook on the web (PLAN.md §1 phase 3). The romva page hands betaU only its id; betaU reads it with its token,
+/// takes it once, sends it and says how it went.
+model UpworkMailTask {
+  id          String         @id @default(uuid()) @db.Uuid
+  userId      String         @db.Uuid
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The job's proposal it sends (null: a mailbox's Test).
+  jobUserId   String?        @db.Uuid
+  jobUser     UpworkJobUser? @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  mailboxId   String?        @db.Uuid
+  mailbox     UpworkMailbox? @relation(fields: [mailboxId], references: [id], onDelete: SetNull)
+  /// gmail, outlook (outlook.live.com) or office (outlook.office.com).
+  provider    String
+  fromAddress String
+  toAddress   String
+  subject     String
+  html        String
+  text        String
+  /// `waiting` (for betaU), `sending` (betaU took it), `sent` or `failed`.
+  status      String         @default("waiting")
+  message     String?
+  takenAt     DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime       @default(now())
+
+  @@index([userId, status])
+  @@index([jobUserId, createdAt(sort: Desc)])
+  @@map("upwork_mail_tasks")
 }
 
 /// One Upwork job (the betaU extension scrapes it), saved once and shared by
@@ -504,6 +540,8 @@ model UpworkJobUser {
   proposalSteps  UpworkProposalStep[]
   /// The proposal emails Apply sent for this job.
   mailSent       UpworkMailSent[]
+  /// Its emails betaU sends (or sent) from the mail signed in in the browser (phase 3).
+  mailTasks      UpworkMailTask[]
 
   /// When this user saved it.
   createdAt DateTime @default(now())

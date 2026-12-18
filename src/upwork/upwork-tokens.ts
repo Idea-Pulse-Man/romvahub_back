@@ -22,7 +22,8 @@ const TOUCH_EVERY_MS = 5 * 60_000;
 /**
  * What betaU may call: saving jobs, the quick find's question before a save, and — for a search the user started on
  * romva or a quick find waits for — the next such task, reading it, handing its
- * answer in, saying why it failed, and its watch's heartbeat. Nothing else (no jobs list, no keys).
+ * answer in, saying why it failed, its watch's heartbeat, and (phase 3) an email the user's Apply asked it to send
+ * from the browser's mail: reading it once, and saying it went or why not. Nothing else (no jobs list, no keys).
  */
 const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/upwork\/token$/ },
@@ -35,6 +36,9 @@ const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/upwork\/ai-tasks\/next$/ },
   { method: 'GET', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}$/i },
   { method: 'POST', path: /^\/api\/upwork\/ai-tasks\/[0-9a-f-]{36}\/(answer|failed)$/i },
+  // Phase 3 (betaU 2.5.0): an email the user's Apply asked betaU to send from the browser's mail.
+  { method: 'GET', path: /^\/api\/upwork\/mail-tasks\/[0-9a-f-]{36}$/i },
+  { method: 'POST', path: /^\/api\/upwork\/mail-tasks\/[0-9a-f-]{36}\/(sent|failed)$/i },
   { method: 'POST', path: /^\/api\/upwork\/watch$/ },
 ];
 

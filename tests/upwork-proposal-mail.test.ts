@@ -106,6 +106,36 @@ describe('Apply and the AI’s HTML', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('phase 3, the mail signed in in the browser: Apply makes a task betaU takes once; only "sent" marks Applied', async () => {
+    const id = await readyJob();
+    await user.agent.put('/api/upwork/me/mail').send({ address: '12 Main St, Austin, TX 78701' }).expect(200);
+    const box = (await user.agent.post('/api/upwork/me/mailboxes/browser').send({ provider: 'gmail', address: 'Alex@Gmail.com' }).expect(200)).body.mailboxes[0];
+    expect(box).toMatchObject({ kind: 'browser', provider: 'gmail', address: 'alex@gmail.com' });
+
+    let email = (await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id, to: 'justin@acme.com' }).expect(200)).body;
+    expect(sent).toHaveLength(0);
+    expect(email.mailTask).toMatchObject({ status: 'waiting', provider: 'gmail', from: 'alex@gmail.com', to: 'justin@acme.com' });
+    expect(email.problems).toContain('betaU is sending this email from Gmail in your browser.');
+    // betaU takes it once; a second take (a second click, or two windows) is refused.
+    const task = (await user.agent.get(`/api/upwork/mail-tasks/${email.mailTask.id}`).expect(200)).body;
+    expect(task).toMatchObject({ subject: 'Your sales dashboard', to: 'justin@acme.com', test: false });
+    expect(task.html).toContain('I can build it.');
+    await user.agent.get(`/api/upwork/mail-tasks/${email.mailTask.id}`).expect(409);
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).not.toBe('applied');
+
+    await user.agent.post(`/api/upwork/mail-tasks/${email.mailTask.id}/sent`).send({}).expect(200);
+    email = await emailOf(id);
+    expect(email.mailTask.status).toBe('sent');
+    expect(email.sent).toMatchObject([{ to: 'justin@acme.com', from: 'alex@gmail.com' }]);
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).toBe('applied');
+
+    // The Test: a task to itself; a failure is kept on the mailbox.
+    const test = (await user.agent.post(`/api/upwork/me/mailboxes/${box.id}/test`).expect(200)).body.mailTask;
+    expect(test).toMatchObject({ status: 'waiting', to: 'alex@gmail.com' });
+    await user.agent.post(`/api/upwork/mail-tasks/${test.id}/failed`).send({ reason: 'Sign in to Gmail first.' }).expect(200);
+    expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0].lastError).toBe('Sign in to Gmail first.');
+  });
+
   it('the AI’s HTML (step 5) on a key: the footer added; out of date when the letter changes; romva’s free HTML again', async () => {
     const asked: Turn[][] = [];
     providers.chatgpt = {

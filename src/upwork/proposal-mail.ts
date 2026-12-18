@@ -11,12 +11,13 @@
  *
  * The HTML is romva's (the style's places filled, free; the default) or the AI's (step 5, made on the HTML
  * Style tab with the "Proposal · HTML email" method), used only while it is up to date.
+ *
+ * Phase 3 (2026-12-18): a mailbox signed in in the browser sends through betaU (`upwork-mail-tasks.ts`).
  */
 import { createHash } from 'node:crypto';
 import { BadRequestError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { savedContact } from './contact.service.js';
-import { publish } from './live.js';
 import { peopleOf } from './people.js';
 import { htmlQuestion } from './proposal-text.js';
 import {
@@ -32,7 +33,8 @@ import {
   type StepInput,
 } from './proposal.service.js';
 import { DEFAULT_OPT_OUT, DEFAULT_STYLE, emailText, fillStyle, letterFor, styleOf, withFooter, type EmailParts } from './mail-styles.js';
-import { isEmail, listMailboxes, sendFrom, type MailboxView } from './upwork-mailboxes.js';
+import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
+import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView } from './upwork-mail-tasks.js';
 import { findOwned, reachOf, type UpworkActor } from './upwork.service.js';
 
 // ------------------------------------------------------------------ the user's mail settings (My profile → Mail)
@@ -168,18 +170,25 @@ export interface EmailView {
   hasAddress: boolean;
   /** The emails Apply sent for this job, newest first. */
   sent: Array<{ to: string; from: string; subject: string; sentAt: string }>;
+  /**
+   * The newest email betaU sends (or sent) from the mail signed in in the browser (phase 3, in the last day): the
+   * page hands a `waiting` one to betaU, and watches it until it is sent or failed.
+   */
+  mailTask: MailTaskView | null;
 }
 
 const RUNNING = ['waiting', 'working'];
 
 async function emailView(link: ProposalLink, actorId: string): Promise<EmailView> {
   const mine = link.userId === actorId;
-  const [proposal, settings, row, prompt, sentRows] = await Promise.all([
+  await expireMailTasks(link.userId);
+  const [proposal, settings, row, prompt, sentRows, mailTask] = await Promise.all([
     proposalView(link, actorId),
     mailSettings(link.userId),
     htmlRowOf(link),
     htmlPromptOf(link.userId),
     prisma.upworkMailSent.findMany({ where: { jobUserId: link.id }, orderBy: { sentAt: 'desc' }, take: 10 }),
+    latestMailTask(link.id),
   ]);
   const style = await styleOf(link.userId, link.proposalStyle ?? settings.defaultStyle);
   const by: EmailView['by'] = link.proposalHtmlBy === 'ai' ? 'ai' : 'romva';
@@ -205,6 +214,10 @@ async function emailView(link: ProposalLink, actorId: string): Promise<EmailView
   if (!settings.address) problems.push('Add your postal address on My profile → Mail (every email carries it).');
   if (mine && !mailboxes.length) problems.push('Add a mailbox to send from.');
   if (!emails.length) problems.push('No email found for this job: Find contact info first.');
+  // Phase 3: one email at a time from the browser (a second click would send it twice).
+  if (mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')) {
+    problems.push(`betaU is sending this email from ${browserName(mailTask.provider)} in your browser.`);
+  }
 
   return {
     mine,
@@ -231,6 +244,7 @@ async function emailView(link: ProposalLink, actorId: string): Promise<EmailView
     lastMailboxId: settings.lastMailboxId,
     hasAddress: Boolean(settings.address),
     sent: sentRows.map((sent) => ({ to: sent.toAddress, from: sent.fromAddress, subject: sent.subject, sentAt: sent.sentAt.toISOString() })),
+    mailTask,
   };
 }
 
@@ -278,6 +292,9 @@ export async function generateHtml(actor: UpworkActor, id: string, given: StepIn
 /**
  * Apply: the email goes out from `mailboxId` to `to` (an email found for the job, not marked "No more emails"),
  * is kept in the job's sent list, and the job is marked Applied (a Reply stays Reply).
+ *
+ * A mailbox signed in in the browser (phase 3): the email becomes a task for betaU, and the view's `mailTask` is
+ * it, `waiting` (the page hands it to betaU). The job is marked Applied only when betaU says it was sent.
  */
 export async function applyByEmail(actor: UpworkActor, id: string, input: { mailboxId: string; to: string }): Promise<EmailView> {
   const link = await ownLink(actor, id);
@@ -288,6 +305,11 @@ export async function applyByEmail(actor: UpworkActor, id: string, input: { mail
   if (!now.emails.includes(to)) throw new BadRequestError('Send only to an email found for this job.');
   if ((await mailSettings(link.userId)).noMoreEmails.includes(to)) throw new BadRequestError(`${to} is marked “No more emails”: romva does not send to it.`);
   if (!now.subject || !now.html || !now.text) throw new BadRequestError('The email is not ready yet.');
+  const box = await ownMailbox(link.userId, input.mailboxId);
+  if (box.kind === 'browser') {
+    await startMailTask({ userId: link.userId, jobUserId: link.id, mailbox: box, to, subject: now.subject, html: now.html, text: now.text });
+    return emailView(await ownLink(actor, id), actor.id);
+  }
   const sent = await sendFrom(link.userId, input.mailboxId, {
     fromName: link.proposalBidderName,
     to,
@@ -296,17 +318,6 @@ export async function applyByEmail(actor: UpworkActor, id: string, input: { mail
     text: now.text,
     unsubscribe: true,
   });
-  await prisma.upworkMailSent.create({
-    data: { jobUserId: link.id, mailboxId: sent.mailboxId, fromAddress: sent.from, toAddress: to, subject: now.subject, messageId: sent.messageId },
-  });
-  if (link.status !== 'APPLIED' && link.status !== 'REPLY') {
-    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { status: 'APPLIED' } });
-    publish([{ kind: 'updated', id: link.id, userId: link.userId }]);
-  }
-  await prisma.upworkUserSettings.upsert({
-    where: { userId: link.userId },
-    create: { userId: link.userId, lastMailboxId: sent.mailboxId },
-    update: { lastMailboxId: sent.mailboxId },
-  });
+  await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: now.subject, messageId: sent.messageId });
   return emailView(await ownLink(actor, id), actor.id);
 }

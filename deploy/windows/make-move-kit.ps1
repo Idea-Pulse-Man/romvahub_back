@@ -5,11 +5,11 @@
 #   backend.env      the settings (database link + secret keys: nobody signs in again)
 #   SECRETS.txt      the passwords
 #   files\           the Resume folder (Word/PDF copies + the kept old Resumes)
-#   backups\         a full copy of the database made NOW (on a database on this VPS: what the new VPS
-#                    loads), the newest weekly full backup with the nightly changes after it, and the
-#                    safety copies from before Supabase / before the move back
+#   backups\         the backup files already here: the newest weekly full backup with the nightly
+#                    changes after it, and the safety copies from before Supabase / before the move back
 #   romva-vps-setup.bat next to the kit, so the zip is all the new VPS needs.
-# With the database on this VPS, romva can be stopped here first, so nothing written after the copy is lost.
+# No new copy of a database in Supabase is made (the user, 2026-12-18): the new VPS uses Supabase as it is.
+# Only a database on THIS VPS is copied (it is what the new VPS loads); romva can be stopped first then.
 # It also writes C:\romva\stop-this-server.bat: run it on THIS VPS once the new one works.
 $ErrorActionPreference = 'Continue'
 $Root = 'C:\romva'
@@ -34,7 +34,7 @@ New-Item -ItemType Directory -Force -Path $kit, "$kit\backups" | Out-Null
 icacls $Out /inheritance:r /grant:r 'Administrators:(OI)(CI)F' 'SYSTEM:(OI)(CI)F' | Out-Null
 
 # ---------------------------------------------------------------- settings
-Step '1/5 Settings and passwords'
+Step '1/4 Settings and passwords'
 Copy-Item "$Root\backend\.env" "$kit\backend.env" -Force
 if (Test-Path "$Root\SECRETS.txt") { Copy-Item "$Root\SECRETS.txt" "$kit\SECRETS.txt" -Force } else { Warn 'C:\romva\SECRETS.txt not found (left out).' }
 if (Test-Path 'C:\tools\Caddyfile') { Copy-Item 'C:\tools\Caddyfile' "$kit\Caddyfile" -Force }
@@ -47,41 +47,12 @@ $base, $query = $url.Split('?', 2)
 $keep = @(); if ($query) { $keep = @($query.Split('&') | Where-Object { $_ -and $_ -notmatch '^(uselibpqcompat|pgbouncer|connection_limit|pool_timeout|schema)=' }) }
 $DbTool = if ($keep.Count) { $base + '?' + ($keep -join '&') } else { $base }
 $OnSupabase = $url -match 'supabase\.com'
-
-# ---------------------------------------------------------------- database copy
-if (-not $OnSupabase) {
-  # The database is on this VPS: the new VPS gets this copy. What romva writes after it would be lost,
-  # so for a move romva stops here first (nssm start romva starts it again).
-  Write-Host ''
-  Write-Host '    The database is on THIS VPS: the new VPS gets the copy made now.' -ForegroundColor White
-  Write-Host '    Moving? Then romva stops here now, so nothing written after the copy is lost.' -ForegroundColor White
-  $answer = Read-Host 'Type YES to stop romva on this VPS and make the kit (NO: keep it running, a copy only)'
-  if ($answer -eq 'YES') {
-    nssm stop romva 2>$null | Out-Null
-    Ok 'romva is stopped on this VPS (to start it again: nssm start romva).'
-  }
-}
-Step '2/5 A full copy of the database, made now (a few minutes)'
+# Where the Resume folder is (a setting on the Storage page): read, not copied.
 $settingsJson = ''
-if ($PgBin) {
-  $settingsJson = (& "$PgBin\psql.exe" $DbTool -tAc 'SELECT row_to_json(s)::text FROM server_settings s WHERE id = 1' 2>$null) -join ''
-  $dumpStart = (Get-Date).ToUniversalTime()
-  $dump = "$kit\backups\full-" + $dumpStart.ToString('yyyyMMddHHmm') + '.dump'
-  & "$PgBin\pg_dump.exe" $DbTool --schema=public --no-owner --no-privileges -Fc -f $dump
-  if ($LASTEXITCODE -eq 0) {
-    # The new VPS's nightly changes start from this copy (not from nothing = the whole database again).
-    Set-Content "$kit\backups\changes-state.json" -Encoding ascii -Value ('{"lastStart":"' + $dumpStart.ToString('yyyy-MM-ddTHH:mm:ss.fffZ') + '"}')
-    Ok "Database copy: $([math]::Round((Get-Item $dump).Length / 1MB, 1)) MB (Upwork jobs included)"
-  } else {
-    Remove-Item $dump -ErrorAction SilentlyContinue
-    if (-not $OnSupabase) { Stop-Kit 'The database copy failed: a kit without it cannot move a database that is on this VPS.' }
-    Warn 'The database copy failed (Supabase unreachable?). The kit still works: the database stays in Supabase.'
-  }
-} elseif (-not $OnSupabase) { Stop-Kit 'PostgreSQL tools not found on this VPS: the database cannot be copied.'
-} else { Warn 'PostgreSQL tools not found on this VPS: no database copy in the kit.' }
+if ($PgBin) { $settingsJson = (& "$PgBin\psql.exe" $DbTool -tAc 'SELECT row_to_json(s)::text FROM server_settings s WHERE id = 1' 2>$null) -join '' }
 
 # ---------------------------------------------------------------- Resume folder
-Step '3/5 The Resume folder'
+Step '2/4 The Resume folder'
 $folder = "$Root\files"
 try { $chosen = ($settingsJson | ConvertFrom-Json).resumeFolder; if ($chosen -and $chosen.Trim()) { $folder = $chosen.Trim() } } catch { }
 if (Test-Path $folder) {
@@ -91,7 +62,7 @@ if (Test-Path $folder) {
 } else { Warn "The Resume folder $folder does not exist (nothing to copy)." }
 
 # ---------------------------------------------------------------- backups
-Step '4/5 The backups'
+Step '3/4 The backup files'
 $Backups = "$Root\backups"
 $newest = Get-ChildItem "$Backups\full-*.dump" -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
 if ($newest) {
@@ -100,11 +71,31 @@ if ($newest) {
   Get-ChildItem "$Backups\changes-*.jsonl.gz" -ErrorAction SilentlyContinue | Where-Object { $_.Name -gt $cut } | Copy-Item -Destination "$kit\backups\" -Force
 }
 Get-ChildItem "$Backups\before-supabase-*.dump", "$Backups\local-before-move-*.dump" -ErrorAction SilentlyContinue | Copy-Item -Destination "$kit\backups\" -Force
-if (-not (Test-Path "$kit\backups\changes-state.json") -and (Test-Path "$Backups\changes-state.json")) { Copy-Item "$Backups\changes-state.json" "$kit\backups\" -Force }
-Ok "$((Get-ChildItem "$kit\backups" -File).Count) files ($(SizeMb "$kit\backups") MB): the copy made now, the newest weekly full + its nightly changes, the before-Supabase copy"
+if (Test-Path "$Backups\changes-state.json") { Copy-Item "$Backups\changes-state.json" "$kit\backups\" -Force }
+Ok "$((Get-ChildItem "$kit\backups" -File).Count) files ($(SizeMb "$kit\backups") MB): the newest weekly full + its nightly changes, the safety copies"
+
+if (-not $OnSupabase) {
+  # The database is on THIS VPS (romva-move-to-local.bat): the new VPS loads this copy, so it is made now.
+  # What romva writes after it would be lost: for a move, romva stops here first (nssm start romva: again).
+  Write-Host ''
+  Write-Host '    The database is on THIS VPS: the new VPS gets a copy made now.' -ForegroundColor White
+  $answer = Read-Host 'Type YES to stop romva on this VPS first (a move), or NO to keep it running'
+  if ($answer -eq 'YES') {
+    nssm stop romva 2>$null | Out-Null
+    Ok 'romva is stopped on this VPS (to start it again: nssm start romva).'
+  }
+  if (-not $PgBin) { Stop-Kit 'PostgreSQL tools not found on this VPS: the database cannot be copied.' }
+  $dumpStart = (Get-Date).ToUniversalTime()
+  $dump = "$kit\backups\full-" + $dumpStart.ToString('yyyyMMddHHmm') + '.dump'
+  & "$PgBin\pg_dump.exe" $DbTool --schema=public --no-owner --no-privileges -Fc -f $dump
+  if ($LASTEXITCODE -ne 0) { Stop-Kit 'The database could not be copied: without it the new VPS has no data.' }
+  # The new VPS's nightly changes start from this copy.
+  Set-Content "$kit\backups\changes-state.json" -Encoding ascii -Value ('{"lastStart":"' + $dumpStart.ToString('yyyy-MM-ddTHH:mm:ss.fffZ') + '"}')
+  Ok "The database on this VPS: $([math]::Round((Get-Item $dump).Length / 1MB, 1)) MB"
+}
 
 # ---------------------------------------------------------------- setup + readme + zip
-Step '5/5 The setup file, the instructions and the zip'
+Step '4/4 The setup file, the instructions and the zip'
 $setup = "$Root\backend\deploy\windows\romva-vps-setup.bat"
 if (-not (Test-Path $setup)) { Stop-Kit "$setup not found. Run C:\romva\update.bat first." }
 Copy-Item $setup "$Out\romva-vps-setup.bat" -Force
@@ -112,7 +103,7 @@ $oldIp = ''; try { $oldIp = (Invoke-RestMethod 'https://api.ipify.org' -TimeoutS
 $readme = @(
   ('romva move kit - made ' + (Get-Date -Format 'yyyy-MM-dd HH:mm') + " on the VPS $oldIp"),
   '',
-  'KEEP THIS PRIVATE: it holds the secret keys, the database password and a full copy of the database.',
+  'KEEP THIS PRIVATE: it holds the secret keys, the database password and the database backups.',
   ''
 )
 if ($OnSupabase) {

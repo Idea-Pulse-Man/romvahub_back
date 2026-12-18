@@ -35,7 +35,8 @@ export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
     'Rewrite this proposal so it reads like I typed it myself: plain words, short and long sentences mixed, no em dashes, no ' +
     '"delve / leverage / I hope this finds you well", no bold, no bullet symbols unless the job asked for a list. Also take out ' +
     'every spam content: email, phone, Skype / WhatsApp / Telegram, "contact me at", repeated sentences, keyword lists, ALL CAPS, ' +
-    'flattery, fake urgency, template lines. Keep every fact, number and link to my work. Same length or shorter.',
+    'flattery, fake urgency, template lines. Keep every fact, number and link to my work. Same length or shorter. ' +
+    'Write it as plain text in your chat answer, not in a writing box, canvas or document.',
   4:
     'Make this proposal pass as not spam for Upwork and for the client: take out anything still there that a spam filter or a ' +
     'client could flag (contact info or a way to talk outside Upwork, a payment outside Upwork, repeated words or sentences, ' +
@@ -269,17 +270,22 @@ export const KEEP_TITLE =
 /** "Title: …", "**Subject:** …": the title line at the top of a result. */
 const TITLE_LINE = /^[ \t]*[*_#>]*[ \t]*(?:title|subject)[ \t]*[*_]*[ \t]*[:：][ \t]*[*_]*[ \t]*(.*?)[ \t]*[*_]*[ \t]*$/i;
 
+/** A label of the AI page's box read with the answer ("Writing", "Email draft"): one or two words alone on a line. */
+const BOX_LABEL_LINE = /^[ \t]*[*_#]*[ \t]*[A-Za-z]{2,12}(?:[ \t]+[A-Za-z]{2,12})?[ \t]*[*_]*[ \t]*$/;
+
 /**
  * Steps 2–4 (2026-12-17): the title at the top of a result, and the text
- * without it. None there: the text as it is, and no title.
+ * without it. None there: the text as it is, and no title. A box label above
+ * the title (2026-12-18: ChatGPT's "Writing" box) goes with it.
  */
 export function splitTitle(text: string | null | undefined): { subject: string | null; text: string } {
   const value = String(text ?? '').replace(/\r\n?/g, '\n').trim();
   const lines = value.split('\n');
-  const first = lines.findIndex((line) => line.trim() !== '');
-  const match = first >= 0 ? TITLE_LINE.exec(lines[first]!) : null;
-  if (!match) return { subject: null, text: value };
-  const subject = match[1]!.replace(/^["“'*_\s]+|["”'*_\s]+$/g, '').trim().slice(0, 200);
+  const filled = lines.flatMap((line, i) => (line.trim() ? [i] : [])).slice(0, 3);
+  const at = filled.findIndex((i) => TITLE_LINE.test(lines[i]!));
+  if (at < 0 || !filled.slice(0, at).every((i) => BOX_LABEL_LINE.test(lines[i]!))) return { subject: null, text: value };
+  const first = filled[at]!;
+  const subject = TITLE_LINE.exec(lines[first]!)![1]!.replace(/^["“'*_\s]+|["”'*_\s]+$/g, '').trim().slice(0, 200);
   return { subject: subject || null, text: lines.slice(first + 1).join('\n').trim() };
 }
 
@@ -615,7 +621,8 @@ export function proposalResult(answer: string): string {
   return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
 }
 
-const CODE_BOX_LABEL = /^(?:plain ?text|text|plaintext|markdown|md|copy(?: code)?|edit)[ \t]*\n/i;
+// "Writing" (2026-12-18): ChatGPT's writing box, read above the title.
+const CODE_BOX_LABEL = /^(?:plain ?text|text|plaintext|markdown|md|copy(?: code)?|edit|writing)[ \t]*\n/i;
 
 /** A section heading line: "A) Hook Sentence", "**B. Past Projects**", "C) Why I Am a Strong Fit". */
 const SECTION_LABEL = /^[ \t]*[*_#]*[ \t]*([A-H])[).][ \t]+[^\n.!?]{2,60}?[*_]*[ \t]*:?[ \t]*$/;

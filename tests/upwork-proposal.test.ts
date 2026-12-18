@@ -210,6 +210,9 @@ describe('the proposal’s words (no AI)', () => {
     expect(splitTitle('Title: Fix your GPS routing\n\nHi Sarah,\nBody.')).toEqual({ subject: 'Fix your GPS routing', text: 'Hi Sarah,\nBody.' });
     expect(splitTitle('**Subject:** "A dashboard in 2 weeks"\nHi.')).toEqual({ subject: 'A dashboard in 2 weeks', text: 'Hi.' });
     expect(splitTitle('Hi Sarah, no title here.')).toEqual({ subject: null, text: 'Hi Sarah, no title here.' });
+    // 2026-12-18: ChatGPT's "Writing" box label above the title.
+    expect(splitTitle(proposalResult('===BEGIN===\nWriting\n\nTitle: Search & ML\n\nHi team,\nBody.\n===END==='))).toEqual({ subject: 'Search & ML', text: 'Hi team,\nBody.' });
+    expect(splitTitle('Email draft\n\nTitle: Search & ML\n\nHi.')).toEqual({ subject: 'Search & ML', text: 'Hi.' });
     const three = proposalQuestion(3, 'Rewrite.', { job: JOB, before: 'Draft.', beforeSubject: 'Fix your GPS routing' });
     expect(three).toContain('### The title\nFix your GPS routing\n\n### The proposal\nDraft.');
     expect(three).toContain(KEEP_TITLE);

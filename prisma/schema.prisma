@@ -539,6 +539,8 @@ model UpworkJobUser {
   /// The bidder this proposal goes out as (2026-12-17, PLAN.md §1): the name and country on the Proposal tab.
   proposalBidderName    String?
   proposalBidderCountry String?
+  /// The bidder's postal address (2026-12-19), beside the name and country: the email footer's address.
+  proposalBidderAddress String?
   /// This job's own system prompts ({ "1": "…" }, the card's ✎): over the user's custom and the default system prompt.
   proposalPrompts       Json?
   /// The HTML style of this job's email (a built-in key like "us-cold", or one of the user's style ids; null: the

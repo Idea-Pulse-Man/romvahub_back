@@ -40,8 +40,6 @@ import { findOwned, reachOf, type UpworkActor } from './upwork.service.js';
 // ------------------------------------------------------------------ the user's mail settings (My profile → Mail)
 
 export interface MailSettings {
-  /** The postal address every footer carries (null: none yet, and Apply waits for it). */
-  address: string | null;
   /** The "no more emails" line. */
   optOut: string;
   /** The "click here" unsubscribe link at the end, a mailto to the sending mailbox (on: instead of the line above). */
@@ -60,10 +58,9 @@ const listOf = (value: unknown): string[] =>
 export async function mailSettings(userId: string): Promise<MailSettings> {
   const row = await prisma.upworkUserSettings.findUnique({
     where: { userId },
-    select: { mailAddress: true, mailOptOut: true, mailUnsubscribeLink: true, noMoreEmails: true, mailStyleDefault: true, lastMailboxId: true },
+    select: { mailOptOut: true, mailUnsubscribeLink: true, noMoreEmails: true, mailStyleDefault: true, lastMailboxId: true },
   });
   return {
-    address: row?.mailAddress?.trim() || null,
     optOut: row?.mailOptOut?.trim() || DEFAULT_OPT_OUT,
     unsubscribeLink: row?.mailUnsubscribeLink ?? true,
     noMoreEmails: listOf(row?.noMoreEmails),
@@ -74,10 +71,9 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
 
 export async function saveMailSettings(
   userId: string,
-  input: { address?: string | null; optOut?: string | null; unsubscribeLink?: boolean | null; defaultStyle?: string | null },
+  input: { optOut?: string | null; unsubscribeLink?: boolean | null; defaultStyle?: string | null },
 ): Promise<MailSettings> {
-  const data: { mailAddress?: string | null; mailOptOut?: string | null; mailUnsubscribeLink?: boolean; mailStyleDefault?: string | null } = {};
-  if (input.address !== undefined) data.mailAddress = input.address?.trim().slice(0, 300) || null;
+  const data: { mailOptOut?: string | null; mailUnsubscribeLink?: boolean; mailStyleDefault?: string | null } = {};
   if (input.optOut !== undefined) data.mailOptOut = input.optOut?.trim().slice(0, 200) || null;
   if (typeof input.unsubscribeLink === 'boolean') data.mailUnsubscribeLink = input.unsubscribeLink;
   if (input.defaultStyle !== undefined) data.mailStyleDefault = input.defaultStyle ? (await styleOf(userId, input.defaultStyle)).key : null;
@@ -131,7 +127,8 @@ function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSetti
     bidderCountry: link.proposalBidderCountry,
     client: client.name,
     clientLocation: client.location,
-    address: settings.address ?? '',
+    // The bidder's postal address, typed beside their name and country on the Proposal tab (2026-12-19).
+    address: link.proposalBidderAddress?.trim() || '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? from : null,
   };
@@ -224,7 +221,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     else if (!row?.text) problems.push('Make the HTML first (HTML Style → Generate HTML), or let romva make it.');
     else if (outOfDate) problems.push('The AI’s HTML is out of date: generate it again, or let romva make it.');
   }
-  if (!settings.address) problems.push('Add your postal address on My profile → Mail (every email carries it).');
+  if (!link.proposalBidderAddress?.trim()) problems.push('Type the bidder’s address beside their name and country (every email carries it).');
   if (mine && !mailboxes.length) problems.push('Add a mailbox to send from.');
   if (!emails.length) problems.push('No email found for this job: Find contact info first.');
   // Phase 3: one email at a time from the browser (a second click would send it twice).
@@ -255,7 +252,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     noMoreEmails: emails.filter((email) => settings.noMoreEmails.includes(email)),
     mailboxes,
     lastMailboxId: settings.lastMailboxId,
-    hasAddress: Boolean(settings.address),
+    hasAddress: Boolean(link.proposalBidderAddress?.trim()),
     sent: sentRows.map((sent) => ({ to: sent.toAddress, from: sent.fromAddress, subject: sent.subject, sentAt: sent.sentAt.toISOString() })),
     mailTask,
   };

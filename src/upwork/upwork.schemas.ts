@@ -413,7 +413,12 @@ export const JobPromptSchema = z.object({
   text: z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
 });
 /** The bidder on a job's Proposal tab: the name (null or empty: none) and the country. */
-export const BidderSchema = z.object({ name: z.string().max(80).nullable(), country: z.string().max(60).nullable() });
+export const BidderSchema = z.object({
+  name: z.string().max(80).nullable(),
+  country: z.string().max(60).nullable(),
+  /** The bidder's postal address (the email footer's; left out: the job keeps the one it has). */
+  address: z.string().max(300).nullish(),
+});
 export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(80) });
 
 // Proposal emails (PLAN.md §1 phase 2, 2026-12-17).
@@ -438,7 +443,6 @@ export const MailTaskFailedSchema = z.object({ reason: z.string().max(2000).defa
 export const OutlookConnectSchema = z.object({ returnPath: z.string().max(300).optional() });
 /** My profile → Mail: the postal address, the "no more emails" line, the unsubscribe link on/off, the ★ style (left out: it stays). */
 export const UpworkMailSettingsSchema = z.object({
-  address: z.string().max(300).nullish(),
   optOut: z.string().max(200).nullish(),
   unsubscribeLink: z.boolean().nullish(),
   defaultStyle: z.string().max(64).nullish(),

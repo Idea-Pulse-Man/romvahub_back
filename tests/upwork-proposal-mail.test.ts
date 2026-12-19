@@ -33,7 +33,7 @@ describe('HTML styles and the US cold-email footer', () => {
     expect(bare.indexOf('<h1>Mine</h1>')).toBeLessThan(bare.indexOf('Hi Justin,'));
     expect(bare.indexOf('Hi Justin,')).toBeLessThan(bare.indexOf('data-romva-footer'));
     // The AI's HTML gets the footer too.
-    expect(withFooter('<html><body><p>Styled.</p></body></html>', PARTS)).toMatch(/<p>Styled\.<\/p><div data-romva-footer="1"[^>]*>Alex Smith<br>12 Main St/);
+    expect(withFooter('<html><body><p>Styled.</p></body></html>', PARTS)).toMatch(/<p>Styled\.<\/p><div data-romva-footer="1"[^>]*>Alex Smith, Poland<br>12 Main St/);
     // 2026-12-18: a letter signed with the bidder's name: the style's name under it is the only one, and so in the text.
     const signed = { ...PARTS, letter: 'Hi Justin,\n\nBest Regards,\nAlex Smith' };
     expect(fillStyle(BUILTIN_STYLES[0]!.html, signed)).toMatch(/Best Regards,<\/p>\n<p style="margin:0;">Alex Smith<\/p>/);
@@ -89,12 +89,12 @@ describe('Apply and the AI’s HTML', () => {
     const id = await readyJob();
     let email = await emailOf(id);
     expect(email.emails).toEqual(['justin@acme.com']);
-    expect(email.problems).toEqual(['Add your postal address on My profile → Mail (every email carries it).', 'Add a mailbox to send from.']);
+    expect(email.problems).toEqual(['Type the bidder’s address beside their name and country (every email carries it).', 'Add a mailbox to send from.']);
 
     const boxes = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'Alex@Gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes;
     expect(boxes).toMatchObject([{ address: 'alex@gmail.com', kind: 'smtp', provider: 'gmail', isDefault: true }]);
     expect(JSON.stringify(boxes)).not.toContain('abcd');
-    await user.agent.put('/api/upwork/me/mail').send({ address: '12 Main St, Austin, TX 78701' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland', address: '12 Main St, Austin, TX 78701' }).expect(200);
 
     email = (await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: boxes[0].id, to: 'justin@acme.com' }).expect(200)).body;
     expect(sent).toHaveLength(1);
@@ -106,8 +106,7 @@ describe('Apply and the AI’s HTML', () => {
     });
     expect(sent[0]!.html).toContain('I can build it.');
     expect(sent[0]!.html).toContain('12 Main St, Austin, TX 78701');
-    expect(sent[0]!.text).toContain('--\nAlex Smith\n12 Main St');
-    expect(sent[0]!.text).not.toContain('Poland');
+    expect(sent[0]!.text).toContain('--\nAlex Smith, Poland\n12 Main St');
     expect(email.sent).toMatchObject([{ to: 'justin@acme.com', from: 'alex@gmail.com', subject: 'Your sales dashboard' }]);
     expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).toBe('applied');
 
@@ -120,7 +119,7 @@ describe('Apply and the AI’s HTML', () => {
 
   it('phase 3, the mail signed in in the browser: Apply makes a task betaU takes once; only "sent" marks Applied', async () => {
     const id = await readyJob();
-    await user.agent.put('/api/upwork/me/mail').send({ address: '12 Main St, Austin, TX 78701' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland', address: '12 Main St, Austin, TX 78701' }).expect(200);
     const box = (await user.agent.post('/api/upwork/me/mailboxes/browser').send({ provider: 'gmail', address: 'Alex@Gmail.com' }).expect(200)).body.mailboxes[0];
     expect(box).toMatchObject({ kind: 'browser', provider: 'gmail', address: 'alex@gmail.com' });
 
@@ -160,7 +159,7 @@ describe('Apply and the AI’s HTML', () => {
     await prisma.userServiceKey.create({ data: { userId: user.id, service: 'openai', keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234' } });
     await keyOn(user.id, 'chatgpt', ['proposalHtml']);
     const id = await readyJob();
-    await user.agent.put('/api/upwork/me/mail').send({ address: '12 Main St, Austin, TX 78701' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland', address: '12 Main St, Austin, TX 78701' }).expect(200);
 
     const started = await user.agent.post(`/api/upwork/jobs/${id}/proposal/html/generate`).send({}).expect(200);
     expect(started.body.task).toBeNull();

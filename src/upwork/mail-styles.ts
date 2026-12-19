@@ -161,8 +161,7 @@ export function letterFor(styleHtml: string, parts: Pick<EmailParts, 'letter' | 
   return cut ? { letter: cut, signed: true } : { letter: parts.letter, signed: false };
 }
 
-/** The footer's sender: the bidder's name only, no country (the user's wish, 2026-12-19). */
-const senderLine = (parts: EmailParts) => parts.bidder?.trim() || '';
+const senderLine = (parts: EmailParts) => [parts.bidder, parts.bidderCountry].filter(Boolean).join(', ');
 
 /** The footer every email carries: who sends it, their postal address, the "no more emails" line. */
 export function footerHtml(parts: EmailParts): string {

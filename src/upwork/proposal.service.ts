@@ -473,6 +473,8 @@ export interface StepView {
 export interface Bidder {
   name: string;
   country: string | null;
+  /** The postal address in the email footer (2026-12-19). */
+  address: string | null;
 }
 
 export interface ProposalView {
@@ -601,7 +603,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   if (await expireStale(link, rows)) rows = await stepRows(link.id);
   const fresh = await prisma.upworkJobUser.findUniqueOrThrow({
     where: { id: link.id },
-    select: { proposalNote: true, proposalRunAll: true, userId: true, proposalBidderName: true, proposalBidderCountry: true },
+    select: { proposalNote: true, proposalRunAll: true, userId: true, proposalBidderName: true, proposalBidderCountry: true, proposalBidderAddress: true },
   });
   const ctx = await contextOf({ id: link.id, userId: fresh.userId, job: link.job });
   const mine = fresh.userId === actorId;
@@ -650,7 +652,9 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     final: parts?.letter ?? null,
     finalStep: last?.step ?? null,
     finalSubject: last?.subject ?? null,
-    bidder: fresh.proposalBidderName ? { name: fresh.proposalBidderName, country: fresh.proposalBidderCountry } : null,
+    bidder: fresh.proposalBidderName
+      ? { name: fresh.proposalBidderName, country: fresh.proposalBidderCountry, address: fresh.proposalBidderAddress }
+      : null,
     bidders,
     finalAnswers: parts?.answers ?? [],
     finalWarnings: finalWarnings(steps, last, parts?.answers ?? [], questions),
@@ -697,7 +701,8 @@ function biddersOf(value: unknown): Bidder[] {
     const name = typeof row['name'] === 'string' ? row['name'].trim() : '';
     if (!name) return [];
     const country = typeof row['country'] === 'string' && row['country'].trim() ? row['country'].trim() : null;
-    return [{ name, country }];
+    const address = typeof row['address'] === 'string' && row['address'].trim() ? row['address'].trim() : null;
+    return [{ name, country, address }];
   });
 }
 
@@ -705,17 +710,26 @@ const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 
 /**
  * The bidder on this job's Proposal tab: kept on the job, and put first in the
- * user's list (the profile's last one; a used name brings its country back).
- * No name: the job has no bidder.
+ * user's list (the profile's last one; a used name brings its country and address back).
+ * No name: the job has no bidder. `address` left out: the job keeps the one it has.
  */
-export async function saveBidder(actor: UpworkActor, id: string, input: { name: string | null; country: string | null }): Promise<ProposalView> {
+export async function saveBidder(
+  actor: UpworkActor,
+  id: string,
+  input: { name: string | null; country: string | null; address?: string | null },
+): Promise<ProposalView> {
   const link = await ownLink(actor, id);
   const name = input.name?.trim().slice(0, 80) || null;
   const country = name ? input.country?.trim().slice(0, 60) || null : null;
-  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalBidderName: name, proposalBidderCountry: country } });
+  const typed = input.address === undefined ? link.proposalBidderAddress : input.address;
+  const address = name ? typed?.trim().slice(0, 300) || null : null;
+  await prisma.upworkJobUser.update({
+    where: { id: link.id },
+    data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address },
+  });
   if (name) {
     const before = biddersOf((await settingsOf(link.userId))?.proposalBidders).filter((bidder) => !sameName(bidder.name, name));
-    const list = [{ name, country }, ...before].slice(0, BIDDERS_MAX);
+    const list = [{ name, country, address }, ...before].slice(0, BIDDERS_MAX);
     const data = { proposalBidders: list as unknown as Prisma.InputJsonArray };
     await prisma.upworkUserSettings.upsert({ where: { userId: link.userId }, create: { userId: link.userId, ...data }, update: data });
   }

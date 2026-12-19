@@ -406,7 +406,7 @@ export const GenerateStepSchema = z.object({
 /** A step's text typed by the user, and (steps 2–4) its title, the email subject (left out: it stays). */
 export const StepTextSchema = z.object({ text: z.string().max(20_000), subject: z.string().max(300).nullish() });
 /** Run all (2026-12-17): with reference work (the default) or without. */
-export const RunAllSchema = z.object({ reference: z.boolean().optional() });
+export const RunAllSchema = z.object({ reference: z.boolean().optional(), applyFrom: z.uuid().nullish() });
 /** This job's own system prompt for one step (the card's ✎); null: back to the user's system prompt. */
 export const JobPromptSchema = z.object({
   step: z.number().int().min(1).max(4),
@@ -453,7 +453,13 @@ export const MailStyleChangeSchema = z.object({ name: z.string().trim().max(80).
 export const StyleParamsSchema = z.object({ styleId: z.uuid('Not a valid style id.') });
 /** A job's HTML style (null: the user's ★ one) and who makes the HTML. */
 export const StyleChoiceSchema = z.object({ style: z.string().max(64).nullish(), by: z.enum(['romva', 'ai']).nullish() });
-export const ApplySchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.'), to: z.string().trim().min(3).max(200) });
+export const ApplySchema = z.object({
+  mailboxId: z.uuid('Pick a mailbox to send from.'),
+  /** One email or several (one email to them all); none: who the page shows. */
+  to: z.union([z.string().trim().min(3).max(200), z.array(z.string().trim().min(3).max(200)).max(20)]).nullish(),
+});
+/** The emails picked on Apply's ▾ ([] = romva's pick). */
+export const MailToSchema = z.object({ to: z.array(z.string().trim().max(200)).max(20) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */
 export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).max(99) });
 export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });

@@ -118,6 +118,29 @@ describe('Apply and the AI’s HTML', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('sends to the right person’s emails by default, or to several picked people in one email: "Hi Danny and Sophia,"', async () => {
+    const id = await readyJob();
+    const link = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id }, select: { jobId: true } });
+    const person = (pid: string, name: string, emails: string[], right = false) => ({ id: pid, name, right, contact: { status: 'done', info: { name, email: emails[0], emails } } });
+    const people = [person('p1', 'Danny Ray', ['danny@acme.com']), person('p2', 'Sophia Lee', ['sophia@acme.com', 'sophia.lee@acme.com'])];
+    await prisma.upworkJob.update({ where: { id: link.jobId }, data: { people } });
+    expect((await emailOf(id)).to).toEqual(['danny@acme.com']); // nobody chosen: the first person's
+    people[1]!.right = true;
+    await prisma.upworkJob.update({ where: { id: link.jobId }, data: { people } });
+    expect((await emailOf(id)).to).toEqual(['sophia@acme.com', 'sophia.lee@acme.com']); // the chosen person's, all
+
+    const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    const email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/email/to`).send({ to: ['danny@acme.com', 'sophia@acme.com'] }).expect(200)).body;
+    expect(email.text).toMatch(/^Hi Danny and Sophia,\n/);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200);
+    expect(sent.at(-1)).toMatchObject({ to: 'danny@acme.com, sophia@acme.com' });
+    expect(sent.at(-1)!.html).toContain('Hi Danny and Sophia,');
+    // Run all + Apply by email with nothing left to run: the email goes out at once.
+    for (const step of [3, 4]) await user.agent.put(`/api/upwork/jobs/${id}/proposal/${step}`).send({ text: 'Hi Justin,\n\nI can build it.\n\nBest Regards', subject: 'Your sales dashboard' }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({ reference: false, applyFrom: box.id }).expect(200);
+    expect(sent).toHaveLength(2);
+  });
+
   it('Gmail by Google sign-in (2026-12-19): saved from Google’s redirect; Apply sends through the Gmail API', async () => {
     const id = await readyJob();
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland', address: '12 Main St, Austin, TX 78701' }).expect(200);

@@ -15,10 +15,12 @@
  * Phase 3 (2026-12-18): a mailbox signed in in the browser sends through betaU (`upwork-mail-tasks.ts`).
  */
 import { createHash } from 'node:crypto';
+import { Prisma } from '../generated/prisma/client.js';
 import { BadRequestError } from '../http/errors.js';
+import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { savedContact } from './contact.service.js';
-import { peopleOf } from './people.js';
+import { peopleOf, samePerson } from './people.js';
 import { htmlQuestion } from './proposal-text.js';
 import {
   clientOf,
@@ -35,7 +37,7 @@ import {
 import { DEFAULT_OPT_OUT, DEFAULT_STYLE, emailText, fillStyle, letterFor, styleOf, withFooter, type EmailParts } from './mail-styles.js';
 import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView } from './upwork-mail-tasks.js';
-import { findOwned, reachOf, type UpworkActor } from './upwork.service.js';
+import { findOwned, type UpworkActor } from './upwork.service.js';
 
 // ------------------------------------------------------------------ the user's mail settings (My profile → Mail)
 
@@ -93,24 +95,76 @@ export async function markNoMoreEmails(userId: string, email: string, on: boolea
 
 // ------------------------------------------------------------------ the email of one job
 
-/** The emails found for a job: the person chosen on the Job tab first, then every person's, then the company's. */
-export function jobEmails(job: ProposalLink['job']): string[] {
+/** An email found for the job, and whose it is (null name: the company's). */
+export interface Recipient {
+  email: string;
+  name: string | null;
+  company: boolean;
+}
+
+/**
+ * The emails found for a job, by whose they are: the person chosen on the Job tab (Right person) first, then the
+ * other people, then the company's. `pick`: who Apply sends to unless the user picks others on its ▾ (2026-12-19):
+ * every email of the chosen person; none chosen: of the first person with an email; no person: the company's;
+ * none at all: nobody (the proposal and its email are still made).
+ */
+export function jobRecipients(job: ProposalLink['job'], blocked: string[] = []): { list: Recipient[]; pick: string[] } {
   const people = peopleOf(job.people);
   const contact = savedContact(job.contact);
-  const out: string[] = [];
-  const add = (value: string | null | undefined) => {
-    const email = value?.trim().toLowerCase();
-    if (email && isEmail(email) && !out.includes(email)) out.push(email);
-  };
-  for (const email of reachOf(people, contact).emails ?? []) add(email);
-  for (const person of people) {
-    add(person.contact.info?.email);
-    for (const email of person.contact.info?.emails ?? []) add(email);
+  const company = new Set(
+    [contact?.companyEmail, ...people.map((person) => person.contact.info?.companyEmail)].map((value) => value?.trim().toLowerCase()).filter(Boolean),
+  );
+  const seen = new Set<string>();
+  const clean = (values: Array<string | null | undefined>, isCompany: boolean) =>
+    values
+      .map((value) => value?.trim().toLowerCase() ?? '')
+      .filter((email) => isEmail(email) && company.has(email) === isCompany && !seen.has(email) && Boolean(seen.add(email)));
+  const groups: Array<{ name: string | null; emails: string[]; right: boolean }> = [];
+  // The right person first; the job's own contact counts for the person it names.
+  const ordered = [...people.filter((p) => p.right), ...people.filter((p) => !p.right)];
+  let ownUsed = false;
+  for (const person of ordered) {
+    const own = contact?.name && samePerson(contact.name, person.name) ? contact : null;
+    if (own) ownUsed = true;
+    const info = person.contact.info;
+    groups.push({ name: person.name, right: person.right, emails: clean([info?.email, ...(info?.emails ?? []), own?.email, ...(own?.emails ?? [])], false) });
   }
-  add(contact?.email);
-  for (const email of contact?.emails ?? []) add(email);
-  add(contact?.companyEmail);
-  return out;
+  if (contact && !ownUsed) groups.push({ name: contact.name?.trim() || null, right: false, emails: clean([contact.email, ...(contact.emails ?? [])], false) });
+  const companyEmails = clean([contact?.companyEmail, ...people.map((person) => person.contact.info?.companyEmail)], true);
+
+  const list: Recipient[] = [
+    ...groups.flatMap((group) => group.emails.map((email) => ({ email, name: group.name, company: false }))),
+    ...companyEmails.map((email) => ({ email, name: null, company: true })),
+  ];
+  const open = (emails: string[]) => emails.filter((email) => !blocked.includes(email));
+  const named = groups.filter((group) => open(group.emails).length);
+  const chosen = named.find((group) => group.right) ?? named[0];
+  return { list, pick: chosen ? open(chosen.emails) : open(companyEmails) };
+}
+
+/** "Danny", "Danny and Sophia", "Danny, Sophia and Ali": the first names of the people an email goes to. */
+export function namesLine(names: string[]): string {
+  const first = [...new Set(names.map((name) => name.trim().split(/\s+/)[0] ?? '').filter(Boolean))].map(
+    (word) => (word === word.toLowerCase() ? word.charAt(0).toUpperCase() + word.slice(1) : word),
+  );
+  if (first.length <= 1) return first[0] ?? '';
+  return `${first.slice(0, -1).join(', ')} and ${first[first.length - 1]}`;
+}
+
+const GREETING = /^(\s*)(hi|hello|hey|dear|greetings|good (?:morning|afternoon|evening))\b([ \t]+[^,!:\n]*)?([,!:]?)/i;
+
+/**
+ * The letter's greeting for the people it goes to (2026-12-19): "Hi Justin," → "Hi Danny and Sophia,". The
+ * greeting word stays the letter's own. No names (the company's email): the letter as written. `from`/`to`: the
+ * greeting before and after (null: unchanged), so the AI's HTML can be changed the same way.
+ */
+export function greetFor(letter: string, names: string): { letter: string; from: string | null; to: string | null } {
+  const match = names ? GREETING.exec(letter) : null;
+  if (!match || match[0].length > 80) return { letter, from: null, to: null };
+  const [whole, space = '', word = ''] = match;
+  const after = match[4] || ',';
+  const to = `${word} ${names}${after}`;
+  return { letter: `${space}${to}${letter.slice(whole.length)}`, from: whole.trim(), to };
 }
 
 /**
@@ -168,6 +222,10 @@ export interface EmailView {
   problems: string[];
   /** The emails found for the job (the chosen person's first), and those marked "No more emails". */
   emails: string[];
+  /** The same emails with whose they are (null name: the company's). */
+  recipients: Recipient[];
+  /** Who the email goes to now: the emails picked on Apply's ▾, else romva's pick (2026-12-19). */
+  to: string[];
   noMoreEmails: string[];
   mailboxes: MailboxView[];
   /** The profile's last mailbox. */
@@ -188,7 +246,7 @@ const RUNNING = ['waiting', 'working'];
  * `from`: the mailbox Apply sends from (its address goes in the unsubscribe link); none given: the profile's last
  * mailbox, else the ★ one (the preview).
  */
-async function emailView(link: ProposalLink, actorId: string, from: string | null = null): Promise<EmailView> {
+async function emailView(link: ProposalLink, actorId: string, from: string | null = null, toGiven: string[] | null = null): Promise<EmailView> {
   const mine = link.userId === actorId;
   await expireMailTasks(link.userId);
   const [proposal, settings, row, prompt, sentRows, mailTask] = await Promise.all([
@@ -209,8 +267,20 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   const running = Boolean(row && RUNNING.includes(row.status));
   const task = running && row?.taskId ? await prisma.upworkAiTask.findUnique({ where: { id: row.taskId }, select: { id: true, site: true, auto: true } }) : null;
 
-  const html = parts ? (by === 'ai' ? (row?.text ? withFooter(row.text, parts) : null) : fillStyle(style.html, parts)) : null;
-  const emails = jobEmails(link.job);
+  // Who it goes to: the emails picked on Apply's ▾ (still found, not "No more emails"), else romva's pick.
+  const found = jobRecipients(link.job, settings.noMoreEmails);
+  const emails = found.list.map((one) => one.email);
+  const usable = (list: string[]) => list.map((one) => one.trim().toLowerCase()).filter((one) => emails.includes(one) && !settings.noMoreEmails.includes(one));
+  const picked = usable(toGiven ?? (Array.isArray(link.proposalMailTo) ? (link.proposalMailTo as unknown[]).filter((v): v is string => typeof v === 'string') : []));
+  const to = picked.length ? [...new Set(picked)] : found.pick;
+  // "Hi Justin," → "Hi Danny and Sophia,": the names of the people it goes to (the company's email: as written).
+  const names = namesLine(to.map((email) => found.list.find((one) => one.email === email)?.name ?? '').filter(Boolean));
+  const greeted = parts ? greetFor(parts.letter, names) : null;
+  const shown = parts && greeted ? { ...parts, letter: greeted.letter } : parts;
+  const esc = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const aiHtml = (text: string) =>
+    greeted?.from && greeted.to ? text.replace(esc(greeted.from.replace(/[,!:]$/, '')), esc(greeted.to.replace(/[,!:]$/, ''))) : text;
+  const html = shown ? (by === 'ai' ? (row?.text ? withFooter(aiHtml(row.text), shown) : null) : fillStyle(style.html, shown)) : null;
 
   const problems: string[] = [];
   if (!parts) problems.push('Write the proposal first (step 2 or later).');
@@ -223,7 +293,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   }
   // Name, country and address may be empty (user, 2026-12-19): the footer just leaves those lines out.
   if (mine && !mailboxes.length) problems.push('Add a mailbox to send from.');
-  if (!emails.length) problems.push('No email found for this job: Find contact info first.');
+  if (!to.length) problems.push(emails.length ? 'Every email of this job is marked “No more emails”.' : 'No email found for this job: Find contact info first.');
   // Phase 3: one email at a time from the browser (a second click would send it twice).
   if (mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')) {
     problems.push(`betaU is sending this email from ${browserName(mailTask.provider)} in your browser.`);
@@ -235,7 +305,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     by,
     subject: parts?.subject || null,
     html,
-    text: parts ? emailText(parts) : null,
+    text: shown ? emailText(shown) : null,
     ai: {
       made: Boolean(row?.text),
       status: row?.status ?? 'idle',
@@ -249,6 +319,8 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     },
     problems,
     emails,
+    recipients: found.list,
+    to,
     noMoreEmails: emails.filter((email) => settings.noMoreEmails.includes(email)),
     mailboxes,
     lastMailboxId: settings.lastMailboxId,
@@ -306,29 +378,54 @@ export async function generateHtml(actor: UpworkActor, id: string, given: StepIn
  * A mailbox signed in in the browser (phase 3): the email becomes a task for betaU, and the view's `mailTask` is
  * it, `waiting` (the page hands it to betaU). The job is marked Applied only when betaU says it was sent.
  */
-export async function applyByEmail(actor: UpworkActor, id: string, input: { mailboxId: string; to: string }): Promise<EmailView> {
+export async function applyByEmail(actor: UpworkActor, id: string, input: { mailboxId: string; to?: string | string[] | null }): Promise<EmailView> {
   const link = await ownLink(actor, id);
-  const box = await ownMailbox(link.userId, input.mailboxId);
-  // The email as it goes out from this mailbox (the unsubscribe link carries its address).
-  const now = await emailView(link, actor.id, box.address);
+  await sendNow(link, input.mailboxId, input.to == null ? null : [input.to].flat());
+  return emailView(await ownLink(actor, id), actor.id);
+}
+
+/** Sends the job's email from `mailboxId` to `toGiven` (null: who the page shows), in one email to them all. */
+async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] | null): Promise<void> {
+  const box = await ownMailbox(link.userId, mailboxId);
+  const blocked = (await mailSettings(link.userId)).noMoreEmails;
+  const asked = toGiven?.map((one) => one.trim().toLowerCase()).filter(Boolean) ?? null;
+  for (const one of asked ?? []) if (blocked.includes(one)) throw new BadRequestError(`${one} is marked “No more emails”: romva does not send to it.`);
+  // The email as it goes out from this mailbox (the unsubscribe link carries its address) to these people.
+  const now = await emailView(link, link.userId, box.address, asked);
+  if (asked?.some((one) => !now.emails.includes(one))) throw new BadRequestError('Send only to an email found for this job.');
   const blocking = now.problems.filter((problem) => !problem.startsWith('Add a mailbox'));
   if (blocking.length) throw new BadRequestError(blocking[0]!);
-  const to = input.to.trim().toLowerCase();
-  if (!now.emails.includes(to)) throw new BadRequestError('Send only to an email found for this job.');
-  if ((await mailSettings(link.userId)).noMoreEmails.includes(to)) throw new BadRequestError(`${to} is marked “No more emails”: romva does not send to it.`);
-  if (!now.subject || !now.html || !now.text) throw new BadRequestError('The email is not ready yet.');
+  if (!now.subject || !now.html || !now.text || !now.to.length) throw new BadRequestError('The email is not ready yet.');
+  const to = now.to.join(', ');
   if (box.kind === 'browser') {
-    await startMailTask({ userId: link.userId, jobUserId: link.id, mailbox: box, to, subject: now.subject, html: now.html, text: now.text });
-    return emailView(await ownLink(actor, id), actor.id);
+    await startMailTask({ userId: link.userId, jobUserId: link.id, mailbox: box, to: now.to.join(','), subject: now.subject, html: now.html, text: now.text });
+    return;
   }
-  const sent = await sendFrom(link.userId, input.mailboxId, {
-    fromName: link.proposalBidderName,
-    to,
-    subject: now.subject,
-    html: now.html,
-    text: now.text,
-    unsubscribe: true,
-  });
+  const sent = await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject: now.subject, html: now.html, text: now.text, unsubscribe: true });
   await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: now.subject, messageId: sent.messageId });
+}
+
+/** The emails picked on Apply's ▾ (several: one email to them all, "Hi Danny and Sophia,"); [] = romva's pick again. */
+export async function saveMailTo(actor: UpworkActor, id: string, to: string[]): Promise<EmailView> {
+  const link = await ownLink(actor, id);
+  const list = [...new Set(to.map((one) => one.trim().toLowerCase()).filter(isEmail))].slice(0, 20);
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalMailTo: list.length ? list : Prisma.DbNull } });
   return emailView(await ownLink(actor, id), actor.id);
+}
+
+/**
+ * "Run all + Apply by email" (2026-12-19): Run all ended, so the email goes out from the mailbox it was started
+ * with, to who the page shows. No email for the job: nothing is sent, the proposal and its email are ready.
+ * Never throws (Run all's chain calls it); why it did not send is kept on the job's mailbox ▾ (the mailbox's error).
+ */
+export async function applyAfterRunAll(jobUserId: string, mailboxId: string): Promise<void> {
+  const owner = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { userId: true } });
+  if (!owner) return;
+  const link = await findOwned({ id: owner.userId, upwork: 'user' }, jobUserId).catch(() => null);
+  if (!link) return;
+  const view = await emailView(link, link.userId, null).catch(() => null);
+  if (!view?.to.length) return;
+  await sendNow(link, mailboxId, null).catch((error: unknown) =>
+    logger.warn({ err: error, jobUserId }, 'Run all + Apply by email: not sent'),
+  );
 }

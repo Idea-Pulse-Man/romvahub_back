@@ -541,6 +541,10 @@ model UpworkJobUser {
   proposalBidderCountry String?
   /// The bidder's postal address (2026-12-19), beside the name and country: the email footer's address.
   proposalBidderAddress String?
+  /// The emails Apply sends to, picked on its ▾ (2026-12-19; a list; null: romva's pick, the right person's emails).
+  proposalMailTo        Json?
+  /// "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends (null: none).
+  proposalApplyAfter    String?
   /// This job's own system prompts ({ "1": "…" }, the card's ✎): over the user's custom and the default system prompt.
   proposalPrompts       Json?
   /// The HTML style of this job's email (a built-in key like "us-cold", or one of the user's style ids; null: the

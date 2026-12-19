@@ -42,6 +42,7 @@ import {
   StyleParamsSchema,
   StyleChoiceSchema,
   ApplySchema,
+  MailToSchema,
   ListUpworkJobsQuerySchema,
   MarkPersonSchema,
   MyUpworkSchema,
@@ -436,7 +437,7 @@ upworkRouter.get('/jobs/:id/proposal', validate({ params: UpworkJobIdParamsSchem
 
 upworkRouter.post('/jobs/:id/proposal/run-all', validate({ params: UpworkJobIdParamsSchema, body: RunAllSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof RunAllSchema>, { id: string }>;
-  res.json(startedView(await proposal.runAll(actor(req), valid.params.id, valid.body.reference ?? true)));
+  res.json(startedView(await proposal.runAll(actor(req), valid.params.id, valid.body.reference ?? true, valid.body.applyFrom ?? null)));
 });
 
 upworkRouter.post('/jobs/:id/proposal/stop', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
@@ -490,6 +491,11 @@ upworkRouter.post('/jobs/:id/proposal/html/generate', validate({ params: UpworkJ
   const { valid } = req as ValidatedRequest<z.infer<typeof GenerateStepSchema>, { id: string }>;
   const { done: _done, ...view } = await proposalMail.generateHtml(actor(req), valid.params.id, valid.body);
   res.json(view);
+});
+
+upworkRouter.put('/jobs/:id/proposal/email/to', validate({ params: UpworkJobIdParamsSchema, body: MailToSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailToSchema>, { id: string }>;
+  res.json(await proposalMail.saveMailTo(actor(req), valid.params.id, valid.body.to));
 });
 
 upworkRouter.post('/jobs/:id/proposal/apply', validate({ params: UpworkJobIdParamsSchema, body: ApplySchema }), async (req, res) => {

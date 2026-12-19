@@ -483,6 +483,8 @@ export interface ProposalView {
   mine: boolean;
   note: string | null;
   runAll: boolean;
+  /** Run all sends the email when it ends ("Run all + Apply by email", 2026-12-19). */
+  applyAfter: boolean;
   /** "Use value" on card 1: step 2 gets step 1's `valueLinks` (off: nothing from step 1). */
   useLinks: boolean;
   steps: StepView[];
@@ -538,7 +540,7 @@ async function expireStale(link: LinkRow, rows: StepRow[]): Promise<boolean> {
     }
     if (count) changed = true;
   }
-  if (changed) await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false } });
+  if (changed) await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
   return changed;
 }
 
@@ -603,7 +605,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   if (await expireStale(link, rows)) rows = await stepRows(link.id);
   const fresh = await prisma.upworkJobUser.findUniqueOrThrow({
     where: { id: link.id },
-    select: { proposalNote: true, proposalRunAll: true, userId: true, proposalBidderName: true, proposalBidderCountry: true, proposalBidderAddress: true },
+    select: { proposalNote: true, proposalRunAll: true, proposalApplyAfter: true, userId: true, proposalBidderName: true, proposalBidderCountry: true, proposalBidderAddress: true },
   });
   const ctx = await contextOf({ id: link.id, userId: fresh.userId, job: link.job });
   const mine = fresh.userId === actorId;
@@ -647,6 +649,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     mine,
     note: fresh.proposalNote,
     runAll: fresh.proposalRunAll,
+    applyAfter: fresh.proposalRunAll && Boolean(fresh.proposalApplyAfter),
     useLinks: ctx.useLinks,
     steps,
     final: parts?.letter ?? null,
@@ -950,7 +953,7 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
         where: { id: row.id },
         data: { status: 'failed', message: outcome.failed, taskId: null, runBasedOn: null, runInputs: Prisma.DbNull },
       });
-      await tx.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false } });
+      await tx.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false, proposalApplyAfter: null } });
       return false;
     }
     const used = inputsOf(row.runInputs);
@@ -972,7 +975,7 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
           where: { id: row.id },
           data: { status: 'failed', message: 'The AI gave a title but no proposal text. Try again.', taskId: null, runBasedOn: null, runInputs: Prisma.DbNull },
         });
-        await tx.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false } });
+        await tx.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false, proposalApplyAfter: null } });
         return false;
       }
     }
@@ -1009,13 +1012,15 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
  * goes on in its own chain; betaU's answer only starts the next).
  */
 async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): Promise<void> {
-  const link = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { id: true, proposalRunAll: true } });
+  const link = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { id: true, proposalRunAll: true, proposalApplyAfter: true } });
   if (!link?.proposalRunAll) return;
   const full = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id: jobUserId }, include: linkInclude });
   const rows = byStep(await stepRows(jobUserId));
   const next = nextToRun(rows, await contextOf(full as LinkRow));
   if (!next) {
-    await prisma.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false } });
+    await prisma.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false, proposalApplyAfter: null } });
+    // "Run all + Apply by email" (2026-12-19): the email goes out now.
+    if (link.proposalApplyAfter) await (await import('./proposal-mail.js')).applyAfterRunAll(jobUserId, link.proposalApplyAfter);
     return;
   }
   try {
@@ -1025,7 +1030,7 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
     // It could not start (no AI, no key…): Run all stops, and the step is failed with why, so it
     // does not look done. A step that runs now (started by hand meanwhile) is left as it is.
     const message = error instanceof Error ? error.message : 'Run all could not go on.';
-    await prisma.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false } });
+    await prisma.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false, proposalApplyAfter: null } });
     const row = rows.get(next);
     if (!row) await prisma.upworkProposalStep.create({ data: { jobUserId, step: next, status: 'failed', message } }).catch(() => undefined);
     else await prisma.upworkProposalStep.updateMany({ where: { id: row.id, status: { notIn: RUNNING } }, data: { status: 'failed', message } });
@@ -1052,10 +1057,11 @@ export async function generateStep(actor: UpworkActor, id: string, step: Proposa
  * With reference work (the default, 2026-12-17) Use value turns on and card 1 runs only while it is empty;
  * without, Use value turns off and card 1 never runs (step 2 gets no "Past project").
  */
-export async function runAll(actor: UpworkActor, id: string, reference = true): Promise<ProposalStarted> {
+export async function runAll(actor: UpworkActor, id: string, reference = true, applyFrom: string | null = null): Promise<ProposalStarted> {
   const link = await ownLink(actor, id);
   await expireStale(link, await stepRows(link.id));
-  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: reference } });
+  // "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends.
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: reference, proposalApplyAfter: applyFrom } });
   const rows = byStep(await stepRows(link.id));
   if (PROPOSAL_STEPS.some((step) => RUNNING.includes(rows.get(step)?.status ?? ''))) {
     // A step runs now: Run all goes on after it.
@@ -1063,13 +1069,19 @@ export async function runAll(actor: UpworkActor, id: string, reference = true): 
     return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
   }
   const next = nextToRun(rows, await contextOf(link));
+  if (!next && applyFrom) {
+    // Nothing to run: the email goes out now.
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalApplyAfter: null } });
+    await (await import('./proposal-mail.js')).applyAfterRunAll(link.id, applyFrom);
+    return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
+  }
   if (!next) throw new BadRequestError('Every step is done and up to date.');
   await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: true } });
   try {
     const started = await startStep(link, next, {}, false);
     return { view: await view(link, actor.id), ...started };
   } catch (error) {
-    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false } });
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
     throw error;
   }
 }
@@ -1077,7 +1089,7 @@ export async function runAll(actor: UpworkActor, id: string, reference = true): 
 /** Stop: Run all ends, and the steps running now are stopped (their answers, if they come, change nothing). */
 export async function stopProposal(actor: UpworkActor, id: string): Promise<ProposalView> {
   const link = await ownLink(actor, id);
-  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false } });
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
   const running = (await stepRows(link.id)).filter((row) => RUNNING.includes(row.status));
   for (const row of running) {
     await prisma.upworkProposalStep.updateMany({

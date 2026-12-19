@@ -8,6 +8,7 @@ import { prisma } from '../src/prisma.js';
 import { providers, type Turn } from '../src/ai/web-search/index.js';
 import { BUILTIN_STYLES, emailText, fillStyle, withFooter, type EmailParts } from '../src/upwork/mail-styles.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { googleCalls, saveGoogleSettings, type GmailOutgoing } from '../src/mail/google.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
 
 const PARTS: EmailParts = {
@@ -115,6 +116,28 @@ describe('Apply and the AI’s HTML', () => {
     await user.agent.post('/api/upwork/me/no-more-emails').send({ email: 'justin@acme.com' }).expect(200);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: boxes[0].id, to: 'justin@acme.com' }).expect(400);
     expect(sent).toHaveLength(1);
+  });
+
+  it('Gmail by Google sign-in (2026-12-19): saved from Google’s redirect; Apply sends through the Gmail API', async () => {
+    const id = await readyJob();
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland', address: '12 Main St, Austin, TX 78701' }).expect(200);
+    await saveGoogleSettings({ clientId: 'cid.apps.googleusercontent.com', clientSecret: 'shh' });
+    const gmail: GmailOutgoing[] = [];
+    vi.spyOn(googleCalls, 'tokensFromCode').mockResolvedValue({ accessToken: 'at', refreshToken: 'rt', expiresAt: Date.now() + 3_600_000 });
+    vi.spyOn(googleCalls, 'me').mockResolvedValue({ address: 'Alex@Gmail.com', displayName: 'Alex S' });
+    vi.spyOn(googleCalls, 'send').mockImplementation(async (_token, mail) => (gmail.push(mail), { messageId: 'g1' }));
+
+    const { url } = (await user.agent.post('/api/upwork/me/mailboxes/google').send({}).expect(200)).body;
+    expect(url).toContain('gmail.send');
+    const state = new URL(url).searchParams.get('state')!;
+    const back = await user.agent.get('/api/mail/google/callback').query({ state, code: 'c1', scope: 'email https://www.googleapis.com/auth/gmail.send' }).expect(302);
+    expect(back.headers.location).toContain('mail=connected&service=Gmail');
+    const box = (await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0];
+    expect(box).toMatchObject({ kind: 'google', provider: 'gmail', address: 'alex@gmail.com' });
+
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id, to: 'justin@acme.com' }).expect(200);
+    expect(gmail[0]).toMatchObject({ from: { name: 'Alex Smith', address: 'alex@gmail.com' }, to: 'justin@acme.com', listUnsubscribe: '<mailto:alex@gmail.com?subject=unsubscribe>' });
+    expect(sent).toHaveLength(0);
   });
 
   it('phase 3, the mail signed in in the browser: Apply makes a task betaU takes once; only "sent" marks Applied', async () => {

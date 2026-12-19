@@ -141,6 +141,14 @@ const EnvSchema = z
     MICROSOFT_CLIENT_ID: z.string().optional(),
     MICROSOFT_CLIENT_SECRET: z.string().optional(),
     MICROSOFT_REDIRECT_URI: z.string().default('https://romva.space/api/mail/outlook/callback'),
+    /**
+     * Gmail sign-in (`src/mail/google.ts`, 2026-12-19): the Google app (OAuth client) Upwork users' Gmail mailboxes
+     * send through. An admin can save these on the website (My profile → Mail), which wins. The redirect URI (left
+     * out: /api/mail/google/callback on MICROSOFT_REDIRECT_URI's site) must be on the Google client, exactly.
+     */
+    GOOGLE_CLIENT_ID: z.string().optional(),
+    GOOGLE_CLIENT_SECRET: z.string().optional(),
+    GOOGLE_REDIRECT_URI: z.string().optional(),
     /** Read the connected mailboxes every couple of minutes. Off in tests and in the desktop app's local server. */
     MAIL_SYNC: z
       .enum(['true', 'false'])

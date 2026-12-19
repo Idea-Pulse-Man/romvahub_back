@@ -1915,6 +1915,10 @@ model ServerSettings {
   /// secret is encrypted (`crypto/secret-box.ts`).
   microsoftClientId     String?
   microsoftClientSecret String?
+  /// Gmail sign-in (2026-12-19): the Google app (OAuth client) Upwork users' Gmail mailboxes send through (My
+  /// profile → Mail, admins). Null: GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET. The secret is encrypted.
+  googleClientId        String?
+  googleClientSecret    String?
 
   /// The weekly backup (and the nightly changes): include the Upwork jobs.
   /// Off by default: then `upwork_jobs` is left out (its table, not its rows, is kept).

@@ -593,6 +593,13 @@ upworkRouter.post('/me/mailboxes/outlook', validate({ body: OutlookConnectSchema
   res.json(await mailboxes.outlookConnectUrl(actor(req).id, origin, valid.body.returnPath));
 });
 
+/** Gmail through Google's sign-in (gmail.send, 2026-12-19); Google comes back to /api/mail/google/callback. */
+upworkRouter.post('/me/mailboxes/google', validate({ body: OutlookConnectSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof OutlookConnectSchema>>;
+  const origin = req.get('origin') ?? (req.get('referer') ? new URL(req.get('referer')!).origin : undefined);
+  res.json(await mailboxes.googleConnectUrl(actor(req).id, origin, valid.body.returnPath));
+});
+
 /** Phase 3: a mailbox betaU sends from, signed in in the browser (no password). */
 upworkRouter.post('/me/mailboxes/browser', validate({ body: AddBrowserMailboxSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof AddBrowserMailboxSchema>>;

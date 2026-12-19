@@ -8,6 +8,8 @@
  *
  * Every email carries romva's footer (the user's wish: "keep all mail USA cold email-style"; CAN-SPAM): who sends
  * it, their postal address and a "no more emails" line. romva adds it even when a style or the AI left it out.
+ * With the unsubscribe link on (My profile → Mail, 2026-12-19) that last line is "If you're not interested, please
+ * click here and I won't email you again.", "click here" a mailto link to the sending mailbox.
  */
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
@@ -109,6 +111,21 @@ export interface EmailParts {
   address: string;
   /** The "no more emails" line (the footer). */
   optOut: string;
+  /**
+   * The mailbox the email goes out from, when the "click here" unsubscribe link is on (2026-12-19): the footer's
+   * last line is then a mailto link to it instead of the "no more emails" line. Null: the line as written.
+   */
+  unsubscribeTo?: string | null;
+}
+
+/** The unsubscribe link's words (the user's wish, 2026-12-19): "click here" is the link. */
+export const UNSUBSCRIBE_BEFORE = "If you're not interested, please ";
+export const UNSUBSCRIBE_LINK = 'click here';
+export const UNSUBSCRIBE_AFTER = " and I won't email you again.";
+
+/** A mailto link that opens a filled-in "Unsubscribe" email to the sender. */
+export function unsubscribeHref(address: string): string {
+  return `mailto:${address.trim()}?subject=Unsubscribe&body=${encodeURIComponent('Please remove me from your contact list.')}`;
 }
 
 export const escapeHtml = (text: string) =>
@@ -148,10 +165,15 @@ const senderLine = (parts: EmailParts) => [parts.bidder, parts.bidderCountry].fi
 
 /** The footer every email carries: who sends it, their postal address, the "no more emails" line. */
 export function footerHtml(parts: EmailParts): string {
-  const lines = [senderLine(parts), parts.address, parts.optOut]
+  const to = parts.unsubscribeTo?.trim();
+  const lines = [senderLine(parts), parts.address, to ? null : parts.optOut]
     .map((line) => line?.trim())
     .filter((line): line is string => Boolean(line))
     .map((line) => escapeHtml(line).replace(/\n/g, '<br>'));
+  if (to) {
+    const link = `<a href="${escapeHtml(unsubscribeHref(to))}" style="color:#6b7280;text-decoration:underline;">${UNSUBSCRIBE_LINK}</a>`;
+    lines.push(`${escapeHtml(UNSUBSCRIBE_BEFORE)}${link}${escapeHtml(UNSUBSCRIBE_AFTER)}`);
+  }
   return (
     '<div data-romva-footer="1" style="margin-top:24px;padding-top:12px;border-top:1px solid #e5e7eb;color:#6b7280;' +
     `font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;">${lines.join('<br>')}</div>`
@@ -159,7 +181,10 @@ export function footerHtml(parts: EmailParts): string {
 }
 
 export function footerText(parts: EmailParts): string {
-  return ['--', senderLine(parts), parts.address.trim(), parts.optOut.trim()].filter(Boolean).join('\n');
+  const to = parts.unsubscribeTo?.trim();
+  // Plain text has no "click here": the link itself is written out.
+  const last = to ? `${UNSUBSCRIBE_BEFORE}click this link${UNSUBSCRIBE_AFTER.replace(/\.$/, '')}: ${unsubscribeHref(to)}` : parts.optOut.trim();
+  return ['--', senderLine(parts), parts.address.trim(), last].filter(Boolean).join('\n');
 }
 
 /** The email as plain text (sent beside the HTML): the letter, the bidder (unless the letter is signed with it), the footer. */

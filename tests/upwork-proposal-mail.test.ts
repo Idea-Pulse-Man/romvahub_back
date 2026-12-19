@@ -39,6 +39,17 @@ describe('HTML styles and the US cold-email footer', () => {
     expect(fillStyle(BUILTIN_STYLES[0]!.html, signed)).toMatch(/Best Regards,<\/p>\n<p style="margin:0;">Alex Smith<\/p>/);
     expect(emailText(signed).match(/Alex Smith/g)).toHaveLength(2);
   });
+
+  it('the unsubscribe link on: the last line is "click here", a mailto to the sending mailbox, instead of the opt-out line', () => {
+    const on = { ...PARTS, unsubscribeTo: 'alex@example.com' };
+    const html = fillStyle(BUILTIN_STYLES[0]!.html, on);
+    expect(html).toContain(
+      'If you&#39;re not interested, please <a href="mailto:alex@example.com?subject=Unsubscribe&amp;body=Please%20remove%20me%20from%20your%20contact%20list."',
+    );
+    expect(html).toMatch(/>click here<\/a> and I won&#39;t email you again\.<\/div>/);
+    expect(html).not.toContain('Reply &quot;no&quot;');
+    expect(emailText(on)).toMatch(/click this link and I won't email you again: mailto:alex@example\.com\?subject=Unsubscribe&body=/);
+  });
 });
 
 describe('Apply and the AI’s HTML', () => {

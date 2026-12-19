@@ -44,6 +44,8 @@ export interface MailSettings {
   address: string | null;
   /** The "no more emails" line. */
   optOut: string;
+  /** The "click here" unsubscribe link at the end, a mailto to the sending mailbox (on: instead of the line above). */
+  unsubscribeLink: boolean;
   /** Addresses never to email again. */
   noMoreEmails: string[];
   /** The ★ HTML style for new jobs. */
@@ -58,11 +60,12 @@ const listOf = (value: unknown): string[] =>
 export async function mailSettings(userId: string): Promise<MailSettings> {
   const row = await prisma.upworkUserSettings.findUnique({
     where: { userId },
-    select: { mailAddress: true, mailOptOut: true, noMoreEmails: true, mailStyleDefault: true, lastMailboxId: true },
+    select: { mailAddress: true, mailOptOut: true, mailUnsubscribeLink: true, noMoreEmails: true, mailStyleDefault: true, lastMailboxId: true },
   });
   return {
     address: row?.mailAddress?.trim() || null,
     optOut: row?.mailOptOut?.trim() || DEFAULT_OPT_OUT,
+    unsubscribeLink: row?.mailUnsubscribeLink ?? true,
     noMoreEmails: listOf(row?.noMoreEmails),
     defaultStyle: row?.mailStyleDefault || DEFAULT_STYLE,
     lastMailboxId: row?.lastMailboxId ?? null,
@@ -71,11 +74,12 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
 
 export async function saveMailSettings(
   userId: string,
-  input: { address?: string | null; optOut?: string | null; defaultStyle?: string | null },
+  input: { address?: string | null; optOut?: string | null; unsubscribeLink?: boolean | null; defaultStyle?: string | null },
 ): Promise<MailSettings> {
-  const data: { mailAddress?: string | null; mailOptOut?: string | null; mailStyleDefault?: string | null } = {};
+  const data: { mailAddress?: string | null; mailOptOut?: string | null; mailUnsubscribeLink?: boolean; mailStyleDefault?: string | null } = {};
   if (input.address !== undefined) data.mailAddress = input.address?.trim().slice(0, 300) || null;
   if (input.optOut !== undefined) data.mailOptOut = input.optOut?.trim().slice(0, 200) || null;
+  if (typeof input.unsubscribeLink === 'boolean') data.mailUnsubscribeLink = input.unsubscribeLink;
   if (input.defaultStyle !== undefined) data.mailStyleDefault = input.defaultStyle ? (await styleOf(userId, input.defaultStyle)).key : null;
   await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, ...data }, update: data });
   return mailSettings(userId);
@@ -113,8 +117,11 @@ export function jobEmails(job: ProposalLink['job']): string[] {
   return out;
 }
 
-/** What the email is made of; null: no letter yet (step 2 or later has no text). */
-function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSettings): EmailParts | null {
+/**
+ * What the email is made of; null: no letter yet (step 2 or later has no text). `from`: the mailbox it goes out
+ * from, the unsubscribe link's address (when that link is on).
+ */
+function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSettings, from: string | null = null): EmailParts | null {
   if (!proposal.final || (proposal.finalStep ?? 0) < 2) return null;
   const client = clientOf(link.job);
   return {
@@ -126,6 +133,7 @@ function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSetti
     clientLocation: client.location,
     address: settings.address ?? '',
     optOut: settings.optOut,
+    unsubscribeTo: settings.unsubscribeLink ? from : null,
   };
 }
 
@@ -179,7 +187,11 @@ export interface EmailView {
 
 const RUNNING = ['waiting', 'working'];
 
-async function emailView(link: ProposalLink, actorId: string): Promise<EmailView> {
+/**
+ * `from`: the mailbox Apply sends from (its address goes in the unsubscribe link); none given: the profile's last
+ * mailbox, else the ★ one (the preview).
+ */
+async function emailView(link: ProposalLink, actorId: string, from: string | null = null): Promise<EmailView> {
   const mine = link.userId === actorId;
   await expireMailTasks(link.userId);
   const [proposal, settings, row, prompt, sentRows, mailTask] = await Promise.all([
@@ -192,7 +204,9 @@ async function emailView(link: ProposalLink, actorId: string): Promise<EmailView
   ]);
   const style = await styleOf(link.userId, link.proposalStyle ?? settings.defaultStyle);
   const by: EmailView['by'] = link.proposalHtmlBy === 'ai' ? 'ai' : 'romva';
-  const parts = partsOf(link, proposal, settings);
+  const mailboxes = mine ? await listMailboxes(link.userId) : [];
+  const sender = from ?? (mailboxes.find((box) => box.id === settings.lastMailboxId) ?? mailboxes[0])?.address ?? null;
+  const parts = partsOf(link, proposal, settings, sender);
   const savedHash = row?.inputs && typeof row.inputs === 'object' && !Array.isArray(row.inputs) ? (row.inputs as Record<string, unknown>)['html'] : null;
   const outOfDate = Boolean(row?.text && parts && savedHash !== htmlInputs(prompt.text, style.html, parts).html);
   const running = Boolean(row && RUNNING.includes(row.status));
@@ -200,7 +214,6 @@ async function emailView(link: ProposalLink, actorId: string): Promise<EmailView
 
   const html = parts ? (by === 'ai' ? (row?.text ? withFooter(row.text, parts) : null) : fillStyle(style.html, parts)) : null;
   const emails = jobEmails(link.job);
-  const mailboxes = mine ? await listMailboxes(link.userId) : [];
 
   const problems: string[] = [];
   if (!parts) problems.push('Write the proposal first (step 2 or later).');
@@ -298,14 +311,15 @@ export async function generateHtml(actor: UpworkActor, id: string, given: StepIn
  */
 export async function applyByEmail(actor: UpworkActor, id: string, input: { mailboxId: string; to: string }): Promise<EmailView> {
   const link = await ownLink(actor, id);
-  const now = await emailView(link, actor.id);
+  const box = await ownMailbox(link.userId, input.mailboxId);
+  // The email as it goes out from this mailbox (the unsubscribe link carries its address).
+  const now = await emailView(link, actor.id, box.address);
   const blocking = now.problems.filter((problem) => !problem.startsWith('Add a mailbox'));
   if (blocking.length) throw new BadRequestError(blocking[0]!);
   const to = input.to.trim().toLowerCase();
   if (!now.emails.includes(to)) throw new BadRequestError('Send only to an email found for this job.');
   if ((await mailSettings(link.userId)).noMoreEmails.includes(to)) throw new BadRequestError(`${to} is marked “No more emails”: romva does not send to it.`);
   if (!now.subject || !now.html || !now.text) throw new BadRequestError('The email is not ready yet.');
-  const box = await ownMailbox(link.userId, input.mailboxId);
   if (box.kind === 'browser') {
     await startMailTask({ userId: link.userId, jobUserId: link.id, mailbox: box, to, subject: now.subject, html: now.html, text: now.text });
     return emailView(await ownLink(actor, id), actor.id);

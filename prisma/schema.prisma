@@ -803,6 +803,9 @@ model UpworkUserSettings {
   /// in every footer, the addresses never to email again, the ★ HTML style for new jobs, the last mailbox used.
   mailAddress       String?
   mailOptOut        String?
+  /// The "click here" unsubscribe link at the end (2026-12-19): on, the footer's last line is a mailto link to the
+  /// sending mailbox instead of the "no more emails" line.
+  mailUnsubscribeLink Boolean    @default(true)
   noMoreEmails      Json?
   mailStyleDefault  String?
   lastMailboxId     String?      @db.Uuid

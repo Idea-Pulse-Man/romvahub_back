@@ -436,10 +436,11 @@ export const MailboxParamsSchema = z.object({ mailboxId: z.uuid('Not a valid mai
 export const MailTaskParamsSchema = z.object({ id: z.uuid('Not a valid email id.') });
 export const MailTaskFailedSchema = z.object({ reason: z.string().max(2000).default('') });
 export const OutlookConnectSchema = z.object({ returnPath: z.string().max(300).optional() });
-/** My profile → Mail: the postal address, the "no more emails" line, the ★ style (left out: it stays). */
+/** My profile → Mail: the postal address, the "no more emails" line, the unsubscribe link on/off, the ★ style (left out: it stays). */
 export const UpworkMailSettingsSchema = z.object({
   address: z.string().max(300).nullish(),
   optOut: z.string().max(200).nullish(),
+  unsubscribeLink: z.boolean().nullish(),
   defaultStyle: z.string().max(64).nullish(),
 });
 export const NoMoreEmailSchema = z.object({ email: z.string().trim().min(3).max(200) });

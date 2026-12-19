@@ -33,7 +33,7 @@ describe('HTML styles and the US cold-email footer', () => {
     expect(bare.indexOf('<h1>Mine</h1>')).toBeLessThan(bare.indexOf('Hi Justin,'));
     expect(bare.indexOf('Hi Justin,')).toBeLessThan(bare.indexOf('data-romva-footer'));
     // The AI's HTML gets the footer too.
-    expect(withFooter('<html><body><p>Styled.</p></body></html>', PARTS)).toMatch(/<p>Styled\.<\/p><div data-romva-footer="1"[^>]*>Alex Smith, Poland<br>12 Main St/);
+    expect(withFooter('<html><body><p>Styled.</p></body></html>', PARTS)).toMatch(/<p>Styled\.<\/p><div data-romva-footer="1"[^>]*>Alex Smith<br>12 Main St/);
     // 2026-12-18: a letter signed with the bidder's name: the style's name under it is the only one, and so in the text.
     const signed = { ...PARTS, letter: 'Hi Justin,\n\nBest Regards,\nAlex Smith' };
     expect(fillStyle(BUILTIN_STYLES[0]!.html, signed)).toMatch(/Best Regards,<\/p>\n<p style="margin:0;">Alex Smith<\/p>/);
@@ -106,7 +106,8 @@ describe('Apply and the AI’s HTML', () => {
     });
     expect(sent[0]!.html).toContain('I can build it.');
     expect(sent[0]!.html).toContain('12 Main St, Austin, TX 78701');
-    expect(sent[0]!.text).toContain('Alex Smith, Poland');
+    expect(sent[0]!.text).toContain('--\nAlex Smith\n12 Main St');
+    expect(sent[0]!.text).not.toContain('Poland');
     expect(email.sent).toMatchObject([{ to: 'justin@acme.com', from: 'alex@gmail.com', subject: 'Your sales dashboard' }]);
     expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).toBe('applied');
 

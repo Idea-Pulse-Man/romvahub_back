@@ -90,7 +90,7 @@ describe('Apply and the AI’s HTML', () => {
     const id = await readyJob();
     let email = await emailOf(id);
     expect(email.emails).toEqual(['justin@acme.com']);
-    expect(email.problems).toEqual(['Type the bidder’s address beside their name and country (every email carries it).', 'Add a mailbox to send from.']);
+    expect(email.problems).toEqual(['Add a mailbox to send from.']);
 
     const boxes = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'Alex@Gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes;
     expect(boxes).toMatchObject([{ address: 'alex@gmail.com', kind: 'smtp', provider: 'gmail', isDefault: true }]);

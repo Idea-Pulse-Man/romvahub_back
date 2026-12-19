@@ -221,7 +221,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     else if (!row?.text) problems.push('Make the HTML first (HTML Style → Generate HTML), or let romva make it.');
     else if (outOfDate) problems.push('The AI’s HTML is out of date: generate it again, or let romva make it.');
   }
-  if (!link.proposalBidderAddress?.trim()) problems.push('Type the bidder’s address beside their name and country (every email carries it).');
+  // Name, country and address may be empty (user, 2026-12-19): the footer just leaves those lines out.
   if (mine && !mailboxes.length) problems.push('Add a mailbox to send from.');
   if (!emails.length) problems.push('No email found for this job: Find contact info first.');
   // Phase 3: one email at a time from the browser (a second click would send it twice).

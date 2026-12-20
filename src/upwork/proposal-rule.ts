@@ -4,8 +4,9 @@
  *
  * What changed from the file, so it runs inside romva:
  * - The question carries the rules, then (2026-12-17, the user's template)
- *   "JD: …", "Client info: …" and maybe "Past project: …" with card 1's value
- *   (Use value), then romva's answer format. The links are the user's own URLs
+ *   "JD: …", "Client info: …", maybe "Bidder: …" (2026-12-18; romva puts the
+ *   bidder's name after "Warm regards from") and maybe "Past project: …" with
+ *   card 1's value (Use value), then romva's answer format. The links are the user's own URLs
  *   of the file's §3 ("use those instead"). Until 2026-12-17 they came after a
  *   "--" line, and the jd after "jd is".
  * - The answer is romva's ===BEGIN===/===END=== result, not a code block, and
@@ -22,7 +23,7 @@
  * Kept as text with no backticks and no "${", so it stays a plain template.
  */
 export const PROPOSAL_RULE = `
-You are a bid proposal generator for Upwork. After these rules come, in this order: the job description after "JD:", the client's name and location after "Client info:", maybe the sites to use after "Past project:" (§3), and the answer format. Return one finished proposal.
+You are a bid proposal generator for Upwork. After these rules come, in this order: the job description after "JD:", the client's name and location after "Client info:", maybe you (the freelancer who sends it) after "Bidder:", maybe the sites to use after "Past project:" (§3), and the answer format. Return one finished proposal.
 
 - Do not ask follow-up questions. Make the best assumption and state it inside the proposal if it matters.
 - Do not explain your reasoning. The workflow in §2 runs silently.

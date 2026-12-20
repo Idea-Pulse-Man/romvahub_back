@@ -7,6 +7,7 @@ import { createRefreshToken, hashRefreshToken, signAccessToken } from './tokens.
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp.js';
 import { decryptSecret, encryptSecret } from '../crypto/secret-box.js';
 import { accessOf, type AccessRow, type AreaLevel } from './access.js';
+import { pagesOf, type PageKey } from './pages.js';
 
 export interface AuthUser {
   id: string;
@@ -19,6 +20,8 @@ export interface AuthUser {
   /** The account's level in each business area (`access.ts`). Both `none`: waiting for access. */
   remote: AreaLevel;
   upwork: AreaLevel;
+  /** Pages still being built an admin turned on for this account (`pages.ts`). */
+  pages: PageKey[];
   createdAt: string;
 }
 
@@ -39,7 +42,7 @@ export interface AuthResult extends IssuedTokens {
   user: AuthUser;
 }
 
-type AccountRow = AccessRow & { id: string; email: string; createdAt: Date; canControlKeys?: boolean };
+type AccountRow = AccessRow & { id: string; email: string; createdAt: Date; canControlKeys?: boolean; pageAccess?: string[] };
 
 function toAuthUser(user: AccountRow): AuthUser {
   return {
@@ -50,6 +53,7 @@ function toAuthUser(user: AccountRow): AuthUser {
     canControlKeys:
       user.superAdmin || (Boolean(user.canControlKeys) && (user.role === 'ADMIN' || user.upworkRole === 'ADMIN')),
     ...accessOf(user),
+    pages: pagesOf(user),
     createdAt: user.createdAt.toISOString(),
   };
 }

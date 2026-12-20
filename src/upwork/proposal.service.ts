@@ -30,7 +30,9 @@ import {
   AGAIN_QUESTION,
   DEFAULT_HTML_PROMPT,
   DEFAULT_PROMPTS,
-  htmlResult,
+  DEFAULT_WEBSITE_PROMPT,
+  DEFAULT_FOLLOWUP_PROMPT,
+  htmlStepResult,
   proposalCheck,
   proposalQuestion,
   pickedNumbers,
@@ -97,6 +99,7 @@ const INPUT_WHY: Record<string, string> = {
   links: 'your portfolio’s links changed',
   reference: 'step 1’s value changed (Use value, the ticks or its text)',
   client: 'the client info changed',
+  bidder: 'the bidder changed',
 };
 
 const hashOf = (value: unknown) => createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12);
@@ -171,16 +174,20 @@ const obj = (value: unknown): Record<string, unknown> =>
 
 type StepKey = '1' | '2' | '3' | '4';
 /** The four steps' system prompts, and the HTML email's (the HTML Style tab's AI option, 2026-12-17). */
-type PromptKey = StepKey | 'html';
-const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html'];
+/** `website` (PLAN.md §4, 2026-12-19): the AI's website design and free design. */
+/** `followup` (2026-12-20): the follow-up email after the proposal email. */
+type PromptKey = StepKey | 'html' | 'website' | 'followup';
+const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website', 'followup'];
 const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   '1': DEFAULT_PROMPTS[1],
   '2': DEFAULT_PROMPTS[2],
   '3': DEFAULT_PROMPTS[3],
   '4': DEFAULT_PROMPTS[4],
   html: DEFAULT_HTML_PROMPT,
+  website: DEFAULT_WEBSITE_PROMPT,
+  followup: DEFAULT_FOLLOWUP_PROMPT,
 };
-const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)' };
+const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)', followup: 'Follow-up email (AI)' };
 
 /**
  * Where a step's system prompt comes from (the user's names, 2026-12-17):
@@ -209,7 +216,7 @@ function savedTexts(value: unknown): Partial<Record<PromptKey, string>> {
 
 /** The saved texts of the four steps only (this job's own prompts are steps only). */
 function stepTexts(value: unknown): Partial<Record<StepKey, string>> {
-  const { html: _html, ...steps } = savedTexts(value);
+  const { html: _html, website: _website, followup: _followup, ...steps } = savedTexts(value);
   return steps;
 }
 
@@ -241,9 +248,9 @@ export function promptsOf(saved: Prisma.JsonValue | null | undefined, admin: Par
 }
 
 /** The HTML email's system prompt for a user (the HTML Style tab's AI option). */
-export async function htmlPromptOf(userId: string): Promise<PromptNow> {
+export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' = 'html'): Promise<PromptNow> {
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
-  return promptNow('html', savedTexts(row?.proposalPrompts), admin);
+  return promptNow(key, savedTexts(row?.proposalPrompts), admin);
 }
 
 /** My profile → Prompts: the user's system prompts (the steps' and the HTML email's), the defaults, and whether they may edit those. */
@@ -310,7 +317,8 @@ export function portfolioOf(saved: Prisma.JsonValue | null | undefined): Portfol
     if (!title) return [];
     const str = (key: string) => (typeof row[key] === 'string' && (row[key] as string).trim() ? (row[key] as string).trim() : null);
     const skills = Array.isArray(row['skills']) ? row['skills'].filter((s): s is string => typeof s === 'string' && s.trim() !== '').map((s) => s.trim()) : [];
-    return [{ title, link: str('link'), description: str('description'), skills }];
+    const image = str('image');
+    return [{ title, link: str('link'), description: str('description'), skills, ...(image ? { image } : {}) }];
   });
 }
 
@@ -324,9 +332,6 @@ export async function savePortfolio(userId: string, items: PortfolioItem[]) {
   await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, ...data }, update: data });
   return { items: clean };
 }
-
-/** The links a proposal may keep: the portfolio's. */
-const allowedLinks = (portfolio: PortfolioItem[]) => portfolio.map((item) => item.link).filter((link): link is string => Boolean(link));
 
 // ------------------------------------------------------------------ what a step is made from
 
@@ -347,6 +352,8 @@ interface Ctx {
   referenceAll: boolean;
   /** Step 2's "Client info" (2026-12-17). */
   client: { name: string | null; location: string | null };
+  /** Step 2's "Bidder" (2026-12-18): the job's bidder, who signs the proposal. */
+  bidder: { name: string | null; country: string | null };
 }
 
 /**
@@ -364,7 +371,10 @@ export function clientOf(job: LinkRow['job']): Ctx['client'] {
 async function contextOf(link: { id: string; userId: string; job: LinkRow['job'] }): Promise<Ctx> {
   const [settings, own, first, admin] = await Promise.all([
     settingsOf(link.userId),
-    prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalUseLinks: true, proposalPrompts: true } }),
+    prisma.upworkJobUser.findUnique({
+      where: { id: link.id },
+      select: { proposalUseLinks: true, proposalPrompts: true, proposalBidderName: true, proposalBidderCountry: true },
+    }),
     prisma.upworkProposalStep.findUnique({
       where: { jobUserId_step: { jobUserId: link.id, step: 1 } },
       select: { text: true, picks: true, version: true, via: true },
@@ -385,6 +395,7 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
     reference: value || null,
     referenceAll,
     client: clientOf(link.job),
+    bidder: { name: own?.proposalBidderName ?? null, country: own?.proposalBidderCountry ?? null },
   };
 }
 
@@ -397,9 +408,15 @@ function currentInputs(step: ProposalStep, ctx: Ctx): Inputs {
       // From the web, not the portfolio (2026-12-07).
       return { prompt: prompt(1), job };
     case 2:
-      // Step 2 reads only the job description, step 1's value (Use value) and, since 2026-12-17, the client info:
-      // these, not step 1's version, make it out of date.
-      return { prompt: prompt(2), job, reference: hashOf(ctx.reference), client: hashOf([ctx.client.name, ctx.client.location]) };
+      // Step 2 reads only the job description, step 1's value (Use value), since 2026-12-17 the client info and since
+      // 2026-12-18 the bidder: these, not step 1's version, make it out of date.
+      return {
+        prompt: prompt(2),
+        job,
+        reference: hashOf(ctx.reference),
+        client: hashOf([ctx.client.name, ctx.client.location]),
+        bidder: hashOf([ctx.bidder.name, ctx.bidder.country]),
+      };
     default:
       // Steps 3 and 4 (2026-12-10): their prompt and the step before's result (its version), nothing else.
       return { prompt: prompt(step) };
@@ -463,6 +480,8 @@ export interface StepView {
 export interface Bidder {
   name: string;
   country: string | null;
+  /** The postal address in the email footer (2026-12-19). */
+  address: string | null;
 }
 
 export interface ProposalView {
@@ -471,6 +490,10 @@ export interface ProposalView {
   mine: boolean;
   note: string | null;
   runAll: boolean;
+  /** Run all sends the email when it ends ("Run all + Apply by email", 2026-12-19). */
+  applyAfter: boolean;
+  /** Run all ended and its email is being sent now (2026-12-20). */
+  applying: boolean;
   /** "Use value" on card 1: step 2 gets step 1's `valueLinks` (off: nothing from step 1). */
   useLinks: boolean;
   steps: StepView[];
@@ -526,7 +549,7 @@ async function expireStale(link: LinkRow, rows: StepRow[]): Promise<boolean> {
     }
     if (count) changed = true;
   }
-  if (changed) await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false } });
+  if (changed) await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
   return changed;
 }
 
@@ -558,7 +581,7 @@ const nextToRun = (rows: Map<number, StepRow>, ctx: Ctx) =>
   PROPOSAL_STEPS.find((step) => runAllNeeds(rows.get(step), rows.get(step - 1), step, ctx));
 
 /** The kinds of the free check that must not reach the client. */
-const RED_KINDS = ['contact', 'link', 'length', 'placeholder'];
+const RED_KINDS = ['contact', 'length', 'placeholder'];
 
 /** Why the final text may not be the one to send: Copy final asks first. */
 function finalWarnings(steps: StepView[], last: StepView | undefined, answers: ScreeningAnswer[], questions: string[] | null): string[] {
@@ -591,12 +614,10 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   if (await expireStale(link, rows)) rows = await stepRows(link.id);
   const fresh = await prisma.upworkJobUser.findUniqueOrThrow({
     where: { id: link.id },
-    select: { proposalNote: true, proposalRunAll: true, userId: true, proposalBidderName: true, proposalBidderCountry: true },
+    select: { proposalNote: true, proposalRunAll: true, proposalApplyAfter: true, userId: true, proposalBidderName: true, proposalBidderCountry: true, proposalBidderAddress: true },
   });
   const ctx = await contextOf({ id: link.id, userId: fresh.userId, job: link.job });
   const mine = fresh.userId === actorId;
-  const portfolio = ctx.portfolio;
-  const links = allowedLinks(portfolio);
   const map = byStep(rows);
   const taskIds = rows.filter((row) => row.taskId && RUNNING.includes(row.status)).map((row) => row.taskId as string);
   const tasks = taskIds.length ? await prisma.upworkAiTask.findMany({ where: { id: { in: taskIds } }, select: { id: true, site: true, auto: true } }) : [];
@@ -624,7 +645,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       blocked: step > 2 && !before?.text,
       undo: historyOf(row?.history).length,
       task: task ? { id: task.id, site: task.site, auto: task.auto } : null,
-      check: step > 1 && row?.text ? proposalCheck(row.text, links) : null,
+      check: step > 1 && row?.text ? proposalCheck(row.text) : null,
       ...(step === 1 ? referenceView(row) : {}),
     };
   });
@@ -636,18 +657,23 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     id: link.id,
     mine,
     note: fresh.proposalNote,
-    runAll: fresh.proposalRunAll,
+    // Run all is on until its email went too (2026-12-20: the page stopped looking before it was sent).
+    runAll: fresh.proposalRunAll || Boolean(fresh.proposalApplyAfter),
+    applyAfter: Boolean(fresh.proposalApplyAfter),
+    applying: !fresh.proposalRunAll && Boolean(fresh.proposalApplyAfter),
     useLinks: ctx.useLinks,
     steps,
     final: parts?.letter ?? null,
     finalStep: last?.step ?? null,
     finalSubject: last?.subject ?? null,
-    bidder: fresh.proposalBidderName ? { name: fresh.proposalBidderName, country: fresh.proposalBidderCountry } : null,
+    bidder: fresh.proposalBidderName
+      ? { name: fresh.proposalBidderName, country: fresh.proposalBidderCountry, address: fresh.proposalBidderAddress }
+      : null,
     bidders,
     finalAnswers: parts?.answers ?? [],
     finalWarnings: finalWarnings(steps, last, parts?.answers ?? [], questions),
     questions,
-    portfolioCount: portfolio.length,
+    portfolioCount: ctx.portfolio.length,
   };
 }
 
@@ -682,14 +708,15 @@ function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'pick
 /** The most bidders a user's list keeps. */
 const BIDDERS_MAX = 20;
 
-function biddersOf(value: unknown): Bidder[] {
+export function biddersOf(value: unknown): Bidder[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((raw): Bidder[] => {
     const row = obj(raw);
     const name = typeof row['name'] === 'string' ? row['name'].trim() : '';
     if (!name) return [];
     const country = typeof row['country'] === 'string' && row['country'].trim() ? row['country'].trim() : null;
-    return [{ name, country }];
+    const address = typeof row['address'] === 'string' && row['address'].trim() ? row['address'].trim() : null;
+    return [{ name, country, address }];
   });
 }
 
@@ -697,17 +724,26 @@ const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 
 /**
  * The bidder on this job's Proposal tab: kept on the job, and put first in the
- * user's list (the profile's last one; a used name brings its country back).
- * No name: the job has no bidder.
+ * user's list (the profile's last one; a used name brings its country and address back).
+ * No name: the job has no bidder. `address` left out: the job keeps the one it has.
  */
-export async function saveBidder(actor: UpworkActor, id: string, input: { name: string | null; country: string | null }): Promise<ProposalView> {
+export async function saveBidder(
+  actor: UpworkActor,
+  id: string,
+  input: { name: string | null; country: string | null; address?: string | null },
+): Promise<ProposalView> {
   const link = await ownLink(actor, id);
   const name = input.name?.trim().slice(0, 80) || null;
   const country = name ? input.country?.trim().slice(0, 60) || null : null;
-  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalBidderName: name, proposalBidderCountry: country } });
+  const typed = input.address === undefined ? link.proposalBidderAddress : input.address;
+  const address = name ? typed?.trim().slice(0, 300) || null : null;
+  await prisma.upworkJobUser.update({
+    where: { id: link.id },
+    data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address },
+  });
   if (name) {
     const before = biddersOf((await settingsOf(link.userId))?.proposalBidders).filter((bidder) => !sameName(bidder.name, name));
-    const list = [{ name, country }, ...before].slice(0, BIDDERS_MAX);
+    const list = [{ name, country, address }, ...before].slice(0, BIDDERS_MAX);
     const data = { proposalBidders: list as unknown as Prisma.InputJsonArray };
     await prisma.upworkUserSettings.upsert({ where: { userId: link.userId }, create: { userId: link.userId, ...data }, update: data });
   }
@@ -784,10 +820,12 @@ function jobOf(job: LinkRow['job']): ProposalJob {
 
 function questionFor(step: ProposalStep, rows: Map<number, StepRow>, ctx: Ctx): string {
   const data: StepData = { job: jobOf(ctx.job) };
-  // Step 2 (the user's template, 2026-12-17): the job description, the client info, and card 1's value when Use value is on.
+  // Step 2 (the user's template, 2026-12-17): the job description, the client info, the bidder (2026-12-18), and card
+  // 1's value when Use value is on.
   if (step === 2) {
     data.reference = ctx.reference;
     data.client = ctx.client;
+    data.bidder = ctx.bidder;
   }
   // Steps 3 and 4 (2026-12-10): the step before's result, and its title (2026-12-17).
   if (step >= 3) {
@@ -869,7 +907,7 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
 export const HTML_STEP = 5;
 
 /** What a run's answer holds: the step's text, or (step 5) the HTML. */
-const resultOf = (step: number, answer: string) => (step === HTML_STEP ? htmlResult(answer) : proposalResult(answer));
+const resultOf = (step: number, answer: string) => (step === HTML_STEP ? htmlStepResult(answer) : proposalResult(answer));
 
 async function runOnKey(link: LinkRow, step: number, route: Route & { key: NonNullable<Route['key']> }, runId: string, question: string): Promise<void> {
   const { site, level, api } = route;
@@ -926,7 +964,7 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
         where: { id: row.id },
         data: { status: 'failed', message: outcome.failed, taskId: null, runBasedOn: null, runInputs: Prisma.DbNull },
       });
-      await tx.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false } });
+      await tx.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false, proposalApplyAfter: null } });
       return false;
     }
     const used = inputsOf(row.runInputs);
@@ -948,15 +986,17 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
           where: { id: row.id },
           data: { status: 'failed', message: 'The AI gave a title but no proposal text. Try again.', taskId: null, runBasedOn: null, runInputs: Prisma.DbNull },
         });
-        await tx.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false } });
+        await tx.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false, proposalApplyAfter: null } });
         return false;
       }
     }
+    // Steps 2–4 (2026-12-18): signed with the job's bidder now; the client's name is never taken for theirs.
+    const owner = letterStep ? await tx.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { proposalBidderName: true, job: true } }) : null;
     await tx.upworkProposalStep.update({
       where: { id: row.id },
       data: {
-        // Steps 2–4: the proposal ends with a sign-off ("Best Regards" when the AI left it out).
-        text: letterStep ? withSignOff(text) : text,
+        // Steps 2–4: the proposal ends with a sign-off ("Best Regards" when the AI left it out) and the bidder's name.
+        text: letterStep ? withSignOff(text, { bidder: owner?.proposalBidderName, client: owner ? clientOf(owner.job).name : null }) : text,
         subject: letterStep ? subject : null,
         history: asJson(pushed(row)),
         version: row.version + 1,
@@ -983,13 +1023,24 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
  * goes on in its own chain; betaU's answer only starts the next).
  */
 async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): Promise<void> {
-  const link = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { id: true, proposalRunAll: true } });
+  const link = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { id: true, proposalRunAll: true, proposalApplyAfter: true } });
   if (!link?.proposalRunAll) return;
   const full = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id: jobUserId }, include: linkInclude });
   const rows = byStep(await stepRows(jobUserId));
   const next = nextToRun(rows, await contextOf(full as LinkRow));
   if (!next) {
-    await prisma.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false } });
+    // Taken once (two answers at once never send twice); "Apply after" is kept until the email went, so the page
+    // keeps looking and shows it sent (2026-12-20).
+    const { count } = await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, proposalRunAll: true }, data: { proposalRunAll: false } });
+    if (!count) return;
+    // "Run all + Apply by email" (2026-12-19): the email goes out now.
+    if (link.proposalApplyAfter) {
+      try {
+        await (await import('./proposal-mail.js')).applyAfterRunAll(jobUserId, link.proposalApplyAfter);
+      } finally {
+        await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, proposalRunAll: false }, data: { proposalApplyAfter: null } });
+      }
+    }
     return;
   }
   try {
@@ -999,11 +1050,16 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
     // It could not start (no AI, no key…): Run all stops, and the step is failed with why, so it
     // does not look done. A step that runs now (started by hand meanwhile) is left as it is.
     const message = error instanceof Error ? error.message : 'Run all could not go on.';
-    await prisma.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false } });
+    await prisma.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false, proposalApplyAfter: null } });
     const row = rows.get(next);
     if (!row) await prisma.upworkProposalStep.create({ data: { jobUserId, step: next, status: 'failed', message } }).catch(() => undefined);
     else await prisma.upworkProposalStep.updateMany({ where: { id: row.id, status: { notIn: RUNNING } }, data: { status: 'failed', message } });
   }
+}
+
+/** On start: an email Run all was sending when the server stopped is no longer waited for. */
+export async function clearStuckApplies(): Promise<void> {
+  await prisma.upworkJobUser.updateMany({ where: { proposalRunAll: false, proposalApplyAfter: { not: null } }, data: { proposalApplyAfter: null } });
 }
 
 /** The same rows `findOwned` reads (the job, and its user). */
@@ -1026,10 +1082,11 @@ export async function generateStep(actor: UpworkActor, id: string, step: Proposa
  * With reference work (the default, 2026-12-17) Use value turns on and card 1 runs only while it is empty;
  * without, Use value turns off and card 1 never runs (step 2 gets no "Past project").
  */
-export async function runAll(actor: UpworkActor, id: string, reference = true): Promise<ProposalStarted> {
+export async function runAll(actor: UpworkActor, id: string, reference = true, applyFrom: string | null = null): Promise<ProposalStarted> {
   const link = await ownLink(actor, id);
   await expireStale(link, await stepRows(link.id));
-  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: reference } });
+  // "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends.
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: reference, proposalApplyAfter: applyFrom } });
   const rows = byStep(await stepRows(link.id));
   if (PROPOSAL_STEPS.some((step) => RUNNING.includes(rows.get(step)?.status ?? ''))) {
     // A step runs now: Run all goes on after it.
@@ -1037,13 +1094,19 @@ export async function runAll(actor: UpworkActor, id: string, reference = true): 
     return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
   }
   const next = nextToRun(rows, await contextOf(link));
+  if (!next && applyFrom) {
+    // Nothing to run: the email goes out now.
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalApplyAfter: null } });
+    await (await import('./proposal-mail.js')).applyAfterRunAll(link.id, applyFrom);
+    return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
+  }
   if (!next) throw new BadRequestError('Every step is done and up to date.');
   await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: true } });
   try {
     const started = await startStep(link, next, {}, false);
     return { view: await view(link, actor.id), ...started };
   } catch (error) {
-    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false } });
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
     throw error;
   }
 }
@@ -1051,7 +1114,7 @@ export async function runAll(actor: UpworkActor, id: string, reference = true): 
 /** Stop: Run all ends, and the steps running now are stopped (their answers, if they come, change nothing). */
 export async function stopProposal(actor: UpworkActor, id: string): Promise<ProposalView> {
   const link = await ownLink(actor, id);
-  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false } });
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
   const running = (await stepRows(link.id)).filter((row) => RUNNING.includes(row.status));
   for (const row of running) {
     await prisma.upworkProposalStep.updateMany({

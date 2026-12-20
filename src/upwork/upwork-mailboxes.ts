@@ -6,6 +6,10 @@
  *     checked before the mailbox is saved, so a wrong password shows at once, not at Apply.
  *   - **Outlook**: the Microsoft sign-in romva already has for the Profiles' Outlook (the same app and redirect),
  *     with the Mail.Send permission. Graph sends the email under the account's own name.
+ *   - **Gmail (Google sign-in)** (2026-12-19): no app password and no 2-Step Verification; the Gmail API sends
+ *     the whole email (`mail/google.ts`), the List-Unsubscribe header too.
+ *   - **Mail signed in in this browser** (phase 3, 2026-12-18): Gmail or Outlook on the web, sent by betaU in a
+ *     window of the user's Chrome (`upwork-mail-tasks.ts`). No password; the account's own name.
  *
  * The password or refresh token is kept encrypted (`crypto/secret-box.ts`) and never sent back to the page.
  * `mailSenders` is how a mail goes out; tests swap it, so they never reach a real server.
@@ -16,8 +20,10 @@ import { BadRequestError, NotFoundError, ServiceUnavailableError } from '../http
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import * as graph from '../mail/graph.js';
+import * as google from '../mail/google.js';
 import { microsoftApp, safeOrigin } from '../mail/mail.service.js';
 import { signState, type OAuthState } from '../mail/oauth-state.js';
+import { BROWSER_NAMES, startMailTask, type BrowserProvider, type MailTaskView } from './upwork-mail-tasks.js';
 
 /** The app-password services romva knows the server of. */
 export const SMTP_PROVIDERS = {
@@ -29,11 +35,21 @@ export const SMTP_PROVIDERS = {
 export type SmtpProvider = keyof typeof SMTP_PROVIDERS | 'other';
 export const SMTP_PROVIDER_VALUES = ['gmail', 'yahoo', 'icloud', 'zoho', 'other'] as const;
 
-const PROVIDER_NAMES: Record<string, string> = { gmail: 'Gmail', yahoo: 'Yahoo', icloud: 'iCloud', zoho: 'Zoho', other: 'Your mail server', outlook: 'Outlook' };
+const PROVIDER_NAMES: Record<string, string> = {
+  gmail: 'Gmail',
+  yahoo: 'Yahoo',
+  icloud: 'iCloud',
+  zoho: 'Zoho',
+  other: 'Your mail server',
+  outlook: 'Outlook',
+  office: 'Outlook (work or school)',
+  google: 'Gmail',
+};
 
 export interface MailboxView {
   id: string;
-  kind: 'smtp' | 'outlook';
+  /** `browser`: betaU sends from the mail signed in in the browser (phase 3). */
+  kind: 'smtp' | 'outlook' | 'google' | 'browser';
   provider: string;
   address: string;
   fromName: string | null;
@@ -111,7 +127,7 @@ type MailboxRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkMailbox.fin
 
 const viewOf = (row: MailboxRow): MailboxView => ({
   id: row.id,
-  kind: row.kind === 'outlook' ? 'outlook' : 'smtp',
+  kind: row.kind === 'outlook' || row.kind === 'google' || row.kind === 'browser' ? row.kind : 'smtp',
   provider: row.provider,
   address: row.address,
   fromName: row.fromName,
@@ -131,10 +147,26 @@ export async function listMailboxes(userId: string): Promise<MailboxView[]> {
 }
 
 /** One of the user's own mailboxes (another user's is "not found"). */
-async function ownMailbox(userId: string, id: string): Promise<MailboxRow> {
+export async function ownMailbox(userId: string, id: string): Promise<MailboxRow> {
   const row = await prisma.upworkMailbox.findUnique({ where: { id } });
   if (!row || row.userId !== userId) throw new NotFoundError('No such mailbox on your account.');
   return row;
+}
+
+/**
+ * Adds (or keeps) a mailbox betaU sends from in the browser (phase 3): Gmail, Outlook.com or Outlook for work or
+ * school, signed in as `address` in the user's Chrome. Nothing to check here: betaU sees the account when it sends.
+ */
+export async function addBrowserMailbox(userId: string, input: { provider: BrowserProvider; address: string }): Promise<MailboxView[]> {
+  const address = input.address.trim().toLowerCase();
+  if (!isEmail(address)) throw new BadRequestError('That is not an email address.');
+  const any = await prisma.upworkMailbox.count({ where: { userId } });
+  await prisma.upworkMailbox.upsert({
+    where: { userId_kind_address: { userId, kind: 'browser', address } },
+    create: { userId, kind: 'browser', address, provider: input.provider, secret: '', isDefault: any === 0 },
+    update: { provider: input.provider, lastError: null },
+  });
+  return listMailboxes(userId);
 }
 
 /** What an SMTP server's refusal means, in a line. */
@@ -147,7 +179,8 @@ function smtpReason(error: unknown): string {
 }
 
 const HINTS: Record<string, string> = {
-  gmail: 'Gmail needs 2-Step Verification on, then Google Account → Security → App passwords.',
+  gmail:
+    'Gmail needs 2-Step Verification on, then an app password from myaccount.google.com/apppasswords (16 letters, not your Gmail password). Or choose “Gmail (sign in with Google)”.',
   yahoo: 'Yahoo: Account security → Generate app password.',
   icloud: 'iCloud: appleid.apple.com → Sign-In and Security → App-Specific Passwords.',
   zoho: 'Zoho: an app-specific password when 2-factor sign-in is on.',
@@ -285,6 +318,80 @@ export async function finishOutlookConnect(state: OAuthState, query: Record<stri
   }
 }
 
+// ------------------------------------------------------------------ Gmail (Google sign-in, gmail.send; 2026-12-19)
+
+async function requireGoogle(): Promise<google.GoogleApp> {
+  const app = await google.googleApp();
+  if (!app) throw new ServiceUnavailableError('Sign in with Google is not set up yet: an admin must save the Google app (Client ID and secret) on My profile → Mail.');
+  return app;
+}
+
+const googleCache = new Map<string, google.GoogleTokens>();
+
+/** A fresh access token for a Gmail (Google sign-in) mailbox. */
+async function googleAccess(row: MailboxRow): Promise<string> {
+  const cached = googleCache.get(row.id);
+  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.accessToken;
+  const refresh = decryptSecret(row.secret);
+  if (!refresh) throw new BadRequestError(`${row.address}: sign in with Google again (My profile → Mail).`);
+  try {
+    const tokens = await google.googleCalls.tokensFromRefresh(await requireGoogle(), refresh);
+    googleCache.set(row.id, tokens);
+    if (tokens.refreshToken && tokens.refreshToken !== refresh) {
+      await prisma.upworkMailbox.update({ where: { id: row.id }, data: { secret: encryptSecret(tokens.refreshToken) } });
+    }
+    return tokens.accessToken;
+  } catch (error) {
+    if (error instanceof google.GoogleSignInExpiredError) {
+      throw new BadRequestError(`${row.address}: the Google sign-in expired. Remove the mailbox and sign in with Google again on My profile → Mail.`);
+    }
+    throw error;
+  }
+}
+
+/** Google's sign-in for a Gmail mailbox to send from: its link (the page opens it). */
+export async function googleConnectUrl(userId: string, origin: string | undefined, returnPath: string | undefined): Promise<{ url: string }> {
+  const app = await requireGoogle();
+  const state = signState({
+    kind: 'upwork',
+    profileId: '',
+    userId,
+    origin: safeOrigin(origin),
+    returnPath: returnPath && /^\/[^/\\]/.test(returnPath) ? returnPath : '/upwork/profile/mail',
+  });
+  return { url: google.authorizeUrl(app, state) };
+}
+
+/** Google's redirect back (`/api/mail/google/callback`): the mailbox saved. Answers where to send the browser. */
+export async function finishGoogleConnect(state: OAuthState, query: Record<string, unknown>): Promise<string> {
+  const back = (outcome: string, message = '') =>
+    `${state.origin}${state.returnPath}${state.returnPath.includes('?') ? '&' : '?'}mail=${outcome}&service=Gmail${message ? `&message=${encodeURIComponent(message)}` : ''}`;
+  if (query.error) return back('error', query.error === 'access_denied' ? 'You did not allow romva to send mail.' : String(query.error).slice(0, 300));
+  const code = String(query.code ?? '');
+  if (!code) return back('error', 'Google sent no sign-in code.');
+  if (!String(query.scope ?? '').includes('gmail.send')) return back('error', 'Tick “Send email on your behalf” on Google’s page, then try again.');
+  try {
+    const tokens = await google.googleCalls.tokensFromCode(await requireGoogle(), code);
+    if (!tokens.refreshToken) return back('error', 'Google gave no lasting sign-in. Try again.');
+    const who = await google.googleCalls.me(tokens.accessToken);
+    const address = who.address.trim().toLowerCase();
+    if (!isEmail(address)) return back('error', 'Google did not say the mailbox’s address.');
+    const any = await prisma.upworkMailbox.count({ where: { userId: state.userId } });
+    const data = { provider: 'gmail', fromName: who.displayName, secret: encryptSecret(tokens.refreshToken), lastError: null };
+    const row = await prisma.upworkMailbox.upsert({
+      where: { userId_kind_address: { userId: state.userId, kind: 'google', address } },
+      create: { userId: state.userId, kind: 'google', address, ...data, isDefault: any === 0 },
+      update: data,
+    });
+    googleCache.set(row.id, tokens);
+    logger.info({ userId: state.userId, address }, 'Upwork mail: Gmail (Google sign-in) connected');
+    return back('connected');
+  } catch (error) {
+    logger.warn({ err: error, userId: state.userId }, 'Upwork mail: connecting Gmail failed');
+    return back('error', error instanceof Error ? error.message : 'Connecting failed.');
+  }
+}
+
 // ------------------------------------------------------------------ sending
 
 /**
@@ -297,6 +404,7 @@ export async function sendFrom(
   mail: Omit<OutgoingMail, 'from' | 'listUnsubscribe'> & { fromName: string | null; unsubscribe?: boolean },
 ) {
   const row = await ownMailbox(userId, mailboxId);
+  if (row.kind === 'browser') throw new BadRequestError(`${row.address} sends through betaU in your browser, not from romva.`);
   const { fromName, unsubscribe, ...rest } = mail;
   const outgoing: OutgoingMail = {
     ...rest,
@@ -305,25 +413,45 @@ export async function sendFrom(
   };
   try {
     const sent =
-      row.kind === 'outlook' ? await mailSenders.outlook(await outlookAccess(row), outgoing) : await mailSenders.smtp(loginOf(row), outgoing);
+      row.kind === 'outlook'
+        ? await mailSenders.outlook(await outlookAccess(row), outgoing)
+        : row.kind === 'google'
+          ? await google.googleCalls.send(await googleAccess(row), outgoing)
+          : await mailSenders.smtp(loginOf(row), outgoing);
     await prisma.upworkMailbox.update({ where: { id: row.id }, data: { lastUsedAt: new Date(), lastError: null } });
     return { ...sent, from: row.address, mailboxId: row.id };
   } catch (error) {
-    const reason = error instanceof BadRequestError ? error.message : row.kind === 'outlook' ? (error instanceof Error ? error.message : 'Outlook did not send it.') : smtpReason(error);
+    const reason =
+      error instanceof BadRequestError
+        ? error.message
+        : row.kind === 'outlook' || row.kind === 'google'
+          ? error instanceof Error
+            ? error.message
+            : `${row.kind === 'google' ? 'Gmail' : 'Outlook'} did not send it.`
+          : smtpReason(error);
     await prisma.upworkMailbox.update({ where: { id: row.id }, data: { lastError: reason.slice(0, 300) } }).catch(() => undefined);
     throw new BadRequestError(`Not sent from ${row.address}: ${reason}.`.replace(/\.\.$/, '.'));
   }
 }
 
-/** Test: a short email to the mailbox itself. */
-export async function testMailbox(userId: string, id: string): Promise<MailboxView[]> {
+/**
+ * Test: a short email to the mailbox itself. A browser mailbox's goes through betaU: `mailTask` is the task the
+ * page hands it (the outcome comes later, on the task and the mailbox).
+ */
+export async function testMailbox(userId: string, id: string): Promise<{ mailboxes: MailboxView[]; mailTask?: MailTaskView }> {
   const row = await ownMailbox(userId, id);
-  await sendFrom(userId, id, {
-    fromName: null,
-    to: row.address,
+  const test = {
     subject: 'romva: this mailbox can send',
     text: 'romva sent this test from My profile → Mail. Proposal emails go out from this mailbox.',
     html: '<p>romva sent this test from My profile → Mail. Proposal emails go out from this mailbox.</p>',
-  });
-  return listMailboxes(userId);
+  };
+  if (row.kind === 'browser') {
+    const mailTask = await startMailTask({ userId, jobUserId: null, mailbox: row, to: row.address, ...test });
+    return { mailboxes: await listMailboxes(userId), mailTask };
+  }
+  await sendFrom(userId, id, { fromName: null, to: row.address, ...test });
+  return { mailboxes: await listMailboxes(userId) };
 }
+
+/** The name of a browser mailbox's site ("Gmail"), for messages. */
+export const browserName = (provider: string) => BROWSER_NAMES[provider as BrowserProvider] ?? provider;

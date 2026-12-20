@@ -1,0 +1,54 @@
+import { z } from 'zod';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import { prisma } from '../prisma.js';
+import { ForbiddenError, UnauthorizedError } from '../http/errors.js';
+import type { Area } from './access.js';
+
+/**
+ * Page access (user, 2026-12-20): pages still being built are hidden from every account until an admin turns
+ * them on for it on the Users page (`users.pageAccess`). A new page: add it here and in the website's
+ * `lib/pages.ts`; its routes take `requirePage(key)`.
+ *
+ * Who may turn a page on or off for an account: the Super Admin, or an admin of the page's area.
+ */
+export const PAGES = [
+  { key: 'htmlStyle', label: 'HTML Style', where: 'A job’s HTML Style tab (Upwork)', area: 'upwork' },
+] as const satisfies ReadonlyArray<{ key: string; label: string; where: string; area: Area }>;
+
+export type PageKey = (typeof PAGES)[number]['key'];
+export const PAGE_KEYS = PAGES.map((page) => page.key) as [PageKey, ...PageKey[]];
+export const PageKeySchema = z.enum(PAGE_KEYS);
+
+export function pageArea(key: PageKey): Area {
+  return PAGES.find((page) => page.key === key)!.area;
+}
+
+/** The known pages in a stored list (a page taken out of `PAGES` drops out). */
+export function pagesOf(row: { pageAccess?: string[] | null }): PageKey[] {
+  const stored = new Set(row.pageAccess ?? []);
+  return PAGE_KEYS.filter((key) => stored.has(key));
+}
+
+/**
+ * A page's routes: the account must have the page turned on. Read from the database on every call, so an admin's
+ * change counts at once. Mount below `requireAuth`.
+ */
+export function requirePage(key: PageKey): RequestHandler {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    if (!req.user) {
+      next(new UnauthorizedError('Authentication required.'));
+      return;
+    }
+    prisma.user
+      .findUnique({ where: { id: req.user.id }, select: { pageAccess: true } })
+      .then((user) => {
+        if (!user || !pagesOf(user).includes(key)) {
+          const label = PAGES.find((page) => page.key === key)!.label;
+          next(new ForbiddenError(`${label} is not turned on for this account. Ask an admin.`));
+          return;
+        }
+        next();
+      })
+      .catch(next);
+  };
+}

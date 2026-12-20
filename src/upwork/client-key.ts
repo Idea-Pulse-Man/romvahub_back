@@ -27,7 +27,7 @@ export interface ClientFacts {
 export function clientKey(job: ClientFacts, found?: { website?: string | null; company?: string | null } | null): string {
   const typed = domainOf(found?.website ?? null);
   const own = realCompany(job.clientCompany, job.title);
-  const domain = typed && !isSharedHost(typed) ? typed : ownWebsite(job.description, own);
+  const domain = typed && !isSharedHost(typed) ? typed : ownWebsite(job.description, own, job.title);
   if (domain) return `d:${domain}`;
   const company = own || realCompany(found?.company) || null;
   if (company && squashCompany(company).length >= 2) return `c:${squashCompany(company)}/${squash(job.clientCountry)}`;
@@ -95,6 +95,6 @@ function statsKey(job: ClientFacts): string | null {
 export function companyOf(job: Pick<ClientFacts, 'description' | 'clientCompany' | 'title'>): string | null {
   const own = realCompany(job.clientCompany, job.title);
   if (own) return own;
-  const site = ownWebsite(job.description, null);
+  const site = ownWebsite(job.description, null, job.title);
   return site ? companyByDomain(job.description, site) : null;
 }

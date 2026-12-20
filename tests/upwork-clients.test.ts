@@ -124,7 +124,11 @@ describe('the Upwork client record', () => {
   });
 
   it('a watched job skipped for "found nothing" (never saved) notes the client', async () => {
-    await user.agent.post('/api/upwork/quick-find/nobody').send({ job: job({ clientUpworkId: '999', clientName: null }), site: 'gemini' }).expect(200, { noted: true });
+    // PLAN.md §3 A.2: only a job this user asked romva about counts.
+    const skipped = job({ clientUpworkId: '999', clientName: null });
+    await user.agent.post('/api/upwork/quick-find/nobody').send({ job: skipped, site: 'gemini' }).expect(200, { noted: false });
+    await user.agent.post('/api/upwork/quick-find/question').send({ job: skipped }).expect(200);
+    await user.agent.post('/api/upwork/quick-find/nobody').send({ job: skipped, site: 'gemini' }).expect(200, { noted: true });
     expect(await question({ clientUpworkId: '999', clientName: null })).toMatchObject({ ask: null, why: 'nobody' });
     // No Upwork id and no key: nothing to know them by.
     const none = await user.agent

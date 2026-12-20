@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UserRoleSchema } from '../auth/auth.schemas.js';
 import { AreaLevelSchema } from '../auth/access.js';
+import { PAGE_KEYS, PageKeySchema } from '../auth/pages.js';
 
 const PASSWORD = z
   .string()
@@ -42,9 +43,11 @@ export const UpdateUserSchema = z
     upwork: AreaLevelSchema.optional(),
     /** The Super Admin only: this admin may see, manage and use their users' API keys. */
     canControlKeys: z.boolean().optional(),
+    /** Every page still being built that is on for this account (the whole list; left out: unchanged). */
+    pages: z.array(PageKeySchema).max(PAGE_KEYS.length * 2).optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
-    message: 'Supply at least one of email, password, status, remote, upwork or canControlKeys.',
+    message: 'Supply at least one of email, password, status, remote, upwork, canControlKeys or pages.',
   });
 
 export const UserIdParamsSchema = z.object({ id: z.uuid('Not a valid user id.') });

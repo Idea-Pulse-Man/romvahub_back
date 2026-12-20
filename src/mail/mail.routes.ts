@@ -8,6 +8,9 @@
  *   POST   /api/mail/profiles/:profileId/check       → read the mailbox now
  *   DELETE /api/mail/profiles/:profileId             → disconnect
  *   GET    /api/mail/outlook/callback                → Microsoft's redirect back (no session needed)
+ *   GET    /api/mail/google/settings                 → the Google app for Gmail sign-in (admin, 2026-12-19)
+ *   PUT    /api/mail/google/settings                 → save it (admin)
+ *   GET    /api/mail/google/callback                 → Google's redirect back (no session needed)
  *   GET    /api/mail/code?since=&wait=&profileId=    → an emailed code or link (betaR)
  */
 import { Router } from 'express';
@@ -16,6 +19,14 @@ import { currentActor } from '../auth/actor.js';
 import { requireAdmin, requireAuth } from '../auth/require-auth.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import * as mail from './mail.service.js';
+import * as google from './google.js';
+import { verifyState } from './oauth-state.js';
+
+const GoogleSettingsSchema = z.object({
+  clientId: z.string().trim().max(300),
+  /** Left out or empty: the saved secret stays. */
+  clientSecret: z.string().trim().max(500).optional(),
+});
 
 const ProfileParamsSchema = z.object({ profileId: z.string().uuid() });
 type ProfileParams = z.infer<typeof ProfileParamsSchema>;
@@ -36,6 +47,25 @@ export const mailRouter: Router = Router();
 
 mailRouter.get('/outlook/callback', async (req, res) => {
   res.redirect(302, await mail.finishConnect(req.query as Record<string, unknown>));
+});
+
+mailRouter.get('/google/callback', async (req, res) => {
+  const state = verifyState(String(req.query.state ?? ''));
+  if (!state || state.kind !== 'upwork') {
+    res.redirect(302, `${mail.safeOrigin(undefined)}/upwork/profile/mail?mail=error&service=Gmail&message=${encodeURIComponent('The sign-in took too long or came from elsewhere. Try again.')}`);
+    return;
+  }
+  const { finishGoogleConnect } = await import('../upwork/upwork-mailboxes.js');
+  res.redirect(302, await finishGoogleConnect(state, req.query as Record<string, unknown>));
+});
+
+mailRouter.get('/google/settings', requireAuth, requireAdmin, async (_req, res) => {
+  res.json(await google.getGoogleSettings());
+});
+
+mailRouter.put('/google/settings', requireAuth, requireAdmin, validate({ body: GoogleSettingsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof GoogleSettingsSchema>>;
+  res.json(await google.saveGoogleSettings(valid.body));
 });
 
 mailRouter.get('/settings', requireAuth, requireAdmin, async (_req, res) => {

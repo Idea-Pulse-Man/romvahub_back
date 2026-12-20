@@ -76,6 +76,13 @@ $SupabasePattern = '^DATABASE_URL=.*supabase\.com'
 $OnSupabase = ((Test-Path "$Root\backend\.env") -and (Select-String -Path "$Root\backend\.env" -Pattern $SupabasePattern -Quiet)) -or
   ($Kit -and (Test-Path "$Kit\backend.env") -and (Select-String -Path "$Kit\backend.env" -Pattern $SupabasePattern -Quiet))
 if ($OnSupabase) { Write-Host '  The database is in Supabase: it is used as it is.' -ForegroundColor Green }
+# The database in the kit, when it is on the VPS (not Supabase): an old kit's romva.dump, else the
+# full copy make-move-kit.ps1 made at that moment (the newest backups\full-*.dump).
+$KitDump = $null
+if ($Kit) {
+  if (Test-Path "$Kit\romva.dump") { $KitDump = "$Kit\romva.dump" }
+  else { $KitDump = (Get-ChildItem "$Kit\backups\full-*.dump" -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1).FullName }
+}
 
 # ---------------------------------------------------------------- secrets
 $SecretsFile = "$Root\SECRETS.txt"
@@ -188,9 +195,9 @@ Say '3/9 Copying your data from Supabase'
 $count = (& "$PgBin\psql.exe" $DbUrl -tAc 'select count(*) from bids' 2>$null) -join ''
 if ($LASTEXITCODE -eq 0 -and [int]("0" + $count.Trim()) -gt 0) {
   Ok "Your data is already here ($($count.Trim()) applications). Skipping the copy."
-} elseif ($Kit) {
-  Ok 'Loading the database from the move kit...'
-  & "$PgBin\pg_restore.exe" --no-owner --no-privileges -d $DbUrl "$Kit\romva.dump"
+} elseif ($Kit -and $KitDump) {
+  Ok "Loading the database from the move kit ($(Split-Path -Leaf $KitDump))..."
+  & "$PgBin\pg_restore.exe" --no-owner --no-privileges -d $DbUrl $KitDump
   $count = (& "$PgBin\psql.exe" $DbUrl -tAc 'select count(*) from bids' 2>$null) -join ''
   if ([int]("0" + $count.Trim()) -le 0) { Fail 'The move kit did not load (no applications in the new database).' }
   Ok "Loaded from the move kit: $($count.Trim()) applications. (Red lines like 'already exists' are harmless.)"
@@ -278,9 +285,10 @@ if (-not (Test-Path $EnvFile)) {
 } else {
   # Kept, but the lines that belong to THIS computer are set again.
   $here = @{ 'FRONTEND_DIR' = "$Root\frontend\dist\public"; 'CORS_ORIGIN' = "https://www.$Domain" }
-  if (-not $OnSupabase) { $here['DATABASE_URL'] = $DbUrl }   # on Supabase the database link stays as it is
+  # On Supabase the database link stays as it is; on this VPS the disk is the limit, not Supabase Free's 500 MB.
+  if (-not $OnSupabase) { $here['DATABASE_URL'] = $DbUrl; $here['DATABASE_SIZE_LIMIT_MB'] = '20000' }
   if ($Chrome) { $here['PUPPETEER_EXECUTABLE_PATH'] = $Chrome }
-  $drop = if ($OnSupabase) { '^(FRONTEND_DIR|CORS_ORIGIN|PUPPETEER_EXECUTABLE_PATH)=' } else { '^(DATABASE_URL|DIRECT_URL|FRONTEND_DIR|CORS_ORIGIN|PUPPETEER_EXECUTABLE_PATH)=' }
+  $drop = if ($OnSupabase) { '^(FRONTEND_DIR|CORS_ORIGIN|PUPPETEER_EXECUTABLE_PATH)=' } else { '^(DATABASE_URL|DIRECT_URL|DATABASE_SIZE_LIMIT_MB|FRONTEND_DIR|CORS_ORIGIN|PUPPETEER_EXECUTABLE_PATH)=' }
   $lines = @(Get-Content $EnvFile | Where-Object { $_ -notmatch $drop })
   $lines += $here.Keys | ForEach-Object { "$_=$($here[$_])" }
   Set-Content -Path $EnvFile -Value $lines -Encoding ascii
@@ -341,7 +349,8 @@ Ok 'Server is running on this VPS (it starts by itself with Windows).'
 Say '7/9 Turning on HTTPS and opening ports 80 and 443'
 $Caddy = (Get-ChildItem "$ChocoDir\lib\caddy" -Recurse -Filter caddy.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
 if (-not $Caddy) { Fail 'Caddy was not installed. Run this file again.' }
-Set-Content -Path 'C:\tools\Caddyfile' -Value @("$Domain, www.$Domain {", '    reverse_proxy localhost:4000', '}') -Encoding ascii
+# The website's files are compressed (6 MB of code -> about 1.5 MB); /api is not, so the live lists (SSE) stream as they are.
+Set-Content -Path 'C:\tools\Caddyfile' -Value @("$Domain, www.$Domain {", '    @notapi not path /api/*', '    encode @notapi zstd gzip', '    reverse_proxy localhost:4000', '}') -Encoding ascii
 if (-not (Get-Service caddy -ErrorAction SilentlyContinue)) { nssm install caddy $Caddy | Out-Null }
 nssm set caddy Application $Caddy | Out-Null
 nssm set caddy AppParameters 'run --config C:\tools\Caddyfile --adapter caddyfile' | Out-Null
@@ -359,7 +368,7 @@ foreach ($port in 80, 443) {
 Ok 'HTTPS is on. (The certificate arrives by itself once the domain points to this VPS.)'
 
 # ---------------------------------------------------------------- 8. backup
-if ($OnSupabase) {
+# The same for a database in Supabase or on this VPS: backup.ps1 reads the database link from .env each night.
 Say '8/9 Backups (full every Sunday, only the changes on the other nights)'
 $backup = (Get-Content "$Root\backend\deploy\windows\backup.ps1" -Raw).Replace('__NODE__', (Get-Command node).Source)
 Set-Content -Path "$Root\backup.ps1" -Value $backup -Encoding ascii
@@ -368,64 +377,21 @@ Register-ScheduledTask -TaskName 'romva backup' -User 'SYSTEM' -RunLevel Highest
   -Trigger (New-ScheduledTaskTrigger -Daily -At 3am) `
   -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $Root\backup.ps1") | Out-Null
 Ok 'Backups go to C:\romva\backups (full every Sunday, the changes every other night).'
-} else {
-Say '8/9 Nightly backup (3 AM, keeps 14 days)'
-$backup = @(
-  "& '$PgBin\pg_dump.exe' '$DbUrl' -Fc -f ('$Root\backups\romva-' + (Get-Date -Format yyyy-MM-dd) + '.dump')",
-  "Get-ChildItem '$Root\backups\*.dump' | Where-Object LastWriteTime -lt (Get-Date).AddDays(-14) | Remove-Item"
-)
-Set-Content -Path "$Root\backup.ps1" -Value $backup -Encoding ascii
-icacls "$Root\backup.ps1" /inheritance:r /grant:r 'Administrators:F' 'SYSTEM:F' | Out-Null
-Register-ScheduledTask -TaskName 'romva backup' -User 'SYSTEM' -RunLevel Highest -Force `
-  -Trigger (New-ScheduledTaskTrigger -Daily -At 3am) `
-  -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $Root\backup.ps1") | Out-Null
-Ok 'Backups go to C:\romva\backups every night.'
-}
 
 # ---------------------------------------------------------------- 9. update file
 Say '9/9 Writing C:\romva\update.bat (for later updates)'
-$update = @(
-  '@echo off',
-  'rem Gets the newest code, builds it and restarts the server. Run as administrator.',
-  'set COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
-  'cd /d C:\romva\frontend && git pull && call yarn install --immutable && call yarn build || goto :failed',
-  'cd /d C:\romva\backend && git pull && call yarn install --immutable && call yarn build && call yarn prisma:deploy || goto :failed',
-  'nssm restart romva',
-  'echo Updated.',
-  'pause',
-  'exit /b',
-  ':failed',
-  'echo Update FAILED. Send a screenshot of this window.',
-  'pause'
-)
-Set-Content -Path "$Root\update.bat" -Value $update -Encoding ascii
+# It runs the newest code's romva-update.ps1: the code, the database changes AND this server's settings
+# (Caddy, backup), so a later change to them arrives with a normal update. Every update copies it again.
+Copy-Item "$Root\backend\deploy\windows\romva-update.bat" "$Root\update.bat" -Force
 
-# The move kit: everything needed to move romva to another VPS (or keep a copy on your PC).
-if ($OnSupabase) {
-  # The database is in Supabase: the kit carries the settings, the passwords and the kept Resumes.
-  Copy-Item "$Root\backend\deploy\windows\make-move-kit.ps1" "$Root\make-move-kit.ps1" -Force
-  $kitScript = $null
-} else {
-$kitScript = @(
-  "`$kit = '$Root\romva-move-kit'",
-  'New-Item -ItemType Directory -Force -Path $kit | Out-Null',
-  "Write-Host 'Making the move kit: saving the whole database...'",
-  "& '$PgBin\pg_dump.exe' '$DbUrl' -Fc -f `"`$kit\romva.dump`"",
-  'if ($LASTEXITCODE -ne 0) { Write-Host ''FAILED: the database could not be saved.'' -ForegroundColor Red; exit 1 }',
-  "Copy-Item '$Root\backend\.env' `"`$kit\backend.env`" -Force",
-  "Copy-Item '$Root\SECRETS.txt' `"`$kit\SECRETS.txt`" -Force",
-  'Set-Content "$kit\README.txt" -Value @(''romva move kit - made '' + (Get-Date -Format ''yyyy-MM-dd HH:mm''), '''', ''To move romva to a new VPS: copy this whole folder AND romva-vps-setup.bat'', ''to the new VPS, side by side (same folder), then double-click romva-vps-setup.bat.'', '''', ''KEEP THIS FOLDER PRIVATE: it holds your whole database and the secret keys.'')',
-  '$size = [math]::Round((Get-ChildItem $kit | Measure-Object Length -Sum).Sum / 1MB, 1)',
-  'Write-Host "DONE: $kit ($size MB). Copy this folder to your own PC." -ForegroundColor Green',
-  'Start-Process explorer.exe $kit'
-)
-Set-Content -Path "$Root\make-move-kit.ps1" -Value $kitScript -Encoding ascii
-}
+# The move kit: everything needed to move romva to another VPS (or keep a copy on your PC). The same
+# for a database in Supabase or on this VPS (make-move-kit.ps1 reads the database link from .env).
+Copy-Item "$Root\backend\deploy\windows\make-move-kit.ps1" "$Root\make-move-kit.ps1" -Force
 icacls "$Root\make-move-kit.ps1" /inheritance:r /grant:r 'Administrators:F' 'SYSTEM:F' | Out-Null
-$kitPs1 = if ($OnSupabase) { "$Root\backend\deploy\windows\make-move-kit.ps1" } else { "$Root\make-move-kit.ps1" }
+$kitPs1 = "$Root\backend\deploy\windows\make-move-kit.ps1"
 Set-Content -Path "$Root\make-move-kit.bat" -Encoding ascii -Value @(
   '@echo off',
-  'rem Saves everything a new VPS needs (on Supabase: one zip in C:\romva). Run as administrator.',
+  'rem Saves everything a new VPS needs: one zip in C:\romva. Run as administrator.',
   "powershell -NoProfile -ExecutionPolicy Bypass -File $kitPs1",
   'pause'
 )

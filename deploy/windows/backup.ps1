@@ -1,5 +1,5 @@
-# romva backup for a server on Supabase. Copied to C:\romva\backup.ps1 by
-# romva-move-to-supabase.bat (and by romva-vps-setup.bat on a Supabase server);
+# romva backup, for a database in Supabase or on this VPS. Copied to C:\romva\backup.ps1 by
+# romva-vps-setup.bat, romva-move-to-supabase.bat and romva-move-to-local.bat;
 # the "romva backup" task runs it every night at 3 AM.
 #
 # Sunday (or no full backup yet): the whole database -> full-<UTC time>.dump (the newest 8 are kept).

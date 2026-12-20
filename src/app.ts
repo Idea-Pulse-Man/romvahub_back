@@ -43,6 +43,8 @@ import { mailRouter } from './mail/mail.routes.js';
 import { telegramRouter } from './telegram/telegram.routes.js';
 import { upworkRouter } from './upwork/upwork.routes.js';
 import { signalhireRouter } from './upwork/signalhire-callback.js';
+import { mailImagesRouter } from './upwork/mail-images.js';
+import { heroRouter } from './upwork/mail-website.js';
 import { adminKeysRouter, meKeysRouter } from './keys/keys.routes.js';
 
 // helmet's `exports` map carries no "types" condition, so a toolchain that
@@ -141,6 +143,9 @@ export function createApp(): Express {
   api.use('/telegram', telegramRouter);
   // SignalHire's answers come with no sign-in (each to its own random address): before the area's sign-in check.
   api.use('/upwork/signalhire', signalhireRouter);
+  // Email pictures (PLAN.md §4): a reader's mail app fetches them with no sign-in.
+  api.use('/upwork/mail-images/hero', heroRouter);
+  api.use('/upwork/mail-images', mailImagesRouter);
   api.use('/upwork', upworkRouter);
   api.use('/me', meKeysRouter);
   api.use('/admin/keys', adminKeysRouter);
@@ -152,6 +157,9 @@ export function createApp(): Express {
   // single-page app; its router takes it from there.
   if (env.FRONTEND_DIR) {
     const frontendDir = path.resolve(env.FRONTEND_DIR);
+    // The build's /assets files have their content's hash in their names: a browser keeps them a year (a new
+    // build has new names; index.html, never cached, points to them). A missing one is a 404, not the page.
+    app.use('/assets', express.static(path.join(frontendDir, 'assets'), { index: false, immutable: true, maxAge: '1y', fallthrough: false }));
     app.use(express.static(frontendDir, { index: false }));
     app.get(/^\/(?!api\/|api$|docs|health$|openapi\.json$).*/, (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');

@@ -22,6 +22,7 @@ import { searchHooks } from '../upwork/contact.service.js';
 import { problemHooks } from '../upwork/problems.js';
 import { CONTACT_SERVICES, isLow, keyHooks } from '../upwork/service-keys.js';
 import { tokenHooks } from '../upwork/upwork-tokens.js';
+import { pageHooks } from '../upwork/page-check.js';
 import { jobHooks } from '../upwork/upwork.service.js';
 import { watchHooks } from '../upwork/watch.js';
 import { easternTime, offSwitches } from './alerts.js';
@@ -246,6 +247,12 @@ watchHooks.stopped = async ({ userId, reason }) => {
 
 tokenHooks.signedOut = async ({ userId, reason }) => {
   await sendUpwork(userId, 'betaU', `betaU signed out: ${short(reason, 100)}`);
+};
+
+/** PLAN.md §3 D: "Upwork changed its page?" to every active Super Admin (their Upwork Telegram, the betaU alerts). */
+pageHooks.alert = async (line) => {
+  const admins = await prisma.user.findMany({ where: { superAdmin: true, status: 'ACTIVE' }, select: { id: true } });
+  for (const admin of admins) await sendUpwork(admin.id, 'betaU', line);
 };
 
 /** A problem with an AI or a key: sent once (`problemsSent`), until it works again. */

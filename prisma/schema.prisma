@@ -133,6 +133,9 @@ model User {
   /// An area admin who may see, manage and use the API keys of the users of their
   /// area(s) (`keys/key-access.ts`). Off by default; only the Super Admin turns it on.
   canControlKeys Boolean         @default(false)
+  /// Pages still being built that an admin turned on for this account (`auth/pages.ts`), e.g. `htmlStyle`
+  /// (a job's HTML Style tab). Not listed: the page is hidden and its API refused. Default: none.
+  pageAccess   String[]          @default([])
   /// The AI romva's Resumes, cover letters and answers use for this user (Remote):
   /// openai, gemini, anthropic or deepseek. Null: the server's AI Settings.
   remoteAi     String?
@@ -179,6 +182,14 @@ model User {
   /// The mailboxes this user sends proposals from, and their HTML styles (PLAN.md §1, phase 2).
   upworkMailboxes       UpworkMailbox[]
   upworkMailStyles      UpworkMailStyle[]
+  /// Proposal emails betaU sends from the mail signed in in this user's browser (PLAN.md §1, phase 3).
+  upworkMailTasks       UpworkMailTask[]
+  /// PLAN.md §4 (2026-12-19): brand styles, pictures for emails, mail AI runs, Compose drafts and their queue.
+  upworkBrandStyles     UpworkBrandStyle[]
+  upworkMailImages      UpworkMailImage[]
+  upworkMailAi          UpworkMailAi[]
+  upworkMailDrafts      UpworkMailDraft[]
+  upworkMailQueue       UpworkMailQueue[]
 
   @@map("users")
 }
@@ -190,9 +201,11 @@ model UpworkMailbox {
   id         String    @id @default(uuid()) @db.Uuid
   userId     String    @db.Uuid
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  /// `smtp` (an app password) or `outlook` (Microsoft Graph).
+  /// `smtp` (an app password), `outlook` (Microsoft Graph) or `browser` (betaU sends from the mail signed in in the
+  /// browser, phase 3: no secret).
   kind       String
-  /// gmail, yahoo, icloud, zoho, other (smtp) or outlook.
+  /// gmail, yahoo, icloud, zoho, other (smtp); outlook; or, for `browser`, gmail, outlook (outlook.live.com) or
+  /// office (Outlook for work or school, outlook.office.com).
   provider   String
   address    String
   /// The name Microsoft gives the account (Outlook); emails go out under the bidder's name when there is one.
@@ -201,7 +214,7 @@ model UpworkMailbox {
   smtpPort   Int?
   /// TLS from the start (port 465); false: STARTTLS (port 587).
   smtpSecure Boolean?
-  /// The app password (smtp) or the refresh token (outlook), encrypted.
+  /// The app password (smtp) or the refresh token (outlook), encrypted; "" for `browser`.
   secret     String
   /// The ★ mailbox: used when this browser has none of its own and the profile none last used.
   isDefault  Boolean   @default(false)
@@ -211,6 +224,7 @@ model UpworkMailbox {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   sent       UpworkMailSent[]
+  tasks      UpworkMailTask[]
 
   @@unique([userId, kind, address])
   @@index([userId])
@@ -234,18 +248,185 @@ model UpworkMailStyle {
 /// A proposal Apply emailed: from which mailbox, to whom, the subject and when.
 model UpworkMailSent {
   id          String         @id @default(uuid()) @db.Uuid
-  jobUserId   String         @db.Uuid
-  jobUser     UpworkJobUser  @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  /// Null (PLAN.md §4 phase 2): sent from Compose, for no job.
+  jobUserId   String?         @db.Uuid
+  jobUser     UpworkJobUser?  @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  /// Compose: the draft it was sent from.
+  draftId     String?         @db.Uuid
   mailboxId   String?        @db.Uuid
   mailbox     UpworkMailbox? @relation(fields: [mailboxId], references: [id], onDelete: SetNull)
   fromAddress String
   toAddress   String
   subject     String
   messageId   String?
+  /// `proposal` (Apply) or `followup` (Follow up, 2026-12-20).
+  kind        String         @default("proposal")
+  /// Who bid, as the email went out (2026-12-20): a follow-up goes out as the same bidder, from the same mailbox.
+  bidderName    String?
+  bidderCountry String?
   sentAt      DateTime       @default(now())
 
   @@index([jobUserId, sentAt(sort: Desc)])
+  @@index([mailboxId, sentAt])
   @@map("upwork_mail_sent")
+}
+
+/// A brand style (PLAN.md §4, 2026-12-19): the look every email style and the AI follow.
+model UpworkBrandStyle {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  /// { main, accent, bg, text, soft } as #rrggbb.
+  colors      Json
+  /// An email-safe font stack ("Arial, Helvetica, sans-serif").
+  font        String
+  /// round | square | pill
+  buttonShape String   @default("round")
+  /// left | center | banner
+  header      String   @default("left")
+  logoUrl     String?
+  website     String?
+  bookingUrl  String?
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId])
+  @@map("upwork_brand_styles")
+}
+
+/// A picture an email shows (an upload, or a reference work's share image / screenshot), served at a public link.
+model UpworkMailImage {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contentType String
+  data        Bytes
+  width       Int
+  height      Int
+  /// The page it was taken from (null: uploaded); reused for 30 days.
+  sourceUrl   String?
+  createdAt   DateTime @default(now())
+
+  @@index([userId, sourceUrl])
+  @@map("upwork_mail_images")
+}
+
+/// A mail AI run that is no proposal step: a brand style, one block, Compose's words or designs.
+model UpworkMailAi {
+  /// The betaU task's id too, when asked in the window.
+  id        String   @id @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// brand | block | compose | design
+  purpose   String
+  /// waiting | working | done | failed
+  status    String   @default("working")
+  result    String?
+  message   String?
+  site      String
+  via       String
+  model     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@map("upwork_mail_ai")
+}
+
+/// A Compose email (PLAN.md §4 phase 2): to anyone, not a proposal.
+model UpworkMailDraft {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// [{ email, name }]
+  to         Json
+  /// intro | followup | thanks | other
+  purpose    String   @default("intro")
+  brief      String   @default("")
+  subject    String   @default("")
+  text       String   @default("")
+  /// The AI's or the hand-edited HTML (null: romva fills the style).
+  html       String?
+  styleKey   String?
+  brand      String?
+  /// romva | free | edit
+  by         String   @default("romva")
+  /// The AI runs: the words, and the designs.
+  wordsAiId  String?  @db.Uuid
+  designAiId String?  @db.Uuid
+  designs    Json?
+  /// Follow up: the job it follows.
+  jobUserId  String?  @db.Uuid
+  usePortfolio Boolean @default(true)
+  /// draft | sending | sent
+  status     String   @default("draft")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  queue      UpworkMailQueue[]
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@map("upwork_mail_drafts")
+}
+
+/// One Compose email to one person, sent in turn with a pause and the mailbox's daily limit.
+model UpworkMailQueue {
+  id        String          @id @default(uuid()) @db.Uuid
+  userId    String          @db.Uuid
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  draftId   String          @db.Uuid
+  draft     UpworkMailDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
+  mailboxId String          @db.Uuid
+  toEmail   String
+  toName    String?
+  subject   String
+  html      String
+  text      String
+  /// waiting | sent | failed
+  status    String          @default("waiting")
+  message   String?
+  sendAfter DateTime        @default(now())
+  sentAt    DateTime?
+  createdAt DateTime        @default(now())
+
+  @@index([status, sendAfter])
+  @@index([draftId])
+  @@map("upwork_mail_queue")
+}
+
+/// A proposal email (or a mailbox's Test) betaU sends from the mail signed in in the user's browser: Gmail or
+/// Outlook on the web (PLAN.md §1 phase 3). The romva page hands betaU only its id; betaU reads it with its token,
+/// takes it once, sends it and says how it went.
+model UpworkMailTask {
+  id          String         @id @default(uuid()) @db.Uuid
+  userId      String         @db.Uuid
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The job's proposal it sends (null: a mailbox's Test).
+  jobUserId   String?        @db.Uuid
+  jobUser     UpworkJobUser? @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  mailboxId   String?        @db.Uuid
+  mailbox     UpworkMailbox? @relation(fields: [mailboxId], references: [id], onDelete: SetNull)
+  /// gmail, outlook (outlook.live.com) or office (outlook.office.com).
+  provider    String
+  fromAddress String
+  toAddress   String
+  subject     String
+  html        String
+  text        String
+  /// `proposal` or `followup` (2026-12-20): kept in the job's sent list as that.
+  kind        String         @default("proposal")
+  /// `waiting` (for betaU), `sending` (betaU took it), `sent` or `failed`.
+  status      String         @default("waiting")
+  message     String?
+  takenAt     DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime       @default(now())
+
+  @@index([userId, status])
+  @@index([jobUserId, createdAt(sort: Desc)])
+  @@map("upwork_mail_tasks")
 }
 
 /// One Upwork job (the betaU extension scrapes it), saved once and shared by
@@ -308,6 +489,13 @@ model UpworkJob {
   /// betaU 2.3.1+: the freelancers' reviews of the client, one per job, the only reviews "Copy reviews"
   /// gives (the user, 12-10). Null: none read (the copy then comes from clientReviewText).
   freelancerReviewText  String?
+  /// betaU 2.6.0+ (PLAN.md §3 B): the client's recent history with the "To freelancer:" parts, for romva's rules
+  /// (`client-rules.ts`) when they read the job again. Not shown.
+  clientHistory         String?
+  /// Which rules version read the client (null: betaU's own rules, before 2026-12-18), and what they read
+  /// ({ clientName, clientNames, clientCompany }): newer rules replace only values still equal to it.
+  rulesVersion          Int?
+  rulesFacts            Json?
   /// betaU 1.8.5+: the screening questions Upwork asks with a proposal ("Describe your recent
   /// experience with…"), in order. Null: not read yet; []: the job asks none. Proposal step 2 answers them.
   screeningQuestions    Json?
@@ -360,6 +548,7 @@ model UpworkJob {
   @@index([clientUpworkId])
   @@index([clientId])
   @@index([createdAt])
+  @@index([rulesVersion])
   @@map("upwork_jobs")
 }
 
@@ -495,15 +684,35 @@ model UpworkJobUser {
   /// The bidder this proposal goes out as (2026-12-17, PLAN.md §1): the name and country on the Proposal tab.
   proposalBidderName    String?
   proposalBidderCountry String?
+  /// The bidder's postal address (2026-12-19), beside the name and country: the email footer's address.
+  proposalBidderAddress String?
+  /// The emails Apply sends to, picked on its ▾ (2026-12-19; a list; null: romva's pick, the right person's emails).
+  proposalMailTo        Json?
+  /// "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends (null: none).
+  proposalApplyAfter    String?
   /// This job's own system prompts ({ "1": "…" }, the card's ✎): over the user's custom and the default system prompt.
   proposalPrompts       Json?
   /// The HTML style of this job's email (a built-in key like "us-cold", or one of the user's style ids; null: the
   /// user's default), and who makes the HTML: "romva" (fills the style, free; null) or "ai" (step 5's row).
   proposalStyle         String?
+  /// "ai" (layout only), "website" (website design in the style), "free" (the AI designs it all); null: romva.
   proposalHtmlBy        String?
+  /// PLAN.md §4 (2026-12-19): this job's brand style (a brand style id or "theme:<key>"; null: the user's ★ one).
+  proposalBrand         String?
+  /// The email edited by hand in the edit tools (no footer: romva adds it), and what it was made from (hash).
+  proposalHtmlEdit      String?
+  proposalHtmlEditHash  String?
+  /// Free design: which of the AI's designs is used (0-based; null: the first).
+  proposalDesign        Int?
+  /// The pictures the email shows: { refs: bool, portfolio: bool } (left out: both on).
+  proposalMailPictures  Json?
+  /// The follow-up email being written (2026-12-20); cleared when it is sent.
+  proposalFollowUp String?
   proposalSteps  UpworkProposalStep[]
   /// The proposal emails Apply sent for this job.
   mailSent       UpworkMailSent[]
+  /// Its emails betaU sends (or sent) from the mail signed in in the browser (phase 3).
+  mailTasks      UpworkMailTask[]
 
   /// When this user saved it.
   createdAt DateTime @default(now())
@@ -527,8 +736,9 @@ model UpworkAiTask {
   /// Who asked: betaU must be signed in as this user.
   userId     String    @db.Uuid
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  jobId      String    @db.Uuid
-  job        UpworkJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  /// Null (PLAN.md §4): a mail AI run (`upwork_mail_ai`) that belongs to no job (brand style, a block, Compose).
+  jobId      String?    @db.Uuid
+  job        UpworkJob? @relation(fields: [jobId], references: [id], onDelete: Cascade)
   /// `linkedin`, `contact` (for `personId`, else the company's contact), or `proposal` (for `step`).
   kind       String
   /// `proposal`: the step (1–4) of this user's proposal for the job.
@@ -630,9 +840,14 @@ model UpworkStudyCase {
   /// Who saved the job, and the betaU version whose rules missed.
   userId       String?   @db.Uuid
   betaUVersion String?
-  /// What the facts are checked against: the job's title and description.
+  /// romva's rules version that missed (PLAN.md §3 B, 2026-12-18); null: betaU's rules did.
+  rulesVersion Int?
+  /// The job's title. The facts are checked against it, the description, the About box and the reviews.
   title        String
-  description  String
+  /// Only cases saved before 2026-12-18 keep the whole description; new ones keep `parts`.
+  description  String?
+  /// A little part of the text around each missed fact: [{ fact, where, text }] (the user, 2026-12-18).
+  parts        Json      @default("[]")
   /// What betaU's rules found: { clientName, clientCompany, website }.
   rules        Json
   /// What the AI found: { name, company, website, people: [{ name, title, role }] }.
@@ -752,8 +967,13 @@ model UpworkUserSettings {
   /// in every footer, the addresses never to email again, the ★ HTML style for new jobs, the last mailbox used.
   mailAddress       String?
   mailOptOut        String?
+  /// The "click here" unsubscribe link at the end (2026-12-19): on, the footer's last line is a mailto link to the
+  /// sending mailbox instead of the "no more emails" line.
+  mailUnsubscribeLink Boolean    @default(true)
   noMoreEmails      Json?
   mailStyleDefault  String?
+  /// Compose (PLAN.md §4 phase 2): emails a mailbox sends a day at most.
+  mailDailyLimit    Int          @default(50)
   lastMailboxId     String?      @db.Uuid
   /// The user's own projects for proposal step 1: [{ title, link, description, skills }].
   portfolio         Json?
@@ -833,6 +1053,8 @@ model UpworkToken {
   watchAlertAt  DateTime?
   /// When "betaU signed out" (this token was refused) went to Telegram.
   signedOutAlertAt DateTime?
+  /// The betaU copy last used with this token (PLAN.md §3 C): `upwork_betau_copies.id`, from its romva-copy.json.
+  copyId           String?   @db.Uuid
 
   @@index([userId])
   @@map("upwork_tokens")
@@ -1857,6 +2079,10 @@ model ServerSettings {
   /// secret is encrypted (`crypto/secret-box.ts`).
   microsoftClientId     String?
   microsoftClientSecret String?
+  /// Gmail sign-in (2026-12-19): the Google app (OAuth client) Upwork users' Gmail mailboxes send through (My
+  /// profile → Mail, admins). Null: GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET. The secret is encrypted.
+  googleClientId        String?
+  googleClientSecret    String?
 
   /// The weekly backup (and the nightly changes): include the Upwork jobs.
   /// Off by default: then `upwork_jobs` is left out (its table, not its rows, is kept).
@@ -2070,4 +2296,30 @@ model TextTranslation {
   createdAt DateTime @default(now())
 
   @@map("text_translations")
+}
+
+/// betaU as an Upwork Admin uploaded it (PLAN.md §3 C, 2026-12-18): only the extension's own files (a .git,
+/// tests and notes are left out on upload). Upwork users download the newest from romva; the last 5 are kept.
+model UpworkBetauBuild {
+  id           String   @id @default(uuid()) @db.Uuid
+  version      String
+  size         Int
+  zip          Bytes
+  uploadedById String?  @db.Uuid
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("upwork_betau_builds")
+}
+
+/// Each download of betaU: the copy carries this id (romva-copy.json), betaU says it with every call, so a
+/// copy used with another user's token shows whose copy it was (the Tokens page).
+model UpworkBetauCopy {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  version   String
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("upwork_betau_copies")
 }

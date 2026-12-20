@@ -11,8 +11,10 @@ import { capOf, routeFor } from '../src/upwork/methods.js';
 import { problemHooks } from '../src/upwork/problems.js';
 import {
   ANSWER_FORMAT,
+  BIDDER_FORMAT,
   CLIENT_FORMAT,
   KEEP_TITLE,
+  NO_BIDDER_FORMAT,
   PROPOSAL_ONLY,
   TITLE_FORMAT,
   splitTitle,
@@ -157,20 +159,23 @@ describe('the proposal’s words (no AI)', () => {
     // A sign-off at the end: kept, else "Best Regards" before the screening answers.
     expect(withSignOff('Hi.\n\nWarm regards from')).toBe('Hi.\n\nWarm regards from');
     expect(withSignOff('Hi.\n\n### Screening questions\nQ1: Why?\nBecause.')).toBe('Hi.\n\nBest Regards\n\n### Screening questions\nQ1: Why?\nBecause.');
+    // 2026-12-18: signed with the bidder; a name from the job goes, and so does a second "Best Regards"; the client's stays.
+    const acian = { bidder: 'Acian', client: 'Sarah Lee' };
+    expect(withSignOff('Hi.\n\nBest Regards,\nLoieto\n\nBest Regards', acian)).toBe('Hi.\n\nBest Regards,\nAcian');
+    expect(withSignOff('Hi.\n\nWarm regards from', acian)).toBe('Hi.\n\nWarm regards from Acian');
+    expect(withSignOff('Hi.\n\nThanks, Sarah!\n\nP.S. I can start today.', acian)).toBe('Hi.\n\nThanks, Sarah!\nAcian\n\nP.S. I can start today.');
+    expect(withSignOff('Hi.', acian)).toBe('Hi.\n\nBest Regards,\nAcian');
   });
 
-  it('the free check finds contact info, other links, placeholders, AI words, em dashes, repeats and caps', () => {
+  it('the free check finds contact info, placeholders, AI words, em dashes, repeats and caps; never links', () => {
     const text =
       'Hi Justin. I can delve into this — fast. Email me at jane@example.com or call +1 404 555 0100. ' +
-      'See https://github.com/jane/dash and https://evil.example.com. I will finish in X days [Your name]. ' +
+      'See https://github.com/jane/dash and https://other.example.com. I will finish in X days [Your name]. ' +
       'I can start on your dashboard today. I can start on your dashboard today. THIS IS URGENT NOW.';
-    const check = proposalCheck(text, ['https://github.com/jane/dash']);
+    const check = proposalCheck(text);
     const kinds = check.issues.map((issue) => issue.kind);
-    expect(kinds).toEqual(expect.arrayContaining(['contact', 'link', 'placeholder', 'ai', 'dash', 'repeat', 'caps']));
-    const link = check.issues.find((issue) => issue.kind === 'link')!;
-    expect(link.count).toBe(1);
-    const [from, to] = link.ranges[0]!;
-    expect(text.slice(from, to)).toContain('evil.example.com');
+    expect(kinds).toEqual(expect.arrayContaining(['contact', 'placeholder', 'ai', 'dash', 'repeat', 'caps']));
+    expect(check.issues.map((issue) => issue.label).join()).not.toMatch(/link|portfolio/i);
     expect(check.limit).toBe(5000);
     expect(proposalCheck('A clean short proposal about the dashboard.').issues).toEqual([]);
   });
@@ -181,8 +186,12 @@ describe('the proposal’s words (no AI)', () => {
     const job = { ...JOB, title: 'Dating app', description: 'Build a Christian dating app.', skills: ['Flutter'] };
     const links = 'https://www.arkdating.app/\nhttps://play.google.com/store/apps/details?id=app.ark.dating';
     const client = { name: 'Justin', location: 'Atlanta, United States' };
-    const question = proposalQuestion(2, 'Write it.', { job, reference: links, client });
-    expect(question.startsWith(`Write it.\n\nJD: Build a Christian dating app.\n\nClient info: Justin, Atlanta, United States\n\nPast project:\n${links}\n\n`)).toBe(true);
+    const bidder = { name: 'Acian', country: 'Philippines' };
+    const question = proposalQuestion(2, 'Write it.', { job, reference: links, client, bidder });
+    expect(
+      question.startsWith(`Write it.\n\nJD: Build a Christian dating app.\n\nClient info: Justin, Atlanta, United States\n\nBidder: Acian, Philippines\n\nPast project:\n${links}\n\n`),
+    ).toBe(true);
+    expect(question).toContain(BIDDER_FORMAT);
     expect(question).toContain(TITLE_FORMAT);
     expect(question.endsWith(ANSWER_FORMAT)).toBe(true);
     // Nothing else: no job title, skills or screening questions.
@@ -193,12 +202,17 @@ describe('the proposal’s words (no AI)', () => {
     const alone = proposalQuestion(2, 'Write it.', { job, reference: null, client: null });
     expect(alone).toContain('Client info: name not known, location not known');
     expect(alone).not.toContain('Past project');
+    expect(alone).not.toContain('Bidder:');
+    expect(alone).toContain(NO_BIDDER_FORMAT);
   });
 
   it('steps 2–4 answer with a title on the first line; steps 3–4 get it with the text', () => {
     expect(splitTitle('Title: Fix your GPS routing\n\nHi Sarah,\nBody.')).toEqual({ subject: 'Fix your GPS routing', text: 'Hi Sarah,\nBody.' });
     expect(splitTitle('**Subject:** "A dashboard in 2 weeks"\nHi.')).toEqual({ subject: 'A dashboard in 2 weeks', text: 'Hi.' });
     expect(splitTitle('Hi Sarah, no title here.')).toEqual({ subject: null, text: 'Hi Sarah, no title here.' });
+    // 2026-12-18: ChatGPT's "Writing" box label above the title.
+    expect(splitTitle(proposalResult('===BEGIN===\nWriting\n\nTitle: Search & ML\n\nHi team,\nBody.\n===END==='))).toEqual({ subject: 'Search & ML', text: 'Hi team,\nBody.' });
+    expect(splitTitle('Email draft\n\nTitle: Search & ML\n\nHi.')).toEqual({ subject: 'Search & ML', text: 'Hi.' });
     const three = proposalQuestion(3, 'Rewrite.', { job: JOB, before: 'Draft.', beforeSubject: 'Fix your GPS routing' });
     expect(three).toContain('### The title\nFix your GPS routing\n\n### The proposal\nDraft.');
     expect(three).toContain(KEEP_TITLE);
@@ -232,7 +246,7 @@ describe('the proposal’s words (no AI)', () => {
     const question = proposalQuestion(2, rule, { job, reference: links });
     expect(question).toBe(
       `${rule}\n\nJD: Build a Christian dating app.\n\nClient info: name not known, location not known\n\nPast project:\n${links}\n\n` +
-        `${CLIENT_FORMAT}\n\n${PROPOSAL_ONLY}\n\n${TITLE_FORMAT}\n\n${ANSWER_FORMAT}`,
+        `${CLIENT_FORMAT}\n\n${NO_BIDDER_FORMAT}\n\n${PROPOSAL_ONLY}\n\n${TITLE_FORMAT}\n\n${ANSWER_FORMAT}`,
     );
     expect(proposalQuestion(2, rule, { job, reference: null })).not.toContain('\n\nPast project:');
 
@@ -835,11 +849,19 @@ describe('the Proposal tab', () => {
     // The bidder: kept on the job and first in the user's list; × takes a name out.
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland' }).expect(200);
     seen = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Maria Lopez', country: 'Spain' }).expect(200)).body;
-    expect(seen.bidder).toEqual({ name: 'Maria Lopez', country: 'Spain' });
+    expect(seen.bidder).toEqual({ name: 'Maria Lopez', country: 'Spain', address: null });
     expect(seen.bidders).toEqual([
-      { name: 'Maria Lopez', country: 'Spain' },
-      { name: 'Alex Smith', country: 'Poland' },
+      { name: 'Maria Lopez', country: 'Spain', address: null },
+      { name: 'Alex Smith', country: 'Poland', address: null },
     ]);
-    expect((await user.agent.delete('/api/upwork/me/bidders').query({ name: 'alex smith' }).expect(200)).body.bidders).toEqual([{ name: 'Maria Lopez', country: 'Spain' }]);
+    expect((await user.agent.delete('/api/upwork/me/bidders').query({ name: 'alex smith' }).expect(200)).body.bidders).toEqual([{ name: 'Maria Lopez', country: 'Spain', address: null }]);
+
+    // The bidder signs (2026-12-18): step 2 is out of date; run again, a name from the job becomes the bidder's.
+    expect(seen.steps[1].staleWhy).toContain('the bidder changed');
+    replies.push('===BEGIN===\nTitle: T\n\nHi Justin, …\n\nBest Regards,\nLoieto\n===END===');
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(200);
+    await settle(id);
+    expect(asked[3]!.turns[0]!.text).toContain('\n\nBidder: Maria Lopez, Spain\n\n');
+    expect((await proposalOf(id)).steps[1]).toMatchObject({ text: 'Hi Justin, …\n\nBest Regards,\nMaria Lopez', outOfDate: false });
   });
 });

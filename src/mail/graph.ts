@@ -195,7 +195,12 @@ export async function sendMail(accessToken: string, mail: { to: string; subject:
       message: {
         subject: mail.subject,
         body: { contentType: 'HTML', content: mail.html },
-        toRecipients: [{ emailAddress: { address: mail.to } }],
+        // "a@x.com, b@y.com": one email to several people (2026-12-19).
+        toRecipients: mail.to
+          .split(/[,;]/)
+          .map((address) => address.trim())
+          .filter(Boolean)
+          .map((address) => ({ emailAddress: { address } })),
       },
       saveToSentItems: true,
     },

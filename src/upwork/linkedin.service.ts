@@ -531,6 +531,7 @@ export async function quickFindQuestion(
   userId: string,
   job: UpworkJobInput,
 ): Promise<{ ask: QuickFindAsk | null; why: string | null; backup?: QuickFindBackup }> {
+  noteAsked(userId, job.upworkId);
   const plan = await quickFindPlan(userId, job);
   if (plan.why) return { ask: null, why: plan.why };
   const { route, question } = plan;
@@ -545,6 +546,27 @@ async function backupOf(userId: string, main: Route): Promise<QuickFindBackup | 
   if (route.via === 'api' && withKey(route)) return { site: route.site, via: 'key' };
   if (route.site === main.site) return null;
   return { site: route.site, via: 'window', level: 'light', choice: route.window };
+}
+
+/**
+ * The jobs each user's betaU asked romva about before a save (the question, or a run with a key), for an
+ * hour (PLAN.md §3 A.2): "nobody found" (`POST /quick-find/nobody`) counts only for one of them, so a
+ * token can't mark any client it likes as searched for everybody. In memory: after a restart, a skip
+ * that comes in is simply not noted.
+ */
+const asked = new Map<string, number>();
+const ASKED_MS = 60 * 60_000;
+
+export function noteAsked(userId: string, upworkId: string): void {
+  const now = Date.now();
+  if (asked.size > 20_000) for (const [key, at] of asked) if (now - at > ASKED_MS) asked.delete(key);
+  asked.set(`${userId} ${upworkId}`, now);
+}
+
+/** This user's betaU asked romva about this job in the last hour. */
+export function askedAbout(userId: string, upworkId: string): boolean {
+  const at = asked.get(`${userId} ${upworkId}`);
+  return at !== undefined && Date.now() - at <= ASKED_MS;
 }
 
 type QuickFindPlan =
@@ -615,6 +637,7 @@ export async function startQuickFindRun(
 ): Promise<{ run: { id: string; site: AiSite } | null; why: string | null }> {
   const now = Date.now();
   for (const [id, run] of runs) if (now - run.at > RUN_KEEP_MS) runs.delete(id);
+  noteAsked(userId, job.upworkId);
   let plan = await quickFindPlan(userId, job);
   if (backup) {
     // betaU 2.1.0: the quick find's own AI (in betaU's window) is busy: the backup's key asks.

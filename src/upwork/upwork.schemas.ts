@@ -90,7 +90,22 @@ export const UpworkJobInputSchema = z.object({
   context: z
     // betaU 2.3.1+: freelancerReviews = the freelancers' reviews of the client ("Copy reviews").
     // clientReviews (2.2.0–2.3.0: the client's own reviews of their freelancers) is taken and not kept.
-    .object({ about: text(3_000), reviews: text(10_000), freelancerReviews: text(10_000), clientReviews: text(10_000) })
+    .object({
+      about: text(3_000),
+      reviews: text(10_000),
+      freelancerReviews: text(10_000),
+      clientReviews: text(10_000),
+      /**
+       * betaU 2.6.0+ (PLAN.md §3 B): the client's recent history as the page shows it, WITH the "To freelancer:"
+       * parts (their names are left out of the client's), for romva's rules (`client-rules.ts`); or the same
+       * from Upwork's own data (the Upwork API refresh), each job's review of the client and its freelancer.
+       */
+      history: text(15_000),
+      historyItems: z
+        .array(z.object({ review: text(3_000), freelancer: text(100) }))
+        .max(30)
+        .nullish(),
+    })
     .nullish(),
   /**
    * betaU 1.5.0+: the quick find it asked before saving (`POST /quick-find/question`):
@@ -112,7 +127,15 @@ export const SaveUpworkJobsSchema = z.object({
 });
 
 /** betaU, before it saves a job: what to ask the quick-find AI about it, if anything. */
-export const QuickFindQuestionSchema = z.object({ job: UpworkJobInputSchema });
+/**
+ * betaU 2.6.0+ (PLAN.md §3 B) asks before every save, the quick find on or off: `source` (a watch's job may be
+ * skipped) and its dashboard's "Hide clients known only by their country" (`knownClients`, on when left out).
+ */
+export const QuickFindQuestionSchema = z.object({
+  job: UpworkJobInputSchema,
+  source: z.enum(['page', 'watch']).optional(),
+  knownClients: z.boolean().optional(),
+});
 /** betaU 2.1.0+: `backup` asks with the key on the quick find's backup (its own AI was busy with another job). */
 export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: z.boolean().optional() });
 /** betaU 2.3.0+: a watch's job skipped because the quick find (`site`) found nothing about its client. */
@@ -348,7 +371,7 @@ export const MethodsSchema = z.partialRecord(
 /** The four proposal prompts; null or "": back to the default. Step 2's default, the proposal rule, is long (2026-12-11). */
 export const PromptsSchema = z.partialRecord(
   // The four steps' system prompts, and the HTML email's (2026-12-17).
-  z.enum(['1', '2', '3', '4', 'html']),
+  z.enum(['1', '2', '3', '4', 'html', 'website', 'followup']),
   z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
 );
 
@@ -366,6 +389,8 @@ export const PortfolioSchema = z.object({
           .refine((value) => value === null || /^https?:\/\/\S+$/i.test(value), 'A link starts with http:// or https://.'),
         description: z.string().trim().max(2000).nullish().transform((value) => value || null),
         skills: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
+        /** PLAN.md §4: a picture for the email's work cards. */
+        image: z.string().trim().max(500).nullish().transform((value) => value || null),
       }),
     )
     .max(50, 'At most 50 projects.'),
@@ -383,14 +408,19 @@ export const GenerateStepSchema = z.object({
 /** A step's text typed by the user, and (steps 2–4) its title, the email subject (left out: it stays). */
 export const StepTextSchema = z.object({ text: z.string().max(20_000), subject: z.string().max(300).nullish() });
 /** Run all (2026-12-17): with reference work (the default) or without. */
-export const RunAllSchema = z.object({ reference: z.boolean().optional() });
+export const RunAllSchema = z.object({ reference: z.boolean().optional(), applyFrom: z.uuid().nullish() });
 /** This job's own system prompt for one step (the card's ✎); null: back to the user's system prompt. */
 export const JobPromptSchema = z.object({
   step: z.number().int().min(1).max(4),
   text: z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
 });
 /** The bidder on a job's Proposal tab: the name (null or empty: none) and the country. */
-export const BidderSchema = z.object({ name: z.string().max(80).nullable(), country: z.string().max(60).nullable() });
+export const BidderSchema = z.object({
+  name: z.string().max(80).nullable(),
+  country: z.string().max(60).nullable(),
+  /** The bidder's postal address (the email footer's; left out: the job keeps the one it has). */
+  address: z.string().max(300).nullish(),
+});
 export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(80) });
 
 // Proposal emails (PLAN.md §1 phase 2, 2026-12-17).
@@ -403,21 +433,99 @@ export const AddMailboxSchema = z.object({
   port: z.number().int().min(1).max(65535).nullish(),
   secure: z.boolean().nullish(),
 });
+/** Phase 3: a mailbox betaU sends from in the browser (Gmail, Outlook.com, Outlook for work or school). */
+export const AddBrowserMailboxSchema = z.object({
+  provider: z.enum(['gmail', 'outlook', 'office']),
+  address: z.string().trim().min(3).max(200),
+});
 export const MailboxParamsSchema = z.object({ mailboxId: z.uuid('Not a valid mailbox id.') });
+/** An email betaU sends from the browser (phase 3). */
+export const MailTaskParamsSchema = z.object({ id: z.uuid('Not a valid email id.') });
+export const MailTaskFailedSchema = z.object({ reason: z.string().max(2000).default('') });
 export const OutlookConnectSchema = z.object({ returnPath: z.string().max(300).optional() });
-/** My profile → Mail: the postal address, the "no more emails" line, the ★ style (left out: it stays). */
+/** My profile → Mail: the postal address, the "no more emails" line, the unsubscribe link on/off, the ★ style (left out: it stays). */
 export const UpworkMailSettingsSchema = z.object({
-  address: z.string().max(300).nullish(),
   optOut: z.string().max(200).nullish(),
+  unsubscribeLink: z.boolean().nullish(),
   defaultStyle: z.string().max(64).nullish(),
+  dailyLimit: z.number().int().min(1).max(2000).nullish(),
 });
 export const NoMoreEmailSchema = z.object({ email: z.string().trim().min(3).max(200) });
 export const MailStyleSchema = z.object({ name: z.string().trim().max(80), html: z.string().min(1).max(STYLE_MAX) });
 export const MailStyleChangeSchema = z.object({ name: z.string().trim().max(80).optional(), html: z.string().min(1).max(STYLE_MAX).optional() });
 export const StyleParamsSchema = z.object({ styleId: z.uuid('Not a valid style id.') });
 /** A job's HTML style (null: the user's ★ one) and who makes the HTML. */
-export const StyleChoiceSchema = z.object({ style: z.string().max(64).nullish(), by: z.enum(['romva', 'ai']).nullish() });
-export const ApplySchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.'), to: z.string().trim().min(3).max(200) });
+export const StyleChoiceSchema = z.object({
+  style: z.string().max(64).nullish(),
+  by: z.enum(['romva', 'ai', 'website', 'free']).nullish(),
+  /** PLAN.md §4: the job's brand style ("theme:<key>" or a brand style id; null: the ★ one). */
+  brand: z.string().max(64).nullish(),
+  pictures: z.object({ refs: z.boolean().optional(), portfolio: z.boolean().optional() }).nullish(),
+  design: z.number().int().min(0).max(2).nullish(),
+});
+
+// ------------------------------------------------------------------ PLAN.md §4: website look, edit tools, brands, Compose
+
+export const GenerateHtmlSchema = z.object({
+  site: z.enum(AI_SITE_VALUES).nullish(),
+  via,
+  keyId: z.uuid().nullish(),
+  mode: z.enum(['ai', 'website', 'free']).nullish(),
+  designs: z.number().int().min(1).max(3).nullish(),
+});
+export const HtmlEditSchema = z.object({ html: z.string().max(600_000).nullish(), keep: z.boolean().optional() });
+const hex = z.string().regex(/^#[0-9a-f]{6}$/i, 'A color is #rrggbb.');
+export const RecolorSchema = z.object({ map: z.record(hex, hex).nullish(), brand: z.string().max(64).nullish() });
+export const TestMailSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.') });
+export const BrandSchema = z.object({
+  name: z.string().trim().max(60).optional(),
+  colors: z.object({ main: hex.optional(), accent: hex.optional(), bg: hex.optional(), text: hex.optional(), soft: hex.optional() }).optional(),
+  font: z.string().trim().max(120).optional(),
+  buttonShape: z.enum(['round', 'square', 'pill']).optional(),
+  header: z.enum(['left', 'center', 'banner']).optional(),
+  logoUrl: z.string().trim().max(500).nullish(),
+  website: z.string().trim().max(500).nullish(),
+  bookingUrl: z.string().trim().max(500).nullish(),
+});
+export const BrandParamsSchema = z.object({ brandId: z.uuid('Not a valid brand style id.') });
+export const BrandStarSchema = z.object({ id: z.uuid().nullable() });
+export const MailImageSchema = z.object({ data: z.string().min(10).max(3_000_000), name: z.string().max(200).nullish() });
+export const MailImageParamsSchema = z.object({ imageId: z.uuid('Not a valid picture id.') });
+export const SitePictureSchema = z.object({ url: z.string().trim().min(4).max(500) });
+const aiRoute = { site: z.enum(AI_SITE_VALUES).nullish(), via, keyId: z.uuid().nullish() };
+export const BrandAiSchema = z.object({ describe: z.string().trim().max(600).nullish(), website: z.string().trim().max(500).nullish(), ...aiRoute });
+export const BlockAiSchema = z.object({ html: z.string().min(1).max(40_000), ask: z.string().trim().min(2).max(500), brand: z.string().max(64).nullish(), ...aiRoute });
+/** Follow up (2026-12-20): its text (typed or the AI's), the AI that writes it, and Send. */
+export const FollowUpTextSchema = z.object({ text: z.string().max(8000).nullable() });
+export const FollowUpAiSchema = z.object({ ...aiRoute });
+export const FollowUpSendSchema = z.object({ text: z.string().max(8000).nullish() });
+export const MailAiParamsSchema = z.object({ aiId: z.uuid('Not a valid AI run id.') });
+export const MailDailyLimitSchema = z.object({ dailyLimit: z.number().int().min(1).max(2000) });
+const recipient = z.object({ email: z.string().trim().min(3).max(200), name: z.string().trim().max(120).nullish() });
+export const DraftSchema = z.object({
+  to: z.array(recipient).max(200).optional(),
+  purpose: z.enum(['intro', 'followup', 'thanks', 'other']).optional(),
+  brief: z.string().max(3000).optional(),
+  subject: z.string().max(300).optional(),
+  text: z.string().max(20_000).optional(),
+  html: z.string().max(600_000).nullish(),
+  styleKey: z.string().max(64).nullish(),
+  brand: z.string().max(64).nullish(),
+  by: z.enum(['romva', 'free', 'edit']).optional(),
+  design: z.number().int().min(0).max(2).optional(),
+  usePortfolio: z.boolean().optional(),
+});
+export const DraftParamsSchema = z.object({ draftId: z.uuid('Not a valid draft id.') });
+export const DraftAiSchema = z.object({ what: z.enum(['words', 'design']), designs: z.number().int().min(1).max(3).nullish(), ...aiRoute });
+export const DraftSendSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.'), test: z.boolean().optional() });
+export const FollowUpSchema = z.object({ jobUserId: z.uuid() });
+export const ApplySchema = z.object({
+  mailboxId: z.uuid('Pick a mailbox to send from.'),
+  /** One email or several (one email to them all); none: who the page shows. */
+  to: z.union([z.string().trim().min(3).max(200), z.array(z.string().trim().min(3).max(200)).max(20)]).nullish(),
+});
+/** The emails picked on Apply's ▾ ([] = romva's pick). */
+export const MailToSchema = z.object({ to: z.array(z.string().trim().max(200)).max(20) });
 /** Step 1: the works (their places in its list, from 1) step 2 writes from. */
 export const ProposalPicksSchema = z.object({ picks: z.array(z.number().int().min(1).max(99)).max(99) });
 export const ProposalNoteSchema = z.object({ note: z.string().max(1000).nullable() });

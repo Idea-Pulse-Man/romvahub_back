@@ -136,6 +136,7 @@ import { blockQuestion, lookOf } from './mail-design.js';
 import { pictureOf } from './site-picture.js';
 import * as cards from './person-cards.js';
 import type { PortfolioItem } from './proposal-text.js';
+import { requirePage } from '../auth/pages.js';
 
 /**
  * The Upwork area (`/api/upwork`), for accounts with Upwork access:
@@ -509,24 +510,24 @@ upworkRouter.get('/jobs/:id/proposal/email', validate({ params: UpworkJobIdParam
   res.json(await proposalMail.getEmail(actor(req), valid.params.id));
 });
 
-upworkRouter.put('/jobs/:id/proposal/style', validate({ params: UpworkJobIdParamsSchema, body: StyleChoiceSchema }), async (req, res) => {
+upworkRouter.put('/jobs/:id/proposal/style', requirePage('htmlStyle'), validate({ params: UpworkJobIdParamsSchema, body: StyleChoiceSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof StyleChoiceSchema>, { id: string }>;
   res.json(await proposalMail.saveStyleChoice(actor(req), valid.params.id, valid.body));
 });
 
-upworkRouter.post('/jobs/:id/proposal/html/generate', validate({ params: UpworkJobIdParamsSchema, body: GenerateHtmlSchema }), async (req, res) => {
+upworkRouter.post('/jobs/:id/proposal/html/generate', requirePage('htmlStyle'), validate({ params: UpworkJobIdParamsSchema, body: GenerateHtmlSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof GenerateHtmlSchema>, { id: string }>;
   const { done: _done, ...view } = await proposalMail.generateHtml(actor(req), valid.params.id, valid.body);
   res.json(view);
 });
 
 // PLAN.md §4 (2026-12-19): the edit tools' Save, colors, and Send test to me.
-upworkRouter.put('/jobs/:id/proposal/html/edit', validate({ params: UpworkJobIdParamsSchema, body: HtmlEditSchema }), async (req, res) => {
+upworkRouter.put('/jobs/:id/proposal/html/edit', requirePage('htmlStyle'), validate({ params: UpworkJobIdParamsSchema, body: HtmlEditSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof HtmlEditSchema>, { id: string }>;
   res.json(await proposalMail.saveHtmlEdit(actor(req), valid.params.id, valid.body));
 });
 
-upworkRouter.post('/jobs/:id/proposal/recolor', validate({ params: UpworkJobIdParamsSchema, body: RecolorSchema }), async (req, res) => {
+upworkRouter.post('/jobs/:id/proposal/recolor', requirePage('htmlStyle'), validate({ params: UpworkJobIdParamsSchema, body: RecolorSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof RecolorSchema>, { id: string }>;
   res.json(await proposalMail.recolorEmail(actor(req), valid.params.id, valid.body));
 });

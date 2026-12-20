@@ -78,7 +78,7 @@ describe('free design, hand edit, brands and Compose', () => {
 
   beforeEach(async () => {
     user = await createUser();
-    await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: 'USER' } });
+    await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: 'USER', pageAccess: ['htmlStyle'] } });
     await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
     sent = [];
     mailSenders.smtpCheck = async () => undefined;

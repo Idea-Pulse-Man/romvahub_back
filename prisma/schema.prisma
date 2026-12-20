@@ -133,6 +133,9 @@ model User {
   /// An area admin who may see, manage and use the API keys of the users of their
   /// area(s) (`keys/key-access.ts`). Off by default; only the Super Admin turns it on.
   canControlKeys Boolean         @default(false)
+  /// Pages still being built that an admin turned on for this account (`auth/pages.ts`), e.g. `htmlStyle`
+  /// (a job's HTML Style tab). Not listed: the page is hidden and its API refused. Default: none.
+  pageAccess   String[]          @default([])
   /// The AI romva's Resumes, cover letters and answers use for this user (Remote):
   /// openai, gemini, anthropic or deepseek. Null: the server's AI Settings.
   remoteAi     String?

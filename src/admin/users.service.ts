@@ -34,6 +34,7 @@ import type { CreateUserInput, UpdateUserInput, UserAccountStatus } from './user
 import { buildLocationLabel } from '../auth/login-enrichment.js';
 import { accessOf, remoteColumns, upworkColumn, type Area, type AreaLevel } from '../auth/access.js';
 import { normalizeShares } from '../keys/key-access.js';
+import { pageArea, pagesOf, type PageKey } from '../auth/pages.js';
 
 /** One row in the admin's user list, and the shape the profile switcher reads. */
 export interface AdminUserSummary {
@@ -47,6 +48,8 @@ export interface AdminUserSummary {
   /** Access per area. Both `none`: a sign-up waiting for access. */
   remote: AreaLevel;
   upwork: AreaLevel;
+  /** Pages still being built that are turned on for this account (`auth/pages.ts`). */
+  pages: PageKey[];
   status: UserAccountStatus;
   createdAt: string;
   /** Most recent successful sign-in, if any. */
@@ -115,6 +118,7 @@ const summarySelect = {
   upworkRole: true,
   superAdmin: true,
   canControlKeys: true,
+  pageAccess: true,
   status: true,
   createdAt: true,
   profile: {
@@ -144,6 +148,7 @@ type SummaryRow = {
   upworkRole: 'NONE' | 'USER' | 'ADMIN';
   superAdmin: boolean;
   canControlKeys: boolean;
+  pageAccess: string[];
   status: 'ACTIVE' | 'SUSPENDED';
   createdAt: Date;
   profile: {
@@ -186,6 +191,7 @@ async function toSummary(row: SummaryRow): Promise<AdminUserSummary> {
     superAdmin: row.superAdmin,
     canControlKeys: row.superAdmin || row.canControlKeys,
     ...accessOf(row),
+    pages: pagesOf(row),
     status: toApiStatus(row.status),
     createdAt: row.createdAt.toISOString(),
     lastLoginAt: last?.createdAt.toISOString() ?? null,
@@ -405,7 +411,7 @@ export async function updateUser(
   const actorId = actor.id;
   const existing = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, remoteAccess: true, upworkRole: true, status: true, superAdmin: true, canControlKeys: true },
+    select: { id: true, role: true, remoteAccess: true, upworkRole: true, status: true, superAdmin: true, canControlKeys: true, pageAccess: true },
   });
   if (!existing) throw new NotFoundError('No such account.');
   const current = { superAdmin: existing.superAdmin, ...accessOf(existing) };
@@ -415,6 +421,21 @@ export async function updateUser(
     if (existing.superAdmin) throw new BadRequestError('The Super Admin always controls users’ API keys.');
   }
   if (!canSee(actor, current)) throw new NotFoundError('No such account.');
+
+  // Page access: the Super Admin, or an admin of each changed page's area (their own account too).
+  let pages: PageKey[] | undefined;
+  if (input.pages !== undefined) {
+    const before = pagesOf(existing);
+    const after = [...new Set(input.pages)];
+    const touched = [...after.filter((key) => !before.includes(key)), ...before.filter((key) => !after.includes(key))];
+    for (const key of touched) {
+      const area = pageArea(key);
+      if (!actor.superAdmin && actor[area] !== 'admin') {
+        throw new ForbiddenError(`Only the Super Admin or a ${AREA_NAME[area]} Admin can turn this page on or off.`);
+      }
+    }
+    pages = after;
+  }
 
   const wanted: Record<Area, AreaLevel> = {
     remote: input.remote ?? input.role ?? current.remote,
@@ -472,6 +493,7 @@ export async function updateUser(
       ...(changed.includes('remote') ? remoteColumns(wanted.remote) : {}),
       ...(changed.includes('upwork') ? { upworkRole: upworkColumn(wanted.upwork) } : {}),
       ...(input.canControlKeys !== undefined && !existing.superAdmin ? { canControlKeys: input.canControlKeys } : {}),
+      ...(pages ? { pageAccess: pages } : {}),
       // Not an admin of any area any more: the switch goes off with it.
       ...(wanted.remote !== 'admin' && wanted.upwork !== 'admin' ? { canControlKeys: false } : {}),
     },

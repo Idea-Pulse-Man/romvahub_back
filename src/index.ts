@@ -14,6 +14,7 @@ import { startWatchCheck } from './upwork/watch.js';
 import { startUpworkAlerts } from './telegram/upwork-alerts.js';
 import { startQuickFind } from './upwork/linkedin.service.js';
 import { startClientRelink } from './upwork/clients.js';
+import { startMailQueue } from './upwork/mail-compose.js';
 
 const app = createApp();
 
@@ -47,6 +48,8 @@ const server = app.listen(env.PORT, () => {
   startClientRelink();
   // Every 10 seconds while some are left: jobs read by older client rules read again by romva's (PLAN.md §3 B).
   startClientReread();
+  // Every 15 seconds: Compose emails queued one by one, within each mailbox's daily limit (PLAN.md §4 phase 2).
+  startMailQueue();
 });
 
 /**

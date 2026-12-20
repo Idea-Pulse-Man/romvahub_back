@@ -59,6 +59,19 @@ export const DEFAULT_HTML_PROMPT =
   'fonts, and no images but the style\'s own. Do not add a footer, an address or an unsubscribe line: romva adds them. Answer with ' +
   'the whole HTML document.';
 
+/** The AI's website design and free design (PLAN.md §4, 2026-12-19): an email that looks like a small website. */
+export const DEFAULT_WEBSITE_PROMPT =
+  'Design this proposal as a modern HTML email that looks like a small, clean website: a header with the logo or the ' +
+  'sender\'s name, the letter split into short sections, short headings where they help, cards for the works given ' +
+  '(picture, name, caption, one line, a "View" button), and one clear call-to-action button (the booking link when ' +
+  'there is one, else a reply). Keep every sentence of the letter, in the same order and with the same words; you may ' +
+  'add only headings (at most 6 words each), button labels and the cards\' short lines. Never invent experience, ' +
+  'numbers, clients, skills or links: use only the letter, the works and the links given, with their captions as ' +
+  'given. Use only the pictures given (their https links). Use the brand\'s colors, font and button shape. Make it ' +
+  'email-safe: tables for layout, 600px wide, inline styles, no scripts, no forms, no outside CSS or web fonts, alt ' +
+  'text on every picture, readable on a phone. Do not add a footer, an address or an unsubscribe line: romva adds ' +
+  'them. Answer with the whole HTML document.';
+
 /** What the HTML email is made of (the AI option). */
 export interface HtmlData {
   styleHtml: string;
@@ -100,6 +113,33 @@ export function htmlResult(answer: string): string {
   return text.slice(first, last + 1).trim();
 }
 
+/** Between the designs in step 5's text (PLAN.md §4: free design makes several). */
+export const DESIGN_SPLIT = '\n<!--romva:design-->\n';
+
+/**
+ * The HTML documents in an answer (free design, 2026-12-19): parts after "===DESIGN n===" lines, else each
+ * <!doctype>/<html> document. At most 3; one document: a list of one.
+ */
+export function htmlDesigns(answer: string): string[] {
+  let text = String(answer ?? '').replace(/\r\n?/g, '\n');
+  const begin = /={2,}\s*BEGIN\s*={2,}/i.exec(text);
+  if (begin) text = text.slice(begin.index + begin[0].length);
+  const end = /={2,}\s*END\s*={2,}(?![\s\S]*={2,}\s*END\s*={2,})/i.exec(text);
+  if (end) text = text.slice(0, end.index);
+  const marked = text.split(/={2,}\s*DESIGN\s*\d*\s*={2,}/i).slice(1);
+  const parts = marked.length ? marked : text.split(/(?=<!doctype html|<html\b)/i);
+  return parts
+    .map((part) => htmlResult(part))
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+/** Step 5's text: one HTML document, or several (free design) joined with DESIGN_SPLIT. */
+export function htmlStepResult(answer: string): string {
+  const designs = htmlDesigns(answer);
+  return designs.length > 1 ? designs.join(DESIGN_SPLIT) : htmlResult(answer);
+}
+
 /** Upwork's cover-letter limit (characters), as the plan has it: to confirm on a live page. */
 export const COVER_LETTER_LIMIT = 5000;
 
@@ -110,6 +150,8 @@ export interface PortfolioItem {
   link: string | null;
   description: string | null;
   skills: string[];
+  /** A picture of it for the email's work cards (PLAN.md §4: an https link, often a romva mail picture). */
+  image?: string | null;
 }
 
 export interface ProposalJob {

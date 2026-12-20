@@ -30,7 +30,8 @@ import {
   AGAIN_QUESTION,
   DEFAULT_HTML_PROMPT,
   DEFAULT_PROMPTS,
-  htmlResult,
+  DEFAULT_WEBSITE_PROMPT,
+  htmlStepResult,
   proposalCheck,
   proposalQuestion,
   pickedNumbers,
@@ -172,16 +173,18 @@ const obj = (value: unknown): Record<string, unknown> =>
 
 type StepKey = '1' | '2' | '3' | '4';
 /** The four steps' system prompts, and the HTML email's (the HTML Style tab's AI option, 2026-12-17). */
-type PromptKey = StepKey | 'html';
-const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html'];
+/** `website` (PLAN.md §4, 2026-12-19): the AI's website design and free design. */
+type PromptKey = StepKey | 'html' | 'website';
+const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website'];
 const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   '1': DEFAULT_PROMPTS[1],
   '2': DEFAULT_PROMPTS[2],
   '3': DEFAULT_PROMPTS[3],
   '4': DEFAULT_PROMPTS[4],
   html: DEFAULT_HTML_PROMPT,
+  website: DEFAULT_WEBSITE_PROMPT,
 };
-const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)' };
+const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)' };
 
 /**
  * Where a step's system prompt comes from (the user's names, 2026-12-17):
@@ -210,7 +213,7 @@ function savedTexts(value: unknown): Partial<Record<PromptKey, string>> {
 
 /** The saved texts of the four steps only (this job's own prompts are steps only). */
 function stepTexts(value: unknown): Partial<Record<StepKey, string>> {
-  const { html: _html, ...steps } = savedTexts(value);
+  const { html: _html, website: _website, ...steps } = savedTexts(value);
   return steps;
 }
 
@@ -242,9 +245,9 @@ export function promptsOf(saved: Prisma.JsonValue | null | undefined, admin: Par
 }
 
 /** The HTML email's system prompt for a user (the HTML Style tab's AI option). */
-export async function htmlPromptOf(userId: string): Promise<PromptNow> {
+export async function htmlPromptOf(userId: string, key: 'html' | 'website' = 'html'): Promise<PromptNow> {
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
-  return promptNow('html', savedTexts(row?.proposalPrompts), admin);
+  return promptNow(key, savedTexts(row?.proposalPrompts), admin);
 }
 
 /** My profile → Prompts: the user's system prompts (the steps' and the HTML email's), the defaults, and whether they may edit those. */
@@ -311,7 +314,8 @@ export function portfolioOf(saved: Prisma.JsonValue | null | undefined): Portfol
     if (!title) return [];
     const str = (key: string) => (typeof row[key] === 'string' && (row[key] as string).trim() ? (row[key] as string).trim() : null);
     const skills = Array.isArray(row['skills']) ? row['skills'].filter((s): s is string => typeof s === 'string' && s.trim() !== '').map((s) => s.trim()) : [];
-    return [{ title, link: str('link'), description: str('description'), skills }];
+    const image = str('image');
+    return [{ title, link: str('link'), description: str('description'), skills, ...(image ? { image } : {}) }];
   });
 }
 
@@ -697,7 +701,7 @@ function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'pick
 /** The most bidders a user's list keeps. */
 const BIDDERS_MAX = 20;
 
-function biddersOf(value: unknown): Bidder[] {
+export function biddersOf(value: unknown): Bidder[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((raw): Bidder[] => {
     const row = obj(raw);
@@ -896,7 +900,7 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
 export const HTML_STEP = 5;
 
 /** What a run's answer holds: the step's text, or (step 5) the HTML. */
-const resultOf = (step: number, answer: string) => (step === HTML_STEP ? htmlResult(answer) : proposalResult(answer));
+const resultOf = (step: number, answer: string) => (step === HTML_STEP ? htmlStepResult(answer) : proposalResult(answer));
 
 async function runOnKey(link: LinkRow, step: number, route: Route & { key: NonNullable<Route['key']> }, runId: string, question: string): Promise<void> {
   const { site, level, api } = route;

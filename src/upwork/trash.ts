@@ -1,6 +1,7 @@
 import { logger } from '../logger.js';
 import { purgeOldTasks } from './ai-tasks.js';
 import { purgeOldMailTasks } from './upwork-mail-tasks.js';
+import { purgeOldMailAi } from './mail-ai.js';
 import { TRASH_DAYS, purgeExpired } from './upwork.service.js';
 
 const CHECK_EVERY_MS = 60 * 60_000;
@@ -22,6 +23,7 @@ export function startUpworkTrash(): void {
       if (count > 0) logger.info({ count, days: TRASH_DAYS }, 'Upwork jobs removed from the Trash for good');
       await purgeOldTasks();
       await purgeOldMailTasks();
+      await purgeOldMailAi();
     } catch (err) {
       logger.error({ err }, 'Could not empty the Upwork Trash');
     } finally {

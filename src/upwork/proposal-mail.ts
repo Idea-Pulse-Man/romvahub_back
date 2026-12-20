@@ -27,6 +27,7 @@ import {
   htmlPromptOf,
   htmlRowOf,
   ownLink,
+  portfolioOf,
   proposalView,
   startHtmlRun,
   type ProposalLink,
@@ -34,7 +35,12 @@ import {
   type ProposalView,
   type StepInput,
 } from './proposal.service.js';
-import { DEFAULT_OPT_OUT, DEFAULT_STYLE, emailText, fillStyle, letterFor, styleOf, withFooter, type EmailParts } from './mail-styles.js';
+import { DEFAULT_OPT_OUT, DEFAULT_STYLE, STYLE_MAX, emailText, fillStyle, letterFor, styleOf, withFooter, type EmailParts, type WorkCard } from './mail-styles.js';
+import { brandOf, brandWarnings } from './mail-brand.js';
+import { addedWords, cleanEmailHtml, emailChecks, withoutFooter, type EmailChecks } from './mail-clean.js';
+import { colorsIn, recolor } from './mail-colors.js';
+import { freeQuestion, lookOf, pictureChoice, websiteQuestion, workCards, type PictureChoice } from './mail-design.js';
+import { DESIGN_SPLIT } from './proposal-text.js';
 import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView } from './upwork-mail-tasks.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
@@ -52,6 +58,8 @@ export interface MailSettings {
   defaultStyle: string;
   /** The profile's last mailbox (a browser with none of its own uses it). */
   lastMailboxId: string | null;
+  /** Compose (PLAN.md §4 phase 2): emails a mailbox sends a day at most. */
+  dailyLimit: number;
 }
 
 const listOf = (value: unknown): string[] =>
@@ -60,7 +68,7 @@ const listOf = (value: unknown): string[] =>
 export async function mailSettings(userId: string): Promise<MailSettings> {
   const row = await prisma.upworkUserSettings.findUnique({
     where: { userId },
-    select: { mailOptOut: true, mailUnsubscribeLink: true, noMoreEmails: true, mailStyleDefault: true, lastMailboxId: true },
+    select: { mailOptOut: true, mailUnsubscribeLink: true, noMoreEmails: true, mailStyleDefault: true, lastMailboxId: true, mailDailyLimit: true },
   });
   return {
     optOut: row?.mailOptOut?.trim() || DEFAULT_OPT_OUT,
@@ -68,14 +76,16 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
     noMoreEmails: listOf(row?.noMoreEmails),
     defaultStyle: row?.mailStyleDefault || DEFAULT_STYLE,
     lastMailboxId: row?.lastMailboxId ?? null,
+    dailyLimit: row?.mailDailyLimit ?? 50,
   };
 }
 
 export async function saveMailSettings(
   userId: string,
-  input: { optOut?: string | null; unsubscribeLink?: boolean | null; defaultStyle?: string | null },
+  input: { optOut?: string | null; unsubscribeLink?: boolean | null; defaultStyle?: string | null; dailyLimit?: number | null },
 ): Promise<MailSettings> {
-  const data: { mailOptOut?: string | null; mailUnsubscribeLink?: boolean; mailStyleDefault?: string | null } = {};
+  const data: { mailOptOut?: string | null; mailUnsubscribeLink?: boolean; mailStyleDefault?: string | null; mailDailyLimit?: number } = {};
+  if (typeof input.dailyLimit === 'number') data.mailDailyLimit = Math.max(1, Math.min(2000, Math.round(input.dailyLimit)));
   if (input.optOut !== undefined) data.mailOptOut = input.optOut?.trim().slice(0, 200) || null;
   if (typeof input.unsubscribeLink === 'boolean') data.mailUnsubscribeLink = input.unsubscribeLink;
   if (input.defaultStyle !== undefined) data.mailStyleDefault = input.defaultStyle ? (await styleOf(userId, input.defaultStyle)).key : null;
@@ -190,17 +200,61 @@ function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSetti
 
 const hash = (value: unknown) => createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12);
 
-/** What the AI's HTML is made from: another value later means "Out of date". */
-const htmlInputs = (prompt: string, styleHtml: string, parts: EmailParts) => ({
-  html: hash([prompt, styleHtml, parts.subject, parts.letter, parts.bidder, parts.bidderCountry, parts.client, parts.clientLocation]),
+/** Who makes the job's HTML: romva (free), or the AI: layout only, website design (in the style), free design. */
+export type HtmlBy = 'romva' | 'ai' | 'website' | 'free';
+const byOf = (value: string | null | undefined): HtmlBy => (value === 'ai' || value === 'website' || value === 'free' ? value : 'romva');
+const aiMade = (by: HtmlBy) => by !== 'romva';
+
+/**
+ * What the AI's HTML is made from: another value later means "Out of date". Layout only keeps its first formula
+ * (an HTML made before PLAN.md §4 stays up to date); the website modes add the brand and the work cards (not their
+ * pictures, which come later).
+ */
+const htmlInputs = (by: HtmlBy, prompt: string, styleHtml: string, parts: EmailParts) => ({
+  html:
+    by === 'website' || by === 'free'
+      ? hash([
+          by,
+          prompt,
+          by === 'free' ? '' : styleHtml,
+          parts.subject,
+          parts.letter,
+          parts.bidder,
+          parts.bidderCountry,
+          parts.client,
+          parts.clientLocation,
+          parts.brand,
+          (parts.cards ?? []).map((card) => [card.title, card.caption, card.link]),
+        ])
+      : hash([prompt, styleHtml, parts.subject, parts.letter, parts.bidder, parts.bidderCountry, parts.client, parts.clientLocation]),
 });
+
+/** What a hand edit was made on: the letter's words (another letter later: "Your edit is on an older letter"). */
+const letterHash = (parts: EmailParts) => hash([parts.subject, parts.letter, parts.bidder, parts.bidderCountry, parts.client, parts.clientLocation]);
 
 export interface EmailView {
   /** The user's own proposal (false: an Upwork Admin reading another user's). */
   mine: boolean;
   /** The job's HTML style, and who makes the HTML: romva (free) or the AI. */
   style: { key: string; name: string; builtin: boolean };
-  by: 'romva' | 'ai';
+  by: HtmlBy;
+  /** PLAN.md §4: the job's brand style. */
+  brand: { key: string; name: string; theme: boolean };
+  brandWarnings: string[];
+  /** Which pictures the email shows, its work cards, and whether pictures are still being taken. */
+  pictures: PictureChoice;
+  cards: WorkCard[];
+  picturesPending: boolean;
+  /** Free design: every design (as it would go out) and the one used. */
+  designs: string[];
+  design: number;
+  /** The email edited by hand: used instead of the rest while it exists. */
+  edit: { has: boolean; outOfDate: boolean };
+  /** The words the AI added to the letter (website and free design). */
+  added: string[];
+  checks: EmailChecks | null;
+  /** The colors the email uses, the most used first (the swap list). */
+  colors: Array<{ color: string; count: number }>;
   subject: string | null;
   /** The email as it would go out now (null: no letter yet, or the AI's HTML not made). */
   html: string | null;
@@ -242,6 +296,24 @@ export interface EmailView {
 
 const RUNNING = ['waiting', 'working'];
 
+/** The job's email parts with the brand and the work cards (PLAN.md §4), and the style and prompt in force. */
+async function designOf(link: ProposalLink, proposal: ProposalView, settings: MailSettings, from: string | null) {
+  const by = byOf(link.proposalHtmlBy);
+  const [style, brand, saved, prompt] = await Promise.all([
+    styleOf(link.userId, link.proposalStyle ?? settings.defaultStyle),
+    brandOf(link.userId, link.proposalBrand),
+    prisma.upworkUserSettings.findUnique({ where: { userId: link.userId }, select: { portfolio: true } }),
+    htmlPromptOf(link.userId, by === 'website' || by === 'free' ? 'website' : 'html'),
+  ]);
+  const choice = pictureChoice(link.proposalMailPictures);
+  const step1 = proposal.steps.find((step) => step.step === 1);
+  const refs = (step1?.items ?? []).filter((item) => (step1?.picked ?? []).includes(item.n));
+  const { cards, pending } = await workCards(link.userId, { refs, portfolio: portfolioOf(saved?.portfolio), choice });
+  const base = partsOf(link, proposal, settings, from);
+  const parts: EmailParts | null = base ? { ...base, brand: lookOf(brand), cards } : null;
+  return { by, style, brand, prompt, choice, cards, pending, parts };
+}
+
 /**
  * `from`: the mailbox Apply sends from (its address goes in the unsubscribe link); none given: the profile's last
  * mailbox, else the ★ one (the preview).
@@ -249,21 +321,18 @@ const RUNNING = ['waiting', 'working'];
 async function emailView(link: ProposalLink, actorId: string, from: string | null = null, toGiven: string[] | null = null): Promise<EmailView> {
   const mine = link.userId === actorId;
   await expireMailTasks(link.userId);
-  const [proposal, settings, row, prompt, sentRows, mailTask] = await Promise.all([
+  const [proposal, settings, row, sentRows, mailTask] = await Promise.all([
     proposalView(link, actorId),
     mailSettings(link.userId),
     htmlRowOf(link),
-    htmlPromptOf(link.userId),
     prisma.upworkMailSent.findMany({ where: { jobUserId: link.id }, orderBy: { sentAt: 'desc' }, take: 10 }),
     latestMailTask(link.id),
   ]);
-  const style = await styleOf(link.userId, link.proposalStyle ?? settings.defaultStyle);
-  const by: EmailView['by'] = link.proposalHtmlBy === 'ai' ? 'ai' : 'romva';
   const mailboxes = mine ? await listMailboxes(link.userId) : [];
   const sender = from ?? (mailboxes.find((box) => box.id === settings.lastMailboxId) ?? mailboxes[0])?.address ?? null;
-  const parts = partsOf(link, proposal, settings, sender);
+  const { by, style, brand, prompt, choice, cards, pending, parts } = await designOf(link, proposal, settings, sender);
   const savedHash = row?.inputs && typeof row.inputs === 'object' && !Array.isArray(row.inputs) ? (row.inputs as Record<string, unknown>)['html'] : null;
-  const outOfDate = Boolean(row?.text && parts && savedHash !== htmlInputs(prompt.text, style.html, parts).html);
+  const outOfDate = Boolean(row?.text && parts && savedHash !== htmlInputs(by, prompt.text, style.html, parts).html);
   const running = Boolean(row && RUNNING.includes(row.status));
   const task = running && row?.taskId ? await prisma.upworkAiTask.findUnique({ where: { id: row.taskId }, select: { id: true, site: true, auto: true } }) : null;
 
@@ -280,15 +349,29 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   const esc = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const aiHtml = (text: string) =>
     greeted?.from && greeted.to ? text.replace(esc(greeted.from.replace(/[,!:]$/, '')), esc(greeted.to.replace(/[,!:]$/, ''))) : text;
-  const html = shown ? (by === 'ai' ? (row?.text ? withFooter(aiHtml(row.text), shown) : null) : fillStyle(style.html, shown)) : null;
+  const finished = (doc: string) => (shown ? withFooter(aiHtml(cleanEmailHtml(doc)), shown) : doc);
+
+  // Free design: the AI's designs (one, or several), and the one used.
+  const designs = row?.text ? row.text.split(DESIGN_SPLIT).filter(Boolean) : [];
+  const design = Math.max(0, Math.min(link.proposalDesign ?? 0, designs.length - 1));
+  const edit = link.proposalHtmlEdit?.trim() ? link.proposalHtmlEdit : null;
+  const editOutOfDate = Boolean(edit && parts && link.proposalHtmlEditHash !== letterHash(parts));
+  let html: string | null = null;
+  if (shown) {
+    if (edit) html = finished(edit);
+    else if (by === 'romva') html = fillStyle(style.html, shown);
+    else html = designs[design] ? finished(designs[design]!) : null;
+  }
 
   const problems: string[] = [];
   if (!parts) problems.push('Write the proposal first (step 2 or later).');
   else if (!parts.subject) problems.push('No title yet: generate the proposal, or type a title on its card (✎).');
   if (proposal.steps.some((step) => RUNNING.includes(step.status))) problems.push('A step is running: the text may still change.');
-  if (by === 'ai') {
+  if (edit) {
+    if (editOutOfDate) problems.push('Your edit is on an older letter: keep it, or make the email again.');
+  } else if (aiMade(by)) {
     if (running) problems.push('The AI is making the HTML.');
-    else if (!row?.text) problems.push('Make the HTML first (HTML Style → Generate HTML), or let romva make it.');
+    else if (!row?.text) problems.push('Make the HTML first (HTML Style → Generate), or let romva make it.');
     else if (outOfDate) problems.push('The AI’s HTML is out of date: generate it again, or let romva make it.');
   }
   // Name, country and address may be empty (user, 2026-12-19): the footer just leaves those lines out.
@@ -299,10 +382,24 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     problems.push(`betaU is sending this email from ${browserName(mailTask.provider)} in your browser.`);
   }
 
+  const known = shown
+    ? [shown.letter, shown.subject, shown.bidder, shown.bidderCountry, shown.client, shown.clientLocation, brand.name, brand.website, ...cards.flatMap((card) => [card.title, card.caption, card.description])]
+    : [];
   return {
     mine,
     style: { key: style.key, name: style.name, builtin: style.builtin },
     by,
+    brand: { key: brand.key, name: brand.name, theme: brand.theme },
+    brandWarnings: brandWarnings(brand),
+    pictures: choice,
+    cards,
+    picturesPending: pending,
+    designs: by === 'free' && designs.length > 1 ? designs.map(finished) : [],
+    design,
+    edit: { has: Boolean(edit), outOfDate: editOutOfDate },
+    added: html && !edit && (by === 'website' || by === 'free') ? addedWords(html, known) : [],
+    checks: html ? emailChecks(html) : null,
+    colors: html ? colorsIn(withoutFooter(html)).slice(0, 12) : [],
     subject: parts?.subject || null,
     html,
     text: shown ? emailText(shown) : null,
@@ -335,40 +432,135 @@ export async function getEmail(actor: UpworkActor, id: string): Promise<EmailVie
   return emailView(await findOwned(actor, id), actor.id);
 }
 
-/** The job's HTML style and who makes its HTML (romva, free; or the AI). */
-export async function saveStyleChoice(actor: UpworkActor, id: string, input: { style?: string | null; by?: 'romva' | 'ai' | null }): Promise<EmailView> {
+/**
+ * The job's HTML style, who makes its HTML, its brand style, which pictures it shows and which free design is used
+ * (each left out: unchanged).
+ */
+export async function saveStyleChoice(
+  actor: UpworkActor,
+  id: string,
+  input: { style?: string | null; by?: HtmlBy | null; brand?: string | null; pictures?: Partial<PictureChoice> | null; design?: number | null },
+): Promise<EmailView> {
   const link = await ownLink(actor, id);
-  const data: { proposalStyle?: string | null; proposalHtmlBy?: string | null } = {};
+  const data: Prisma.UpworkJobUserUpdateInput = {};
   if (input.style !== undefined) data.proposalStyle = input.style ? (await styleOf(link.userId, input.style)).key : null;
-  if (input.by !== undefined) data.proposalHtmlBy = input.by === 'ai' ? 'ai' : null;
+  if (input.by !== undefined) data.proposalHtmlBy = input.by && input.by !== 'romva' ? input.by : null;
+  if (input.brand !== undefined) data.proposalBrand = input.brand ? (await brandOf(link.userId, input.brand)).key : null;
+  if (input.pictures !== undefined) {
+    const now = pictureChoice(link.proposalMailPictures);
+    data.proposalMailPictures = { ...now, ...(input.pictures ?? {}) } as Prisma.InputJsonObject;
+  }
+  if (input.design !== undefined) data.proposalDesign = input.design ?? null;
   await prisma.upworkJobUser.update({ where: { id: link.id }, data });
   return emailView(await ownLink(actor, id), actor.id);
 }
 
 /**
- * The AI option: the HTML email made by the "Proposal · HTML email" method's AI (or another one, the window or a
- * key for this once) from the final letter in the job's style. Choosing to make it chooses the AI's HTML.
+ * The AI's HTML (step 5), in the mode given (left out: the job's; romva: layout only): layout only from the style,
+ * website design from romva's email in the style, or free design (`designs`: how many, 1–3). Making it chooses that
+ * mode, and drops a hand edit (the new HTML is what the user asked for).
  */
-export async function generateHtml(actor: UpworkActor, id: string, given: StepInput): Promise<EmailView & Pick<ProposalStarted, 'task' | 'done'>> {
+export async function generateHtml(
+  actor: UpworkActor,
+  id: string,
+  given: StepInput & { mode?: Exclude<HtmlBy, 'romva'> | null; designs?: number | null },
+): Promise<EmailView & Pick<ProposalStarted, 'task' | 'done'>> {
   const link = await ownLink(actor, id);
-  const [proposal, settings, prompt] = await Promise.all([proposalView(link, actor.id), mailSettings(link.userId), htmlPromptOf(link.userId)]);
-  const parts = partsOf(link, proposal, settings);
+  const now = byOf(link.proposalHtmlBy);
+  const mode: Exclude<HtmlBy, 'romva'> = given.mode ?? (now === 'romva' ? 'ai' : now);
+  const [proposal, settings] = await Promise.all([proposalView(link, actor.id), mailSettings(link.userId)]);
+  const design = await designOf({ ...link, proposalHtmlBy: mode }, proposal, settings, null);
+  const parts = design.parts;
   if (!parts) throw new BadRequestError('Write the proposal first (step 2 or later).');
   if (!parts.subject) throw new BadRequestError('No title yet: generate the proposal, or type a title on its card (✎).');
-  const style = await styleOf(link.userId, link.proposalStyle ?? settings.defaultStyle);
-  const question = htmlQuestion(prompt.text, {
-    styleHtml: style.html,
+  const style = design.style;
+  const letter = letterFor(style.html, parts).letter;
+  const data = {
     subject: parts.subject,
-    // A style that shows {{bidder}} under the letter gets the letter without the name it is signed with (2026-12-18).
-    letter: letterFor(style.html, parts).letter,
+    letter,
     bidder: parts.bidder,
     bidderCountry: parts.bidderCountry,
     client: parts.client,
     clientLocation: parts.clientLocation,
+    brand: parts.brand!,
+    cards: parts.cards ?? [],
+  };
+  const question =
+    mode === 'free'
+      ? freeQuestion(design.prompt.text, data, Math.max(1, Math.min(3, given.designs ?? 1)))
+      : mode === 'website'
+        ? websiteQuestion(design.prompt.text, withoutFooter(fillStyle(style.html, parts)), data)
+        : htmlQuestion(design.prompt.text, { styleHtml: style.html, ...data });
+  const { mode: _mode, designs: _designs, ...route } = given;
+  const started = await startHtmlRun(link, question, htmlInputs(mode, design.prompt.text, style.html, parts), route);
+  await prisma.upworkJobUser.update({
+    where: { id: link.id },
+    data: { proposalHtmlBy: mode === 'ai' ? 'ai' : mode, proposalDesign: null, proposalHtmlEdit: null, proposalHtmlEditHash: null },
   });
-  const started = await startHtmlRun(link, question, htmlInputs(prompt.text, style.html, parts), given);
-  if (link.proposalHtmlBy !== 'ai') await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalHtmlBy: 'ai' } });
   return { ...(await emailView(await ownLink(actor, id), actor.id)), task: started.task, done: started.done };
+}
+
+/**
+ * The edit tools' Save (PLAN.md §4 part D): the email edited by hand, cleaned and without romva's footer (it is
+ * added again); `keep`: the edit stays as it is on a newer letter; `html` null: the edit is dropped.
+ */
+export async function saveHtmlEdit(actor: UpworkActor, id: string, input: { html?: string | null; keep?: boolean }): Promise<EmailView> {
+  const link = await ownLink(actor, id);
+  const [proposal, settings] = await Promise.all([proposalView(link, actor.id), mailSettings(link.userId)]);
+  const parts = partsOf(link, proposal, settings);
+  if (input.html === null) {
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalHtmlEdit: null, proposalHtmlEditHash: null } });
+  } else if (typeof input.html === 'string') {
+    if (!parts) throw new BadRequestError('Write the proposal first (step 2 or later).');
+    const clean = withoutFooter(cleanEmailHtml(input.html));
+    if (clean.length > STYLE_MAX * 2) throw new BadRequestError('The email is too big: put pictures in as links.');
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalHtmlEdit: clean, proposalHtmlEditHash: letterHash(parts) } });
+  } else if (input.keep && parts && link.proposalHtmlEdit) {
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalHtmlEditHash: letterHash(parts) } });
+  }
+  return emailView(await ownLink(actor, id), actor.id);
+}
+
+/**
+ * Colors (PLAN.md §4 part E): `map` changes each color everywhere in the email as it is now (kept as a hand edit);
+ * `brand`: the job's brand style too. With romva making the email and no map, only the brand changes.
+ */
+export async function recolorEmail(actor: UpworkActor, id: string, input: { map?: Record<string, string> | null; brand?: string | null }): Promise<EmailView> {
+  const link = await ownLink(actor, id);
+  if (input.brand !== undefined) {
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalBrand: input.brand ? (await brandOf(link.userId, input.brand)).key : null } });
+  }
+  const map = input.map ?? {};
+  if (Object.keys(map).length) {
+    const before = await emailView(await ownLink(actor, id), actor.id);
+    if (!before.html) throw new BadRequestError('There is no email to change yet.');
+    const [proposal, settings] = await Promise.all([proposalView(link, actor.id), mailSettings(link.userId)]);
+    const parts = partsOf(link, proposal, settings);
+    if (!parts) throw new BadRequestError('Write the proposal first (step 2 or later).');
+    await prisma.upworkJobUser.update({
+      where: { id: link.id },
+      data: { proposalHtmlEdit: withoutFooter(recolor(cleanEmailHtml(before.html), map)), proposalHtmlEditHash: letterHash(parts) },
+    });
+  }
+  return emailView(await ownLink(actor, id), actor.id);
+}
+
+/**
+ * Send test to me: the email as it would go out, to the mailbox's own address, subject "[Test] …". Not kept in the
+ * sent list; the job is not marked Applied. A browser mailbox: a task the page hands betaU.
+ */
+export async function sendTest(actor: UpworkActor, id: string, mailboxId: string): Promise<EmailView & { testTask?: MailTaskView }> {
+  const link = await ownLink(actor, id);
+  const box = await ownMailbox(link.userId, mailboxId);
+  const now = await emailView(link, link.userId, box.address, null);
+  if (!now.subject || !now.html || !now.text) throw new BadRequestError(now.problems[0] ?? 'The email is not ready yet.');
+  const subject = `[Test] ${now.subject}`;
+  if (box.kind === 'browser') {
+    const testTask = await startMailTask({ userId: link.userId, jobUserId: null, mailbox: box, to: box.address, subject, html: now.html, text: now.text });
+    return { ...now, testTask };
+  }
+  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to: box.address, subject, html: now.html, text: now.text, unsubscribe: true });
+  return now;
 }
 
 /**

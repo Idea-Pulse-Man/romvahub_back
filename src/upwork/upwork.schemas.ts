@@ -371,7 +371,7 @@ export const MethodsSchema = z.partialRecord(
 /** The four proposal prompts; null or "": back to the default. Step 2's default, the proposal rule, is long (2026-12-11). */
 export const PromptsSchema = z.partialRecord(
   // The four steps' system prompts, and the HTML email's (2026-12-17).
-  z.enum(['1', '2', '3', '4', 'html']),
+  z.enum(['1', '2', '3', '4', 'html', 'website']),
   z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
 );
 
@@ -389,6 +389,8 @@ export const PortfolioSchema = z.object({
           .refine((value) => value === null || /^https?:\/\/\S+$/i.test(value), 'A link starts with http:// or https://.'),
         description: z.string().trim().max(2000).nullish().transform((value) => value || null),
         skills: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
+        /** PLAN.md §4: a picture for the email's work cards. */
+        image: z.string().trim().max(500).nullish().transform((value) => value || null),
       }),
     )
     .max(50, 'At most 50 projects.'),
@@ -446,13 +448,73 @@ export const UpworkMailSettingsSchema = z.object({
   optOut: z.string().max(200).nullish(),
   unsubscribeLink: z.boolean().nullish(),
   defaultStyle: z.string().max(64).nullish(),
+  dailyLimit: z.number().int().min(1).max(2000).nullish(),
 });
 export const NoMoreEmailSchema = z.object({ email: z.string().trim().min(3).max(200) });
 export const MailStyleSchema = z.object({ name: z.string().trim().max(80), html: z.string().min(1).max(STYLE_MAX) });
 export const MailStyleChangeSchema = z.object({ name: z.string().trim().max(80).optional(), html: z.string().min(1).max(STYLE_MAX).optional() });
 export const StyleParamsSchema = z.object({ styleId: z.uuid('Not a valid style id.') });
 /** A job's HTML style (null: the user's ★ one) and who makes the HTML. */
-export const StyleChoiceSchema = z.object({ style: z.string().max(64).nullish(), by: z.enum(['romva', 'ai']).nullish() });
+export const StyleChoiceSchema = z.object({
+  style: z.string().max(64).nullish(),
+  by: z.enum(['romva', 'ai', 'website', 'free']).nullish(),
+  /** PLAN.md §4: the job's brand style ("theme:<key>" or a brand style id; null: the ★ one). */
+  brand: z.string().max(64).nullish(),
+  pictures: z.object({ refs: z.boolean().optional(), portfolio: z.boolean().optional() }).nullish(),
+  design: z.number().int().min(0).max(2).nullish(),
+});
+
+// ------------------------------------------------------------------ PLAN.md §4: website look, edit tools, brands, Compose
+
+export const GenerateHtmlSchema = z.object({
+  site: z.enum(AI_SITE_VALUES).nullish(),
+  via,
+  keyId: z.uuid().nullish(),
+  mode: z.enum(['ai', 'website', 'free']).nullish(),
+  designs: z.number().int().min(1).max(3).nullish(),
+});
+export const HtmlEditSchema = z.object({ html: z.string().max(600_000).nullish(), keep: z.boolean().optional() });
+const hex = z.string().regex(/^#[0-9a-f]{6}$/i, 'A color is #rrggbb.');
+export const RecolorSchema = z.object({ map: z.record(hex, hex).nullish(), brand: z.string().max(64).nullish() });
+export const TestMailSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.') });
+export const BrandSchema = z.object({
+  name: z.string().trim().max(60).optional(),
+  colors: z.object({ main: hex.optional(), accent: hex.optional(), bg: hex.optional(), text: hex.optional(), soft: hex.optional() }).optional(),
+  font: z.string().trim().max(120).optional(),
+  buttonShape: z.enum(['round', 'square', 'pill']).optional(),
+  header: z.enum(['left', 'center', 'banner']).optional(),
+  logoUrl: z.string().trim().max(500).nullish(),
+  website: z.string().trim().max(500).nullish(),
+  bookingUrl: z.string().trim().max(500).nullish(),
+});
+export const BrandParamsSchema = z.object({ brandId: z.uuid('Not a valid brand style id.') });
+export const BrandStarSchema = z.object({ id: z.uuid().nullable() });
+export const MailImageSchema = z.object({ data: z.string().min(10).max(3_000_000), name: z.string().max(200).nullish() });
+export const MailImageParamsSchema = z.object({ imageId: z.uuid('Not a valid picture id.') });
+export const SitePictureSchema = z.object({ url: z.string().trim().min(4).max(500) });
+const aiRoute = { site: z.enum(AI_SITE_VALUES).nullish(), via, keyId: z.uuid().nullish() };
+export const BrandAiSchema = z.object({ describe: z.string().trim().max(600).nullish(), website: z.string().trim().max(500).nullish(), ...aiRoute });
+export const BlockAiSchema = z.object({ html: z.string().min(1).max(40_000), ask: z.string().trim().min(2).max(500), brand: z.string().max(64).nullish(), ...aiRoute });
+export const MailAiParamsSchema = z.object({ aiId: z.uuid('Not a valid AI run id.') });
+export const MailDailyLimitSchema = z.object({ dailyLimit: z.number().int().min(1).max(2000) });
+const recipient = z.object({ email: z.string().trim().min(3).max(200), name: z.string().trim().max(120).nullish() });
+export const DraftSchema = z.object({
+  to: z.array(recipient).max(200).optional(),
+  purpose: z.enum(['intro', 'followup', 'thanks', 'other']).optional(),
+  brief: z.string().max(3000).optional(),
+  subject: z.string().max(300).optional(),
+  text: z.string().max(20_000).optional(),
+  html: z.string().max(600_000).nullish(),
+  styleKey: z.string().max(64).nullish(),
+  brand: z.string().max(64).nullish(),
+  by: z.enum(['romva', 'free', 'edit']).optional(),
+  design: z.number().int().min(0).max(2).optional(),
+  usePortfolio: z.boolean().optional(),
+});
+export const DraftParamsSchema = z.object({ draftId: z.uuid('Not a valid draft id.') });
+export const DraftAiSchema = z.object({ what: z.enum(['words', 'design']), designs: z.number().int().min(1).max(3).nullish(), ...aiRoute });
+export const DraftSendSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.'), test: z.boolean().optional() });
+export const FollowUpSchema = z.object({ jobUserId: z.uuid() });
 export const ApplySchema = z.object({
   mailboxId: z.uuid('Pick a mailbox to send from.'),
   /** One email or several (one email to them all); none: who the page shows. */

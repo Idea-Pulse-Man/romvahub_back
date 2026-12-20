@@ -41,6 +41,24 @@ import {
   MailStyleChangeSchema,
   StyleParamsSchema,
   StyleChoiceSchema,
+  GenerateHtmlSchema,
+  HtmlEditSchema,
+  RecolorSchema,
+  TestMailSchema,
+  BrandSchema,
+  BrandParamsSchema,
+  BrandStarSchema,
+  MailImageSchema,
+  MailImageParamsSchema,
+  SitePictureSchema,
+  BrandAiSchema,
+  BlockAiSchema,
+  MailAiParamsSchema,
+  DraftSchema,
+  DraftParamsSchema,
+  DraftAiSchema,
+  DraftSendSchema,
+  FollowUpSchema,
   ApplySchema,
   MailToSchema,
   ListUpworkJobsQuerySchema,
@@ -107,6 +125,12 @@ import * as proposalMail from './proposal-mail.js';
 import * as mailboxes from './upwork-mailboxes.js';
 import * as mailTasks from './upwork-mail-tasks.js';
 import * as mailStyles from './mail-styles.js';
+import * as brands from './mail-brand.js';
+import * as mailImages from './mail-images.js';
+import * as mailAi from './mail-ai.js';
+import * as compose from './mail-compose.js';
+import { blockQuestion, lookOf } from './mail-design.js';
+import { pictureOf } from './site-picture.js';
 import * as cards from './person-cards.js';
 import type { PortfolioItem } from './proposal-text.js';
 
@@ -487,10 +511,26 @@ upworkRouter.put('/jobs/:id/proposal/style', validate({ params: UpworkJobIdParam
   res.json(await proposalMail.saveStyleChoice(actor(req), valid.params.id, valid.body));
 });
 
-upworkRouter.post('/jobs/:id/proposal/html/generate', validate({ params: UpworkJobIdParamsSchema, body: GenerateStepSchema }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<z.infer<typeof GenerateStepSchema>, { id: string }>;
+upworkRouter.post('/jobs/:id/proposal/html/generate', validate({ params: UpworkJobIdParamsSchema, body: GenerateHtmlSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof GenerateHtmlSchema>, { id: string }>;
   const { done: _done, ...view } = await proposalMail.generateHtml(actor(req), valid.params.id, valid.body);
   res.json(view);
+});
+
+// PLAN.md §4 (2026-12-19): the edit tools' Save, colors, and Send test to me.
+upworkRouter.put('/jobs/:id/proposal/html/edit', validate({ params: UpworkJobIdParamsSchema, body: HtmlEditSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof HtmlEditSchema>, { id: string }>;
+  res.json(await proposalMail.saveHtmlEdit(actor(req), valid.params.id, valid.body));
+});
+
+upworkRouter.post('/jobs/:id/proposal/recolor', validate({ params: UpworkJobIdParamsSchema, body: RecolorSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof RecolorSchema>, { id: string }>;
+  res.json(await proposalMail.recolorEmail(actor(req), valid.params.id, valid.body));
+});
+
+upworkRouter.post('/jobs/:id/proposal/test', validate({ params: UpworkJobIdParamsSchema, body: TestMailSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof TestMailSchema>, { id: string }>;
+  res.json(await proposalMail.sendTest(actor(req), valid.params.id, valid.body.mailboxId));
 });
 
 upworkRouter.put('/jobs/:id/proposal/email/to', validate({ params: UpworkJobIdParamsSchema, body: MailToSchema }), async (req, res) => {
@@ -666,6 +706,130 @@ upworkRouter.put('/mail-styles/:styleId', validate({ params: StyleParamsSchema, 
 upworkRouter.delete('/mail-styles/:styleId', validate({ params: StyleParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, z.infer<typeof StyleParamsSchema>>;
   res.json({ styles: await mailStyles.removeStyle(actor(req).id, valid.params.styleId) });
+});
+
+// ------------------------------------------------------------------ PLAN.md §4: brand styles, pictures, mail AI, Compose
+
+upworkRouter.get('/me/brands', async (req, res) => {
+  res.json({ ...(await brands.listBrands(actor(req).id)), fonts: brands.FONTS });
+});
+
+upworkRouter.post('/me/brands', validate({ body: BrandSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BrandSchema>>;
+  res.json({ ...(await brands.addBrand(actor(req).id, valid.body)), fonts: brands.FONTS });
+});
+
+upworkRouter.put('/me/brands/star', validate({ body: BrandStarSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BrandStarSchema>>;
+  res.json({ ...(await brands.starBrand(actor(req).id, valid.body.id)), fonts: brands.FONTS });
+});
+
+upworkRouter.put('/me/brands/:brandId', validate({ params: BrandParamsSchema, body: BrandSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BrandSchema>, z.infer<typeof BrandParamsSchema>>;
+  res.json({ ...(await brands.changeBrand(actor(req).id, valid.params.brandId, valid.body)), fonts: brands.FONTS });
+});
+
+upworkRouter.delete('/me/brands/:brandId', validate({ params: BrandParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof BrandParamsSchema>>;
+  res.json({ ...(await brands.removeBrand(actor(req).id, valid.params.brandId)), fonts: brands.FONTS });
+});
+
+/** The user's uploaded pictures (logo, project pictures), each at a public https link. */
+upworkRouter.get('/me/mail-images', async (req, res) => {
+  res.json({ images: await mailImages.listImages(actor(req).id) });
+});
+
+/** An upload: { data: base64 or a data: URL, name }. */
+upworkRouter.post('/me/mail-images', validate({ body: MailImageSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailImageSchema>>;
+  const base64 = valid.body.data.replace(/^data:[^;]+;base64,/, '');
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.length > mailImages.IMAGE_MAX_BYTES) throw new BadRequestError('A picture is 2 MB at most.');
+  const image = await mailImages.saveImage(actor(req).id, bytes);
+  res.json({ image, images: await mailImages.listImages(actor(req).id) });
+});
+
+upworkRouter.delete('/me/mail-images/:imageId', validate({ params: MailImageParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailImageParamsSchema>>;
+  res.json({ images: await mailImages.removeImage(actor(req).id, valid.params.imageId) });
+});
+
+/** A page's picture (its share image, else a screenshot): for a portfolio project or a card. */
+upworkRouter.post('/me/site-picture', validate({ body: SitePictureSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof SitePictureSchema>>;
+  const url = /^https?:\/\//i.test(valid.body.url) ? valid.body.url : `https://${valid.body.url}`;
+  const image = await pictureOf(actor(req).id, url);
+  if (!image) throw new BadRequestError('That site gave no picture (it may block screenshots). Upload one instead.');
+  res.json({ image });
+});
+
+/** ✨ Make a brand style with AI: from a description and/or the user's website (read for free first). */
+upworkRouter.post('/mail-ai/brand', validate({ body: BrandAiSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BrandAiSchema>>;
+  const userId = actor(req).id;
+  if (!valid.body.describe?.trim() && !valid.body.website?.trim()) throw new BadRequestError('Describe the brand, or give your website.');
+  const site = valid.body.website?.trim() ? await brands.readSiteLook(userId, valid.body.website) : null;
+  const { done: _done, ...run } = await mailAi.startMailAi(userId, 'brand', brands.brandQuestion({ describe: valid.body.describe ?? null, site }), valid.body);
+  res.json({ run, site });
+});
+
+/** ✨ Ask AI on one block of the edit tools. */
+upworkRouter.post('/mail-ai/block', validate({ body: BlockAiSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BlockAiSchema>>;
+  const userId = actor(req).id;
+  const brand = valid.body.brand !== undefined ? lookOf(await brands.brandOf(userId, valid.body.brand)) : null;
+  const { done: _done, ...run } = await mailAi.startMailAi(userId, 'block', blockQuestion(valid.body.ask, valid.body.html, brand), valid.body);
+  res.json({ run });
+});
+
+upworkRouter.get('/mail-ai/:aiId', validate({ params: MailAiParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailAiParamsSchema>>;
+  res.json({ run: await mailAi.getMailAi(actor(req).id, valid.params.aiId) });
+});
+
+// Compose (PLAN.md §4 phase 2): emails that are not proposals.
+upworkRouter.get('/mail/drafts', async (req, res) => {
+  res.json(await compose.listDrafts(actor(req).id));
+});
+
+upworkRouter.post('/mail/drafts', validate({ body: DraftSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof DraftSchema>>;
+  res.json(await compose.addDraft(actor(req).id, valid.body as compose.DraftInput));
+});
+
+upworkRouter.post('/mail/follow-up', validate({ body: FollowUpSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof FollowUpSchema>>;
+  res.json(await compose.followUp(actor(req), valid.body.jobUserId));
+});
+
+upworkRouter.get('/mail/drafts/:draftId', validate({ params: DraftParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof DraftParamsSchema>>;
+  res.json(await compose.getDraft(actor(req).id, valid.params.draftId));
+});
+
+upworkRouter.put('/mail/drafts/:draftId', validate({ params: DraftParamsSchema, body: DraftSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof DraftSchema>, z.infer<typeof DraftParamsSchema>>;
+  res.json(await compose.saveDraft(actor(req).id, valid.params.draftId, valid.body as compose.DraftInput));
+});
+
+upworkRouter.delete('/mail/drafts/:draftId', validate({ params: DraftParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof DraftParamsSchema>>;
+  res.json(await compose.removeDraft(actor(req).id, valid.params.draftId));
+});
+
+upworkRouter.post('/mail/drafts/:draftId/ai', validate({ params: DraftParamsSchema, body: DraftAiSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof DraftAiSchema>, z.infer<typeof DraftParamsSchema>>;
+  res.json(await compose.draftAi(actor(req).id, valid.params.draftId, valid.body));
+});
+
+upworkRouter.post('/mail/drafts/:draftId/send', validate({ params: DraftParamsSchema, body: DraftSendSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof DraftSendSchema>, z.infer<typeof DraftParamsSchema>>;
+  res.json(await compose.sendDraft(actor(req).id, valid.params.draftId, valid.body));
+});
+
+upworkRouter.post('/mail/drafts/:draftId/stop', validate({ params: DraftParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof DraftParamsSchema>>;
+  res.json(await compose.stopDraft(actor(req).id, valid.params.draftId));
 });
 
 upworkRouter.get('/me/portfolio', async (req, res) => {

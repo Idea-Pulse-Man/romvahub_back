@@ -33,8 +33,11 @@ import { contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAns
 const KEEP_DAYS = 7;
 
 type TaskRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkAiTask.findUnique>>>;
+/** A task for a job (all but the mail AI runs of PLAN.md §4, which have no job: `mail-ai.ts`). */
+type JobTask = TaskRow & { jobId: string };
+const forJob = (task: TaskRow): task is JobTask => task.jobId !== null;
 
-const targetOf = (task: TaskRow) => ({ jobId: task.jobId, personId: task.personId, at: task.createdAt.toISOString() });
+const targetOf = (task: JobTask) => ({ jobId: task.jobId, personId: task.personId, at: task.createdAt.toISOString() });
 
 /** The method a task runs for (its AI's models on My profile → AI per method). */
 export function methodOfTask(task: Pick<TaskRow, 'kind' | 'level' | 'step'>): Method {
@@ -46,6 +49,7 @@ export function methodOfTask(task: Pick<TaskRow, 'kind' | 'level' | 'step'>): Me
 }
 
 const proposalService = () => import('./proposal.service.js');
+const mailAi = () => import('./mail-ai.js');
 
 /** Starts a search in a new tab: the search is marked started and its question kept for betaU. */
 export async function startTabSearch(
@@ -94,7 +98,7 @@ async function ownTask(userId: string, id: string): Promise<TaskRow> {
 }
 
 /** The search's "how" moves on (waiting for betaU → betaU asks), with a message for the page. */
-async function moveOn(task: TaskRow, from: string, to: string, message: string) {
+async function moveOn(task: JobTask, from: string, to: string, message: string) {
   if (task.kind === 'proposal') {
     await (await proposalService()).proposalTaskTaken(task);
     return;
@@ -124,7 +128,8 @@ export async function taskForBetaU(userId: string, id: string, { peek = false } 
   if (peek) return { id: task.id, site: task.site as AiSite, auto: task.auto, status: task.status };
   if (task.status === 'waiting') {
     await prisma.upworkAiTask.update({ where: { id }, data: { status: 'working', startedAt: new Date() } });
-    await moveOn(
+    if (!forJob(task)) await (await mailAi()).mailAiTaken(task);
+    else await moveOn(
       task,
       byText(task.site, task.auto ? 'queued' : 'tab-wait', task.id),
       byText(task.site, 'tab', task.id),
@@ -170,6 +175,11 @@ export async function nextTask(userId: string, busy: AiSite[] = []): Promise<{ i
 }
 
 async function giveUp(task: TaskRow, message: string) {
+  if (!forJob(task)) {
+    await (await mailAi()).mailAiFailed(task, message);
+    await close(task, 'failed', message);
+    return;
+  }
   if (task.kind === 'proposal') {
     await (await proposalService()).proposalTaskFailed(task, message);
     await close(task, 'failed', message);
@@ -191,16 +201,17 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
   const task = await ownTask(userId, id);
   if (task.status === 'done' || task.status === 'failed') throw new ConflictError('This search has ended.');
   const site = task.site as AiSite;
-  if (task.kind === 'proposal') {
+  if (task.kind === 'proposal' || !forJob(task)) {
     const model = (await windowChoice(userId, methodOfTask(task), site)).window.model ?? null;
-    const { text } = await (await proposalService()).proposalTaskAnswer(task, answer, model);
+    const { text } = forJob(task) ? await (await proposalService()).proposalTaskAnswer(task, answer, model) : await (await mailAi()).mailAiAnswer(task, answer, model);
     if (!text && task.attempt < 2) {
       await prisma.upworkAiTask.update({ where: { id }, data: { attempt: 2 } });
       return { again: true, question: [task.question, AGAIN_QUESTION].join('\n\n') };
     }
     if (!text) {
-      const message = `${AI_NAMES[site] ?? site} gave no proposal text. Try again.`;
-      await (await proposalService()).proposalTaskFailed(task, message);
+      const message = `${AI_NAMES[site] ?? site} gave no ${forJob(task) ? 'proposal text' : 'usable answer'}. Try again.`;
+      if (forJob(task)) await (await proposalService()).proposalTaskFailed(task, message);
+      else await (await mailAi()).mailAiFailed(task, message);
       await close(task, 'failed', message);
       return { done: true, status: 'failed' };
     }
@@ -288,6 +299,11 @@ export async function failTask(userId: string, id: string, reason: string): Prom
   // Signed out, a "verify you are human" check, or a limit: the user's Telegram (once until it works again).
   const problem = problemOfReason(reason);
   if (problem === 'signout' || problem === 'verify human' || problem === 'limited') await reportProblem(userId, problem, task.site);
+  if (!forJob(task)) {
+    await (await mailAi()).mailAiFailed(task, message);
+    await close(task, 'failed', message);
+    return;
+  }
   if (task.kind === 'proposal') {
     await (await proposalService()).proposalTaskFailed(task, message);
     await close(task, 'failed', message);

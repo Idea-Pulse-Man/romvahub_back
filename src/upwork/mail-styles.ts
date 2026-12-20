@@ -27,6 +27,8 @@ export interface BuiltinStyle {
   key: string;
   name: string;
   html: string;
+  /** "letter" (a letter with a look) or "website" (PLAN.md §4: header, sections, work cards, a button). */
+  group?: 'letter' | 'website';
 }
 
 const HEAD = '<!doctype html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{title}}</title></head>';
@@ -96,6 +98,80 @@ export const BUILTIN_STYLES: BuiltinStyle[] = [
       '</body></html>',
     ].join('\n'),
   },
+  // PLAN.md §4 (2026-12-19): website look. Tables, 600px, inline styles; the brand's places ({{color}}, {{font}}…).
+  {
+    key: 'web-clean',
+    name: 'Website · Clean',
+    group: 'website',
+    html: [
+      HEAD,
+      '<body style="margin:0;padding:0;background:{{bg}};">',
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{bg}};"><tr><td align="center" style="padding:24px 12px;">',
+      '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:{{radius}};overflow:hidden;">',
+      '<tr><td style="padding:20px 28px;border-bottom:3px solid {{color}};font-family:{{font}};">{{logo}}</td></tr>',
+      '<tr><td style="padding:24px 28px 8px 28px;font-family:{{font}};font-size:15px;line-height:1.65;color:{{textColor}};">',
+      '{{body}}',
+      '</td></tr>',
+      '<tr><td style="padding:0 28px;">{{portfolio}}</td></tr>',
+      '<tr><td align="left" style="padding:8px 28px 8px 28px;">{{button}}</td></tr>',
+      '<tr><td style="padding:8px 28px 24px 28px;font-family:{{font}};font-size:14px;line-height:1.5;color:{{textColor}};"><b>{{bidder}}</b><br><span style="color:#6b7280;">{{bidderCountry}}</span> {{website}}',
+      '{{footer}}',
+      '</td></tr>',
+      '</table>',
+      '</td></tr></table>',
+      '</body></html>',
+    ].join('\n'),
+  },
+  {
+    key: 'web-banner',
+    name: 'Website · Banner',
+    group: 'website',
+    html: [
+      HEAD,
+      '<body style="margin:0;padding:0;background:{{bg}};">',
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{bg}};"><tr><td align="center" style="padding:24px 12px;">',
+      '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:{{radius}};overflow:hidden;">',
+      '<tr><td style="background:{{color}};padding:28px;font-family:{{font}};color:#ffffff;">',
+      '<div style="margin:0 0 10px 0;">{{logoLight}}</div>',
+      '<div style="font-size:22px;line-height:1.3;font-weight:bold;color:#ffffff;">{{title}}</div>',
+      '</td></tr>',
+      '<tr><td style="padding:24px 28px 8px 28px;font-family:{{font}};font-size:15px;line-height:1.65;color:{{textColor}};">',
+      '{{body}}',
+      '</td></tr>',
+      '<tr><td style="padding:0 28px;">{{portfolio}}</td></tr>',
+      '<tr><td align="center" style="padding:12px 28px;">{{button}}</td></tr>',
+      '<tr><td style="padding:8px 28px 24px 28px;background:{{soft}};font-family:{{font}};font-size:14px;line-height:1.5;color:{{textColor}};"><b>{{bidder}}</b> · {{bidderCountry}} {{website}}',
+      '{{footer}}',
+      '</td></tr>',
+      '</table>',
+      '</td></tr></table>',
+      '</body></html>',
+    ].join('\n'),
+  },
+  {
+    key: 'web-cards',
+    name: 'Website · Portfolio cards',
+    group: 'website',
+    html: [
+      HEAD,
+      '<body style="margin:0;padding:0;background:{{bg}};">',
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{bg}};"><tr><td align="center" style="padding:24px 12px;">',
+      '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;">',
+      '<tr><td align="center" style="padding:8px 0 18px 0;font-family:{{font}};">{{logo}}</td></tr>',
+      '<tr><td style="background:#ffffff;border-radius:{{radius}};padding:24px 28px;font-family:{{font}};font-size:15px;line-height:1.65;color:{{textColor}};border-top:4px solid {{color}};">',
+      '{{body}}',
+      '</td></tr>',
+      '<tr><td style="padding:18px 0 4px 0;font-family:{{font}};font-size:13px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;color:{{accent}};">{{portfolioTitle}}</td></tr>',
+      '<tr><td>{{portfolio}}</td></tr>',
+      '<tr><td align="center" style="padding:16px 0;">{{button}}</td></tr>',
+      '<tr><td style="background:#ffffff;border-radius:{{radius}};padding:16px 28px;font-family:{{font}};font-size:14px;line-height:1.5;color:{{textColor}};"><b>{{bidder}}</b> · {{bidderCountry}} {{website}}',
+      '{{footer}}',
+      '</td></tr>',
+      '</table>',
+      '</td></tr></table>',
+      '</body></html>',
+    ].join('\n'),
+  },
 ];
 
 /** What an email is made of. */
@@ -116,6 +192,90 @@ export interface EmailParts {
    * last line is then a mailto link to it instead of the "no more emails" line. Null: the line as written.
    */
   unsubscribeTo?: string | null;
+  /** PLAN.md §4: the brand's look (the website styles' places; null: Classic blue). */
+  brand?: BrandLook | null;
+  /** The work cards ({{portfolio}}): reference works and the user's portfolio, with pictures. */
+  cards?: WorkCard[];
+}
+
+/** The brand values a style's places take (mail-brand.ts makes them). */
+export interface BrandLook {
+  name: string;
+  color: string;
+  accent: string;
+  bg: string;
+  text: string;
+  soft: string;
+  font: string;
+  buttonShape: 'round' | 'square' | 'pill';
+  logoUrl: string | null;
+  website: string | null;
+  bookingUrl: string | null;
+}
+
+/** One work card: a reference work ("Similar to what you need") or the user's own ("My work"). */
+export interface WorkCard {
+  title: string;
+  caption: string;
+  link: string | null;
+  image: string | null;
+  description: string | null;
+}
+
+const CLASSIC: BrandLook = {
+  name: '',
+  color: '#2563eb',
+  accent: '#1e3a8a',
+  bg: '#f3f4f6',
+  text: '#1f2937',
+  soft: '#eff6ff',
+  font: 'Arial, Helvetica, sans-serif',
+  buttonShape: 'round',
+  logoUrl: null,
+  website: null,
+  bookingUrl: null,
+};
+
+const radiusOf = (shape: BrandLook['buttonShape']) => (shape === 'square' ? '2px' : shape === 'pill' ? '24px' : '8px');
+
+/** A button every mail app draws (a table cell with a link). */
+export function buttonHtml(label: string, href: string, brand: BrandLook): string {
+  return (
+    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="display:inline-table;"><tr>` +
+    `<td align="center" bgcolor="${escapeHtml(brand.color)}" style="border-radius:${radiusOf(brand.buttonShape)};background:${escapeHtml(brand.color)};">` +
+    `<a href="${escapeHtml(href)}" style="display:inline-block;padding:12px 22px;font-family:${escapeHtml(brand.font)};font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:${radiusOf(brand.buttonShape)};">${escapeHtml(label)}</a>` +
+    `</td></tr></table>`
+  );
+}
+
+/** The work cards, two a row (they go one under the other on a narrow phone). */
+export function cardsHtml(cards: WorkCard[], brand: BrandLook): string {
+  if (!cards.length) return '';
+  const card = (one: WorkCard) => {
+    const picture = one.image
+      ? `<a href="${escapeHtml(one.link ?? one.image)}" style="text-decoration:none;"><img src="${escapeHtml(one.image)}" alt="${escapeHtml(one.title)}" width="262" style="display:block;width:100%;max-width:262px;height:auto;border:0;border-radius:6px 6px 0 0;"></a>`
+      : '';
+    const view = one.link ? `<a href="${escapeHtml(one.link)}" style="color:${escapeHtml(brand.color)};font-weight:bold;text-decoration:none;">View →</a>` : '';
+    return (
+      `<div style="display:inline-block;vertical-align:top;width:100%;max-width:270px;margin:0 4px 12px 4px;">` +
+      `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${escapeHtml(brand.soft)};border-radius:6px;">` +
+      `<tr><td>${picture}</td></tr>` +
+      `<tr><td style="padding:10px 12px 12px 12px;font-family:${escapeHtml(brand.font)};font-size:13px;line-height:1.5;color:${escapeHtml(brand.text)};">` +
+      `<div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:${escapeHtml(brand.accent)};">${escapeHtml(one.caption)}</div>` +
+      `<div style="font-size:15px;font-weight:bold;margin:2px 0 4px 0;">${escapeHtml(one.title)}</div>` +
+      (one.description ? `<div style="margin:0 0 6px 0;">${escapeHtml(one.description.slice(0, 140))}</div>` : '') +
+      view +
+      `</td></tr></table></div>`
+    );
+  };
+  return `<div style="text-align:center;font-size:0;">${cards.slice(0, 4).map(card).join('')}</div>`;
+}
+
+/** The logo (a picture), else the sender's name in the brand's color. `light`: on a colored banner. */
+function logoHtml(brand: BrandLook, name: string, light = false): string {
+  if (brand.logoUrl) return `<img src="${escapeHtml(brand.logoUrl)}" alt="${escapeHtml(brand.name || name || 'Logo')}" height="40" style="display:inline-block;height:40px;width:auto;border:0;">`;
+  const color = light ? '#ffffff' : brand.color;
+  return name ? `<span style="font-size:20px;font-weight:bold;color:${escapeHtml(color)};">${escapeHtml(name)}</span>` : '';
 }
 
 /** The unsubscribe link's words (the user's wish, 2026-12-19): "click here" is the link. */
@@ -193,7 +353,8 @@ export function emailText(parts: EmailParts): string {
   return [parts.letter.trim(), signed ? null : parts.bidder?.trim() || null, footerText(parts)].filter(Boolean).join('\n\n');
 }
 
-const PLACES = /\{\{\s*(title|body|bidder|bidderCountry|client|clientLocation|footer)\s*\}\}/g;
+const PLACES =
+  /\{\{\s*(title|body|bidder|bidderCountry|client|clientLocation|footer|logo|logoLight|color|accent|bg|textColor|soft|font|radius|website|bookingUrl|button|portfolio|portfolioTitle)\s*\}\}/g;
 
 function beforeBodyEnd(html: string, piece: string): string {
   const at = html.search(/<\/body\s*>/i);
@@ -211,6 +372,7 @@ export function fillStyle(html: string, parts: EmailParts): string {
     client: escapeHtml(parts.client ?? ''),
     clientLocation: escapeHtml(parts.clientLocation ?? ''),
     footer: footerHtml(parts),
+    ...brandValues(parts),
   };
   const hasBody = /\{\{\s*body\s*\}\}/.test(html);
   const hasFooter = /\{\{\s*footer\s*\}\}/.test(html);
@@ -218,6 +380,30 @@ export function fillStyle(html: string, parts: EmailParts): string {
   if (!hasBody) out = beforeBodyEnd(out, values['body']!);
   if (!hasFooter) out = beforeBodyEnd(out, values['footer']!);
   return out;
+}
+
+/** The website places (PLAN.md §4): the brand's look, the logo, the booking button and the work cards. */
+function brandValues(parts: EmailParts): Record<string, string> {
+  const brand = parts.brand ?? CLASSIC;
+  const name = parts.bidder?.trim() || brand.name;
+  const cards = parts.cards ?? [];
+  const site = brand.website?.trim();
+  return {
+    logo: logoHtml(brand, name),
+    logoLight: logoHtml(brand, name, true),
+    color: escapeHtml(brand.color),
+    accent: escapeHtml(brand.accent),
+    bg: escapeHtml(brand.bg),
+    textColor: escapeHtml(brand.text),
+    soft: escapeHtml(brand.soft),
+    font: escapeHtml(brand.font),
+    radius: radiusOf(brand.buttonShape),
+    website: site ? `<br><a href="${escapeHtml(site)}" style="color:${escapeHtml(brand.color)};">${escapeHtml(site.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''))}</a>` : '',
+    bookingUrl: escapeHtml(brand.bookingUrl ?? ''),
+    button: brand.bookingUrl ? buttonHtml('Book a 15-min call', brand.bookingUrl, brand) : '',
+    portfolio: cardsHtml(cards, brand),
+    portfolioTitle: cards.length ? 'Work' : '',
+  };
 }
 
 /** The AI's email: romva's footer added (the AI was asked not to make one). */
@@ -233,13 +419,15 @@ export interface StyleView {
   name: string;
   html: string;
   builtin: boolean;
+  /** letter | website | mine */
+  group: 'letter' | 'website' | 'mine';
 }
 
-const builtinView = (style: BuiltinStyle): StyleView => ({ key: style.key, name: style.name, html: style.html, builtin: true });
+const builtinView = (style: BuiltinStyle): StyleView => ({ key: style.key, name: style.name, html: style.html, builtin: true, group: style.group ?? 'letter' });
 
 export async function listStyles(userId: string): Promise<StyleView[]> {
   const own = await prisma.upworkMailStyle.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } });
-  return [...BUILTIN_STYLES.map(builtinView), ...own.map((row) => ({ key: row.id, name: row.name, html: row.html, builtin: false }))];
+  return [...BUILTIN_STYLES.map(builtinView), ...own.map((row) => ({ key: row.id, name: row.name, html: row.html, builtin: false, group: 'mine' as const }))];
 }
 
 /** A style by its key, for this user; unknown (deleted): the default. */
@@ -248,7 +436,7 @@ export async function styleOf(userId: string, key: string | null | undefined): P
   if (builtin) return builtinView(builtin);
   if (key && /^[0-9a-f-]{36}$/i.test(key)) {
     const row = await prisma.upworkMailStyle.findFirst({ where: { id: key, userId } });
-    if (row) return { key: row.id, name: row.name, html: row.html, builtin: false };
+    if (row) return { key: row.id, name: row.name, html: row.html, builtin: false, group: 'mine' };
   }
   return builtinView(BUILTIN_STYLES[0]!);
 }

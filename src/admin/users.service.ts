@@ -34,7 +34,7 @@ import type { CreateUserInput, UpdateUserInput, UserAccountStatus } from './user
 import { buildLocationLabel } from '../auth/login-enrichment.js';
 import { accessOf, remoteColumns, upworkColumn, type Area, type AreaLevel } from '../auth/access.js';
 import { normalizeShares } from '../keys/key-access.js';
-import { pageArea, pagesOf, type PageKey } from '../auth/pages.js';
+import { effectivePages, pageArea, pagesOf, type PageKey } from '../auth/pages.js';
 
 /** One row in the admin's user list, and the shape the profile switcher reads. */
 export interface AdminUserSummary {
@@ -191,7 +191,7 @@ async function toSummary(row: SummaryRow): Promise<AdminUserSummary> {
     superAdmin: row.superAdmin,
     canControlKeys: row.superAdmin || row.canControlKeys,
     ...accessOf(row),
-    pages: pagesOf(row),
+    pages: effectivePages(row),
     status: toApiStatus(row.status),
     createdAt: row.createdAt.toISOString(),
     lastLoginAt: last?.createdAt.toISOString() ?? null,
@@ -422,7 +422,8 @@ export async function updateUser(
   }
   if (!canSee(actor, current)) throw new NotFoundError('No such account.');
 
-  // Page access: the Super Admin, or an admin of each changed page's area (their own account too).
+  // Page access: the Super Admin, or an admin of each changed page's area; set on that area's Users only
+  // (its admins always have the page).
   let pages: PageKey[] | undefined;
   if (input.pages !== undefined) {
     const before = pagesOf(existing);
@@ -432,6 +433,13 @@ export async function updateUser(
       const area = pageArea(key);
       if (!actor.superAdmin && actor[area] !== 'admin') {
         throw new ForbiddenError(`Only the Super Admin or a ${AREA_NAME[area]} Admin can turn this page on or off.`);
+      }
+      if (current[area] !== 'user') {
+        throw new BadRequestError(
+          current[area] === 'admin'
+            ? `A ${AREA_NAME[area]} Admin always has this page.`
+            : `This account has no ${AREA_NAME[area]} access.`,
+        );
       }
     }
     pages = after;

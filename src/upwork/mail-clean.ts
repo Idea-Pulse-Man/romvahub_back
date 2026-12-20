@@ -108,3 +108,61 @@ export function addedWords(html: string, known: Array<string | null | undefined>
   }
   return [...pieces];
 }
+
+/**
+ * "Save as my default style" (user, 2026-12-20): an email made for one job turned back into a style: the letter's
+ * blocks become one {{body}}, the title {{title}}, the sender's name {{bidder}}; romva's footer is left out (it is
+ * added again). Null: the letter was not found in it.
+ */
+export function styleFromEmail(html: string, parts: { letter: string; subject: string | null; bidder: string | null }): string | null {
+  const $ = cheerio.load(withoutFooter(cleanEmailHtml(html)));
+  const letter = ` ${norm(parts.letter)} `;
+  const inLetter = (text: string) => {
+    const words = norm(text);
+    return words.length >= 12 && letter.includes(` ${words} `);
+  };
+  // The biggest pieces of the page that are only letter text.
+  const blocks = $('body *')
+    .toArray()
+    .filter((node) => node.type === 'tag' && !['style', 'script', 'head', 'title'].includes(node.name) && inLetter($(node).text()))
+    .filter((node, _i, all) => !all.some((other) => other !== node && $(other).find(node as never).length > 0));
+  const covered = blocks.reduce((sum, node) => sum + norm($(node).text()).length, 0);
+  if (!blocks.length || covered < norm(parts.letter).length * 0.5) return null;
+
+  const BODY = '{{body}}';
+  const putBody = (node: (typeof blocks)[number]) => {
+    if (node.type !== 'tag') return;
+    if (['p', 'span', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'b', 'strong', 'em', 'i', 'font'].includes(node.name)) $(node).replaceWith(BODY);
+    else $(node).html(BODY);
+  };
+  if (blocks.length === 1) putBody(blocks[0]!);
+  else {
+    // Their nearest common box: from the child holding the first block to the child holding the last, one {{body}}.
+    const chain = (node: (typeof blocks)[number]) => [node, ...$(node).parents().toArray()];
+    const first = chain(blocks[0]!);
+    const common = first.find((box) => blocks.every((node) => node === box || $(box).find(node as never).length > 0))!;
+    const kids = $(common).children().toArray();
+    const holder = (node: (typeof blocks)[number]) => kids.findIndex((kid) => kid === node || $(kid).find(node as never).length > 0);
+    const from = holder(blocks[0]!);
+    const to = holder(blocks[blocks.length - 1]!);
+    putBody(blocks[0]!);
+    for (const kid of kids.slice(from + 1, to + 1)) $(kid).remove();
+    for (const node of blocks.slice(1)) $(node).remove();
+  }
+
+  // The title and the sender's name where they stand alone.
+  const swap = (value: string | null, place: string) => {
+    const want = value?.replace(/\s+/g, ' ').trim();
+    if (!want) return;
+    $('title, body *')
+      .contents()
+      .each((_, node) => {
+        if (node.type === 'text' && (node.data ?? '').replace(/\s+/g, ' ').trim() === want) node.data = place;
+      });
+  };
+  swap(parts.subject, '{{title}}');
+  swap(parts.bidder, '{{bidder}}');
+  let out = $.html();
+  if (!/^\s*<!doctype/i.test(out)) out = `<!doctype html>\n${out}`;
+  return out;
+}

@@ -7,7 +7,7 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
 import { BUILTIN_STYLES, fillStyle, type EmailParts } from '../src/upwork/mail-styles.js';
-import { addedWords, cleanEmailHtml } from '../src/upwork/mail-clean.js';
+import { addedWords, cleanEmailHtml, styleFromEmail } from '../src/upwork/mail-clean.js';
 import { heroPicture, splitLetter } from '../src/upwork/mail-website.js';
 import { recolor } from '../src/upwork/mail-colors.js';
 import { htmlDesigns } from '../src/upwork/proposal-text.js';
@@ -45,6 +45,24 @@ describe('website look, the cleaner, colors and designs', () => {
 
     const answer = '===BEGIN===\n===DESIGN 1===\n<html><body>A</body></html>\n===DESIGN 2===\n<!doctype html><html><body>B</body></html>\n===END===';
     expect(htmlDesigns(answer)).toEqual(['<html><body>A</body></html>', '<!doctype html><html><body>B</body></html>']);
+    // One email with a doctype is one design, not an empty "<!doctype html>" + the email (2026-12-20).
+    expect(htmlDesigns('===BEGIN===\n```html\n<!doctype html>\n<html><body>A</body></html>\n```\n===END===')).toEqual(['<!doctype html>\n<html><body>A</body></html>']);
+  });
+
+  it('turns a job’s email into a style: the letter one {{body}}, the title and the name places (2026-12-20)', () => {
+    const letter = 'Hi Justin,\n\nI have built three sales dashboards in React.\n\nI would start with the data model this week.\n\nBest Regards,\nAlex Smith';
+    const email =
+      '<html><head><title>Your dashboard</title></head><body><table><tr><td><h1>Your dashboard</h1></td></tr><tr><td>' +
+      '<p>Hi Justin,</p><p>I have built three sales dashboards in React.</p><h2>How I would build it</h2>' +
+      '<p>I would start with the data model this week.</p><p>Best Regards,<br>Alex Smith</p></td></tr>' +
+      '<tr><td><img src="https://a.com/x.png" alt="Work"></td></tr></table><div data-romva-footer="1">Alex Smith, Poland</div></body></html>';
+    const style = styleFromEmail(email, { letter, subject: 'Your dashboard', bidder: 'Alex Smith' })!;
+    expect(style.match(/\{\{body\}\}/g)).toHaveLength(1);
+    expect(style).toContain('<h1>{{title}}</h1>');
+    expect(style).toContain('https://a.com/x.png');
+    expect(style).not.toMatch(/sales dashboards|data model|How I would build|data-romva-footer/);
+    expect(fillStyle(style, { ...PARTS, letter: 'Hi Sam,\n\nA new letter.' })).toContain('A new letter.');
+    expect(styleFromEmail('<html><body><p>Nothing of the letter</p></body></html>', { letter, subject: null, bidder: null })).toBeNull();
   });
 
   it('the website look (2026-12-20): a hero with a background picture, the letter in sections, a milestone timeline', async () => {

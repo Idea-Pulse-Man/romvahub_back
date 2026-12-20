@@ -527,6 +527,12 @@ upworkRouter.put('/jobs/:id/proposal/html/edit', requirePage('htmlStyle'), valid
   res.json(await proposalMail.saveHtmlEdit(actor(req), valid.params.id, valid.body));
 });
 
+// "Save as my default style" (2026-12-20): this job's email becomes the user's ★ style.
+upworkRouter.post('/jobs/:id/proposal/save-style', requirePage('htmlStyle'), validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await proposalMail.saveEmailAsStyle(actor(req), valid.params.id));
+});
+
 upworkRouter.post('/jobs/:id/proposal/recolor', requirePage('htmlStyle'), validate({ params: UpworkJobIdParamsSchema, body: RecolorSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof RecolorSchema>, { id: string }>;
   res.json(await proposalMail.recolorEmail(actor(req), valid.params.id, valid.body));

@@ -131,7 +131,7 @@ export function htmlQuestion(prompt: string, data: HtmlData): string {
     `### The style (HTML)\n${cut(data.styleHtml, 60_000)}`,
     `### The title\n${data.subject}`,
     `### The letter\n${cut(data.letter, 12_000)}`,
-    `### The sender\n${or(data.bidder)}, ${or(data.bidderCountry)}`,
+    `### The sender\n${or(data.bidder)} (sign with the name only: romva's footer adds the name and country)`,
     `### The client\n${or(data.client)}, ${or(data.clientLocation)}`,
   ].join('\n\n');
 }
@@ -152,6 +152,9 @@ export function htmlResult(answer: string): string {
   return text.slice(first, last + 1).trim();
 }
 
+/** An HTML piece with a real tag in it (not a lone "<!doctype html>"). */
+export const hasEmail = (html: string): boolean => /<[a-z]/i.test(html);
+
 /** Between the designs in step 5's text (PLAN.md §4: free design makes several). */
 export const DESIGN_SPLIT = '\n<!--romva:design-->\n';
 
@@ -166,10 +169,12 @@ export function htmlDesigns(answer: string): string[] {
   const end = /={2,}\s*END\s*={2,}(?![\s\S]*={2,}\s*END\s*={2,})/i.exec(text);
   if (end) text = text.slice(0, end.index);
   const marked = text.split(/={2,}\s*DESIGN\s*\d*\s*={2,}/i).slice(1);
-  const parts = marked.length ? marked : text.split(/(?=<!doctype html|<html\b)/i);
+  // One document is "<!doctype html>" + "<html>" (2026-12-20: splitting at both made design 1 an empty doctype):
+  // split before each doctype when there is one, else before each <html>.
+  const parts = marked.length ? marked : text.split(/<!doctype html/i.test(text) ? /(?=<!doctype html)/i : /(?=<html\b)/i);
   return parts
     .map((part) => htmlResult(part))
-    .filter(Boolean)
+    .filter(hasEmail)
     .slice(0, 3);
 }
 

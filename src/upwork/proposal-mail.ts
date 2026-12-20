@@ -35,12 +35,12 @@ import {
   type ProposalView,
   type StepInput,
 } from './proposal.service.js';
-import { DEFAULT_OPT_OUT, DEFAULT_STYLE, STYLE_MAX, emailText, fillStyle, letterFor, styleOf, withFooter, type EmailParts, type WorkCard } from './mail-styles.js';
+import { DEFAULT_OPT_OUT, DEFAULT_STYLE, STYLE_MAX, emailText, fillStyle, letterFor, listStyles, styleOf, withFooter, type EmailParts, type StyleView, type WorkCard } from './mail-styles.js';
 import { brandOf, brandWarnings } from './mail-brand.js';
-import { addedWords, cleanEmailHtml, emailChecks, withoutFooter, type EmailChecks } from './mail-clean.js';
+import { addedWords, cleanEmailHtml, emailChecks, styleFromEmail, withoutFooter, type EmailChecks } from './mail-clean.js';
 import { colorsIn, recolor } from './mail-colors.js';
 import { freeQuestion, lookOf, pictureChoice, websiteQuestion, workCards, type PictureChoice } from './mail-design.js';
-import { DESIGN_SPLIT } from './proposal-text.js';
+import { DESIGN_SPLIT, hasEmail } from './proposal-text.js';
 import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
@@ -407,7 +407,8 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   const finished = (doc: string) => (shown ? withFooter(aiHtml(cleanEmailHtml(doc)), shown) : doc);
 
   // Free design: the AI's designs (one, or several), and the one used.
-  const designs = row?.text ? row.text.split(DESIGN_SPLIT).filter(Boolean) : [];
+  // A lone "<!doctype html>" piece (saved by the old split, before 2026-12-20) is no design: those emails show again.
+  const designs = row?.text ? row.text.split(DESIGN_SPLIT).filter(hasEmail) : [];
   const design = Math.max(0, Math.min(link.proposalDesign ?? 0, designs.length - 1));
   const edit = link.proposalHtmlEdit?.trim() ? link.proposalHtmlEdit : null;
   const editOutOfDate = Boolean(edit && parts && link.proposalHtmlEditHash !== letterHash(parts));
@@ -583,6 +584,28 @@ export async function saveHtmlEdit(actor: UpworkActor, id: string, input: { html
     await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalHtmlEditHash: letterHash(parts) } });
   }
   return emailView(await ownLink(actor, id), actor.id);
+}
+
+/**
+ * "Save as my default style" (user, 2026-12-20): the email this job shows (the AI's, or the hand edit) becomes one of
+ * the user's styles and the ★ one, so new jobs start with it. Not saved: the AI's email stays this job's only.
+ */
+export async function saveEmailAsStyle(actor: UpworkActor, id: string): Promise<{ styles: StyleView[]; defaultStyle: string; name: string }> {
+  const link = await ownLink(actor, id);
+  const view = await emailView(link, actor.id);
+  if (!view.html || !view.text) throw new BadRequestError('Make the HTML first.');
+  const [proposal, settings] = await Promise.all([proposalView(link, actor.id), mailSettings(link.userId)]);
+  const parts = partsOf(link, proposal, settings);
+  const html = styleFromEmail(view.html, { letter: view.text, subject: parts?.subject ?? view.subject, bidder: parts?.bidder ?? null });
+  if (!html) throw new BadRequestError('romva could not find the letter in this email, so it cannot be a style. Use “Make your own” instead.');
+  if (html.length > STYLE_MAX) throw new BadRequestError('The email is too big for a style: put pictures in as links.');
+  const day = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const name = `AI · ${view.style.name} · ${day}`.slice(0, 80);
+  const row = await prisma.upworkMailStyle.create({ data: { userId: link.userId, name, html } });
+  // This job keeps the style its email was made from (following the ★, its AI email would read "out of date").
+  if (!link.proposalStyle) await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalStyle: view.style.key } });
+  await saveMailSettings(link.userId, { defaultStyle: row.id });
+  return { styles: await listStyles(link.userId), defaultStyle: row.id, name };
 }
 
 /**

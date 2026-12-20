@@ -54,6 +54,9 @@ import {
   BrandAiSchema,
   BlockAiSchema,
   MailAiParamsSchema,
+  FollowUpTextSchema,
+  FollowUpAiSchema,
+  FollowUpSendSchema,
   DraftSchema,
   DraftParamsSchema,
   DraftAiSchema,
@@ -531,6 +534,21 @@ upworkRouter.post('/jobs/:id/proposal/recolor', validate({ params: UpworkJobIdPa
 upworkRouter.post('/jobs/:id/proposal/test', validate({ params: UpworkJobIdParamsSchema, body: TestMailSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof TestMailSchema>, { id: string }>;
   res.json(await proposalMail.sendTest(actor(req), valid.params.id, valid.body.mailboxId));
+});
+
+upworkRouter.put('/jobs/:id/proposal/follow-up', validate({ params: UpworkJobIdParamsSchema, body: FollowUpTextSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof FollowUpTextSchema>, { id: string }>;
+  res.json(await proposalMail.saveFollowUp(actor(req), valid.params.id, valid.body.text));
+});
+
+upworkRouter.post('/jobs/:id/proposal/follow-up/ai', validate({ params: UpworkJobIdParamsSchema, body: FollowUpAiSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof FollowUpAiSchema>, { id: string }>;
+  res.json({ run: await proposalMail.followUpAi(actor(req), valid.params.id, valid.body) });
+});
+
+upworkRouter.post('/jobs/:id/proposal/follow-up/send', validate({ params: UpworkJobIdParamsSchema, body: FollowUpSendSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof FollowUpSendSchema>, { id: string }>;
+  res.json(await proposalMail.sendFollowUp(actor(req), valid.params.id, valid.body.text ?? null));
 });
 
 upworkRouter.put('/jobs/:id/proposal/email/to', validate({ params: UpworkJobIdParamsSchema, body: MailToSchema }), async (req, res) => {

@@ -118,6 +118,26 @@ describe('Apply and the AI’s HTML', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('Follow up (2026-12-20): as the same bidder, from the same mailbox, to the same people, "Re: " the subject', async () => {
+    const id = await readyJob();
+    const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    expect((await emailOf(id)).followUp).toBeNull();
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/follow-up/send`).send({ text: 'Hi' }).expect(400);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200);
+    // The job's bidder changes later: the follow-up still goes as the one who bid.
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Other Person', country: 'Spain' }).expect(200);
+    let email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/follow-up`).send({ text: 'Hi Justin,\n\nA quick idea for the dashboard.\n\nBest Regards' }).expect(200)).body;
+    expect(email.followUp).toMatchObject({ subject: 'Re: Your sales dashboard', from: 'alex@gmail.com', bidderName: 'Alex Smith', bidderCountry: 'Poland', to: ['justin@acme.com'], sent: 0, problem: null });
+    expect(email.followUp.text).toContain('A quick idea');
+
+    email = (await user.agent.post(`/api/upwork/jobs/${id}/proposal/follow-up/send`).send({}).expect(200)).body;
+    expect(sent[1]).toMatchObject({ to: 'justin@acme.com', subject: 'Re: Your sales dashboard', from: { name: 'Alex Smith', address: 'alex@gmail.com' } });
+    expect(sent[1]!.text).toContain('A quick idea for the dashboard.');
+    expect(email.sent[0]).toMatchObject({ kind: 'followup', bidderName: 'Alex Smith', bidderCountry: 'Poland' });
+    expect(email.sent[1]).toMatchObject({ kind: 'proposal', bidderName: 'Alex Smith', bidderCountry: 'Poland' });
+    expect(email.followUp).toMatchObject({ text: '', sent: 1 });
+  });
+
   it('sends to the right person’s emails by default, or to several picked people in one email: "Hi Danny and Sophia,"', async () => {
     const id = await readyJob();
     const link = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id }, select: { jobId: true } });

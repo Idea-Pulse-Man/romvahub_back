@@ -75,6 +75,42 @@ export const DEFAULT_WEBSITE_PROMPT =
   'text on every picture, readable on a phone. Do not add a footer, an address or an unsubscribe line: romva adds ' +
   'them. Answer with the whole HTML document.';
 
+/**
+ * The follow-up email (user, 2026-12-20: "Send again" writes a follow-up message, with a default prompt): a short
+ * reminder to a client who has not answered the proposal email.
+ */
+export const DEFAULT_FOLLOWUP_PROMPT =
+  'Write a short follow-up email to a client who has not answered the proposal email below. 50–110 words, plain text, ' +
+  '2–3 short paragraphs. Greet them the same way the first email did ("Hi <name>,"). Remind them of the proposal in one ' +
+  'sentence, then add one new, useful point about their job (a question, a first step or a small idea): never repeat ' +
+  'the first email. End with one easy ask (a short call or a reply), a sign-off and the bidder\'s name. Polite and ' +
+  'low-pressure: no "just checking in" or "bumping this", no urgency, no discounts. Never invent experience, numbers, ' +
+  'clients or links: use only the first email and the job. No subject line, no title, no markdown.';
+
+/** What the AI is given for a follow-up: the prompt, the first email, the job and how long ago it went. */
+export function followUpQuestion(input: {
+  prompt: string;
+  first: { subject: string; letter: string | null; sentAt: Date; to: string };
+  followUps: number;
+  bidder: string | null;
+  bidderCountry: string | null;
+  job: { title: string; description: string | null };
+  client: string | null;
+}): string {
+  const days = Math.max(0, Math.round((Date.now() - input.first.sentAt.getTime()) / 86_400_000));
+  return [
+    input.prompt.trim(),
+    ANSWER_FORMAT,
+    `### The first email (sent ${days ? `${days} day${days > 1 ? 's' : ''} ago` : 'today'} to ${input.first.to})\nSubject: ${input.first.subject}\n\n${(input.first.letter ?? '').slice(0, 4000) || 'not kept'}`,
+    input.followUps ? `### Follow-ups sent already\n${input.followUps}: write something new, shorter than before.` : null,
+    `### The bidder\n${input.bidder?.trim() || 'not given'}${input.bidderCountry?.trim() ? ` (${input.bidderCountry.trim()})` : ''}`,
+    `### The client\n${input.client?.trim() || 'not known'}`,
+    `### The job\n${input.job.title}\n${(input.job.description ?? '').slice(0, 2500)}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 /** What the HTML email is made of (the AI option). */
 export interface HtmlData {
   styleHtml: string;

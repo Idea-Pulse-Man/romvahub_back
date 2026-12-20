@@ -15,6 +15,7 @@ import { startUpworkAlerts } from './telegram/upwork-alerts.js';
 import { startQuickFind } from './upwork/linkedin.service.js';
 import { startClientRelink } from './upwork/clients.js';
 import { startMailQueue } from './upwork/mail-compose.js';
+import { clearStuckApplies } from './upwork/proposal.service.js';
 
 const app = createApp();
 
@@ -50,6 +51,8 @@ const server = app.listen(env.PORT, () => {
   startClientReread();
   // Every 15 seconds: Compose emails queued one by one, within each mailbox's daily limit (PLAN.md §4 phase 2).
   startMailQueue();
+  // An email "Run all + Apply by email" was sending when the server stopped: no longer waited for.
+  void clearStuckApplies().catch((error: unknown) => logger.warn({ err: error }, 'Stuck Run all emails not cleared'));
 });
 
 /**

@@ -256,6 +256,11 @@ model UpworkMailSent {
   toAddress   String
   subject     String
   messageId   String?
+  /// `proposal` (Apply) or `followup` (Follow up, 2026-12-20).
+  kind        String         @default("proposal")
+  /// Who bid, as the email went out (2026-12-20): a follow-up goes out as the same bidder, from the same mailbox.
+  bidderName    String?
+  bidderCountry String?
   sentAt      DateTime       @default(now())
 
   @@index([jobUserId, sentAt(sort: Desc)])
@@ -407,6 +412,8 @@ model UpworkMailTask {
   subject     String
   html        String
   text        String
+  /// `proposal` or `followup` (2026-12-20): kept in the job's sent list as that.
+  kind        String         @default("proposal")
   /// `waiting` (for betaU), `sending` (betaU took it), `sent` or `failed`.
   status      String         @default("waiting")
   message     String?
@@ -696,6 +703,8 @@ model UpworkJobUser {
   proposalDesign        Int?
   /// The pictures the email shows: { refs: bool, portfolio: bool } (left out: both on).
   proposalMailPictures  Json?
+  /// The follow-up email being written (2026-12-20); cleared when it is sent.
+  proposalFollowUp String?
   proposalSteps  UpworkProposalStep[]
   /// The proposal emails Apply sent for this job.
   mailSent       UpworkMailSent[]

@@ -21,7 +21,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { savedContact } from './contact.service.js';
 import { peopleOf, samePerson } from './people.js';
-import { htmlQuestion } from './proposal-text.js';
+import { followUpQuestion, htmlQuestion } from './proposal-text.js';
 import {
   clientOf,
   htmlPromptOf,
@@ -42,7 +42,9 @@ import { colorsIn, recolor } from './mail-colors.js';
 import { freeQuestion, lookOf, pictureChoice, websiteQuestion, workCards, type PictureChoice } from './mail-design.js';
 import { DESIGN_SPLIT } from './proposal-text.js';
 import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
-import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView } from './upwork-mail-tasks.js';
+import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
+import { startMailAi, type MailAiView } from './mail-ai.js';
+import type { RouteInput } from './methods.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
 
 // ------------------------------------------------------------------ the user's mail settings (My profile → Mail)
@@ -285,8 +287,10 @@ export interface EmailView {
   /** The profile's last mailbox. */
   lastMailboxId: string | null;
   hasAddress: boolean;
-  /** The emails Apply sent for this job, newest first. */
-  sent: Array<{ to: string; from: string; subject: string; sentAt: string }>;
+  /** The emails sent for this job (Apply and Follow up), newest first, with who bid (2026-12-20). */
+  sent: Array<{ to: string; from: string; subject: string; sentAt: string; kind: SentKind; bidderName: string | null; bidderCountry: string | null }>;
+  /** Follow up (2026-12-20): after the proposal email went; null before. */
+  followUp: FollowUpView | null;
   /**
    * The newest email betaU sends (or sent) from the mail signed in in the browser (phase 3, in the last day): the
    * page hands a `waiting` one to betaU, and watches it until it is sent or failed.
@@ -295,6 +299,57 @@ export interface EmailView {
 }
 
 const RUNNING = ['waiting', 'working'];
+
+/**
+ * The follow-up email (user, 2026-12-20): it goes out as the bidder of the proposal email, from the same mailbox,
+ * to the same people, with "Re: " and the proposal's subject. The text is written by hand or by the AI with the
+ * "Follow-up email (AI)" prompt.
+ */
+export interface FollowUpView {
+  text: string;
+  subject: string;
+  mailboxId: string | null;
+  from: string;
+  bidderName: string | null;
+  bidderCountry: string | null;
+  to: string[];
+  /** Follow-ups sent so far. */
+  sent: number;
+  /** Why it cannot be sent now (null: it can, once it has text). */
+  problem: string | null;
+}
+
+type SentRow = Awaited<ReturnType<typeof prisma.upworkMailSent.findMany>>[number];
+
+const reSubject = (subject: string) => (/^re:/i.test(subject.trim()) ? subject.trim() : `Re: ${subject.trim()}`);
+
+function followUpOf(link: ProposalLink, sentRows: SentRow[], mailboxes: MailboxView[], blocked: string[], mailTask: MailTaskView | null): FollowUpView | null {
+  const bid = sentRows.find((row) => row.kind !== 'followup');
+  if (!bid) return null;
+  const box = mailboxes.find((one) => one.id === bid.mailboxId) ?? null;
+  const to = bid.toAddress
+    .split(',')
+    .map((one) => one.trim().toLowerCase())
+    .filter((one) => one && !blocked.includes(one));
+  const problem = !box
+    ? `The mailbox the proposal went from (${bid.fromAddress}) is not on My profile → Mail any more.`
+    : !to.length
+      ? 'Everyone the proposal went to is marked “No more emails”.'
+      : mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')
+        ? `betaU is sending an email from ${browserName(mailTask.provider)} in your browser.`
+        : null;
+  return {
+    text: link.proposalFollowUp ?? '',
+    subject: reSubject(bid.subject),
+    mailboxId: box?.id ?? null,
+    from: bid.fromAddress,
+    bidderName: bid.bidderName,
+    bidderCountry: bid.bidderCountry,
+    to,
+    sent: sentRows.filter((row) => row.kind === 'followup' && row.sentAt > bid.sentAt).length,
+    problem,
+  };
+}
 
 /** The job's email parts with the brand and the work cards (PLAN.md §4), and the style and prompt in force. */
 async function designOf(link: ProposalLink, proposal: ProposalView, settings: MailSettings, from: string | null) {
@@ -422,7 +477,16 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     mailboxes,
     lastMailboxId: settings.lastMailboxId,
     hasAddress: Boolean(link.proposalBidderAddress?.trim()),
-    sent: sentRows.map((sent) => ({ to: sent.toAddress, from: sent.fromAddress, subject: sent.subject, sentAt: sent.sentAt.toISOString() })),
+    sent: sentRows.map((sent) => ({
+      to: sent.toAddress,
+      from: sent.fromAddress,
+      subject: sent.subject,
+      sentAt: sent.sentAt.toISOString(),
+      kind: sent.kind === 'followup' ? ('followup' as const) : ('proposal' as const),
+      bidderName: sent.bidderName,
+      bidderCountry: sent.bidderCountry,
+    })),
+    followUp: mine ? followUpOf(link, sentRows, mailboxes, settings.noMoreEmails, mailTask) : null,
     mailTask,
   };
 }
@@ -595,6 +659,79 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
   }
   const sent = await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject: now.subject, html: now.html, text: now.text, unsubscribe: true });
   await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: now.subject, messageId: sent.messageId });
+}
+
+/** The follow-up's text, as typed (or as the AI wrote it); empty: none. */
+export async function saveFollowUp(actor: UpworkActor, id: string, text: string | null): Promise<EmailView> {
+  const link = await ownLink(actor, id);
+  const value = text?.replace(/\r\n?/g, '\n').trim().slice(0, 8000) || null;
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalFollowUp: value } });
+  return emailView(await ownLink(actor, id), actor.id);
+}
+
+/** The AI writes the follow-up (the "Follow-up email (AI)" prompt); the page waits for the run and keeps its text. */
+export async function followUpAi(actor: UpworkActor, id: string, given: RouteInput = {}): Promise<MailAiView> {
+  const link = await ownLink(actor, id);
+  const [proposal, bid, followUps, prompt] = await Promise.all([
+    proposalView(link, actor.id),
+    prisma.upworkMailSent.findFirst({ where: { jobUserId: link.id, kind: 'proposal' }, orderBy: { sentAt: 'desc' } }),
+    prisma.upworkMailSent.count({ where: { jobUserId: link.id, kind: 'followup' } }),
+    htmlPromptOf(link.userId, 'followup'),
+  ]);
+  if (!bid) throw new BadRequestError('Send the proposal first: a follow-up comes after it.');
+  const question = followUpQuestion({
+    prompt: prompt.text,
+    first: { subject: bid.subject, letter: proposal.final, sentAt: bid.sentAt, to: bid.toAddress },
+    followUps,
+    bidder: bid.bidderName,
+    bidderCountry: bid.bidderCountry,
+    job: { title: link.job.title, description: link.job.description },
+    client: clientOf(link.job).name,
+  });
+  const { done: _done, ...run } = await startMailAi(link.userId, 'compose', question, given);
+  return run;
+}
+
+/**
+ * Sends the follow-up: as the proposal's bidder, from its mailbox, to its people, "Re: " its subject, in the job's
+ * letter style (a website style: the US cold email). Kept in the sent list as a follow-up; the text is cleared when
+ * it went (from the browser: when betaU says so).
+ */
+export async function sendFollowUp(actor: UpworkActor, id: string, text: string | null): Promise<EmailView> {
+  const link = await ownLink(actor, id);
+  if (text != null) await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalFollowUp: text.replace(/\r\n?/g, '\n').trim().slice(0, 8000) || null } });
+  const fresh = await ownLink(actor, id);
+  const view = await emailView(fresh, fresh.userId);
+  const follow = view.followUp;
+  if (!follow) throw new BadRequestError('Send the proposal first: a follow-up comes after it.');
+  if (follow.problem) throw new BadRequestError(follow.problem);
+  const letter = follow.text.trim();
+  if (!letter) throw new BadRequestError('Write the follow-up first (or let the AI write it).');
+  const box = await ownMailbox(fresh.userId, follow.mailboxId!);
+  const settings = await mailSettings(fresh.userId);
+  const parts: EmailParts = {
+    subject: follow.subject,
+    letter,
+    bidder: follow.bidderName,
+    bidderCountry: follow.bidderCountry,
+    client: clientOf(fresh.job).name,
+    clientLocation: clientOf(fresh.job).location,
+    address: fresh.proposalBidderAddress?.trim() || '',
+    optOut: settings.optOut,
+    unsubscribeTo: settings.unsubscribeLink ? box.address : null,
+  };
+  const jobStyle = await styleOf(fresh.userId, fresh.proposalStyle ?? settings.defaultStyle);
+  const style = jobStyle.group === 'letter' ? jobStyle : await styleOf(fresh.userId, 'us-cold');
+  const html = fillStyle(style.html, parts);
+  const plain = emailText(parts);
+  if (box.kind === 'browser') {
+    await startMailTask({ userId: fresh.userId, jobUserId: fresh.id, mailbox: box, to: follow.to.join(','), subject: follow.subject, html, text: plain, kind: 'followup' });
+  } else {
+    const to = follow.to.join(', ');
+    const sent = await sendFrom(fresh.userId, box.id, { fromName: follow.bidderName, to, subject: follow.subject, html, text: plain, unsubscribe: true });
+    await recordSent(fresh.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: follow.subject, messageId: sent.messageId, kind: 'followup' });
+  }
+  return emailView(await ownLink(actor, id), actor.id);
 }
 
 /** The emails picked on Apply's ▾ (several: one email to them all, "Hi Danny and Sophia,"); [] = romva's pick again. */

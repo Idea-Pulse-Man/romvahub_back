@@ -371,7 +371,7 @@ export const MethodsSchema = z.partialRecord(
 /** The four proposal prompts; null or "": back to the default. Step 2's default, the proposal rule, is long (2026-12-11). */
 export const PromptsSchema = z.partialRecord(
   // The four steps' system prompts, and the HTML email's (2026-12-17).
-  z.enum(['1', '2', '3', '4', 'html', 'website']),
+  z.enum(['1', '2', '3', '4', 'html', 'website', 'followup']),
   z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
 );
 
@@ -495,6 +495,10 @@ export const SitePictureSchema = z.object({ url: z.string().trim().min(4).max(50
 const aiRoute = { site: z.enum(AI_SITE_VALUES).nullish(), via, keyId: z.uuid().nullish() };
 export const BrandAiSchema = z.object({ describe: z.string().trim().max(600).nullish(), website: z.string().trim().max(500).nullish(), ...aiRoute });
 export const BlockAiSchema = z.object({ html: z.string().min(1).max(40_000), ask: z.string().trim().min(2).max(500), brand: z.string().max(64).nullish(), ...aiRoute });
+/** Follow up (2026-12-20): its text (typed or the AI's), the AI that writes it, and Send. */
+export const FollowUpTextSchema = z.object({ text: z.string().max(8000).nullable() });
+export const FollowUpAiSchema = z.object({ ...aiRoute });
+export const FollowUpSendSchema = z.object({ text: z.string().max(8000).nullish() });
 export const MailAiParamsSchema = z.object({ aiId: z.uuid('Not a valid AI run id.') });
 export const MailDailyLimitSchema = z.object({ dailyLimit: z.number().int().min(1).max(2000) });
 const recipient = z.object({ email: z.string().trim().min(3).max(200), name: z.string().trim().max(120).nullish() });

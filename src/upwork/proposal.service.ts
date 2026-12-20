@@ -31,6 +31,7 @@ import {
   DEFAULT_HTML_PROMPT,
   DEFAULT_PROMPTS,
   DEFAULT_WEBSITE_PROMPT,
+  DEFAULT_FOLLOWUP_PROMPT,
   htmlStepResult,
   proposalCheck,
   proposalQuestion,
@@ -174,8 +175,9 @@ const obj = (value: unknown): Record<string, unknown> =>
 type StepKey = '1' | '2' | '3' | '4';
 /** The four steps' system prompts, and the HTML email's (the HTML Style tab's AI option, 2026-12-17). */
 /** `website` (PLAN.md §4, 2026-12-19): the AI's website design and free design. */
-type PromptKey = StepKey | 'html' | 'website';
-const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website'];
+/** `followup` (2026-12-20): the follow-up email after the proposal email. */
+type PromptKey = StepKey | 'html' | 'website' | 'followup';
+const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website', 'followup'];
 const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   '1': DEFAULT_PROMPTS[1],
   '2': DEFAULT_PROMPTS[2],
@@ -183,8 +185,9 @@ const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   '4': DEFAULT_PROMPTS[4],
   html: DEFAULT_HTML_PROMPT,
   website: DEFAULT_WEBSITE_PROMPT,
+  followup: DEFAULT_FOLLOWUP_PROMPT,
 };
-const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)' };
+const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)', followup: 'Follow-up email (AI)' };
 
 /**
  * Where a step's system prompt comes from (the user's names, 2026-12-17):
@@ -213,7 +216,7 @@ function savedTexts(value: unknown): Partial<Record<PromptKey, string>> {
 
 /** The saved texts of the four steps only (this job's own prompts are steps only). */
 function stepTexts(value: unknown): Partial<Record<StepKey, string>> {
-  const { html: _html, website: _website, ...steps } = savedTexts(value);
+  const { html: _html, website: _website, followup: _followup, ...steps } = savedTexts(value);
   return steps;
 }
 
@@ -245,7 +248,7 @@ export function promptsOf(saved: Prisma.JsonValue | null | undefined, admin: Par
 }
 
 /** The HTML email's system prompt for a user (the HTML Style tab's AI option). */
-export async function htmlPromptOf(userId: string, key: 'html' | 'website' = 'html'): Promise<PromptNow> {
+export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' = 'html'): Promise<PromptNow> {
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
   return promptNow(key, savedTexts(row?.proposalPrompts), admin);
 }
@@ -489,6 +492,8 @@ export interface ProposalView {
   runAll: boolean;
   /** Run all sends the email when it ends ("Run all + Apply by email", 2026-12-19). */
   applyAfter: boolean;
+  /** Run all ended and its email is being sent now (2026-12-20). */
+  applying: boolean;
   /** "Use value" on card 1: step 2 gets step 1's `valueLinks` (off: nothing from step 1). */
   useLinks: boolean;
   steps: StepView[];
@@ -652,8 +657,10 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     id: link.id,
     mine,
     note: fresh.proposalNote,
-    runAll: fresh.proposalRunAll,
-    applyAfter: fresh.proposalRunAll && Boolean(fresh.proposalApplyAfter),
+    // Run all is on until its email went too (2026-12-20: the page stopped looking before it was sent).
+    runAll: fresh.proposalRunAll || Boolean(fresh.proposalApplyAfter),
+    applyAfter: Boolean(fresh.proposalApplyAfter),
+    applying: !fresh.proposalRunAll && Boolean(fresh.proposalApplyAfter),
     useLinks: ctx.useLinks,
     steps,
     final: parts?.letter ?? null,
@@ -1022,9 +1029,18 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
   const rows = byStep(await stepRows(jobUserId));
   const next = nextToRun(rows, await contextOf(full as LinkRow));
   if (!next) {
-    await prisma.upworkJobUser.update({ where: { id: jobUserId }, data: { proposalRunAll: false, proposalApplyAfter: null } });
+    // Taken once (two answers at once never send twice); "Apply after" is kept until the email went, so the page
+    // keeps looking and shows it sent (2026-12-20).
+    const { count } = await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, proposalRunAll: true }, data: { proposalRunAll: false } });
+    if (!count) return;
     // "Run all + Apply by email" (2026-12-19): the email goes out now.
-    if (link.proposalApplyAfter) await (await import('./proposal-mail.js')).applyAfterRunAll(jobUserId, link.proposalApplyAfter);
+    if (link.proposalApplyAfter) {
+      try {
+        await (await import('./proposal-mail.js')).applyAfterRunAll(jobUserId, link.proposalApplyAfter);
+      } finally {
+        await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, proposalRunAll: false }, data: { proposalApplyAfter: null } });
+      }
+    }
     return;
   }
   try {
@@ -1039,6 +1055,11 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
     if (!row) await prisma.upworkProposalStep.create({ data: { jobUserId, step: next, status: 'failed', message } }).catch(() => undefined);
     else await prisma.upworkProposalStep.updateMany({ where: { id: row.id, status: { notIn: RUNNING } }, data: { status: 'failed', message } });
   }
+}
+
+/** On start: an email Run all was sending when the server stopped is no longer waited for. */
+export async function clearStuckApplies(): Promise<void> {
+  await prisma.upworkJobUser.updateMany({ where: { proposalRunAll: false, proposalApplyAfter: { not: null } }, data: { proposalApplyAfter: null } });
 }
 
 /** The same rows `findOwned` reads (the job, and its user). */

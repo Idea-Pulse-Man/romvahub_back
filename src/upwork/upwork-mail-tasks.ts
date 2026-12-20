@@ -26,6 +26,9 @@ const SEND_MS = 10 * 60_000;
 /** Tasks are kept this long (their HTML with them), then removed. */
 const KEEP_DAYS = 30;
 
+/** What a sent email was for: the proposal (Apply) or a follow-up (2026-12-20). */
+export type SentKind = 'proposal' | 'followup';
+
 export type MailTaskStatus = 'waiting' | 'sending' | 'sent' | 'failed';
 
 export interface MailTaskView {
@@ -66,9 +69,12 @@ export async function startMailTask(input: {
   subject: string;
   html: string;
   text: string;
+  /** A follow-up (2026-12-20); else the proposal. */
+  kind?: SentKind;
 }): Promise<MailTaskView> {
   const row = await prisma.upworkMailTask.create({
     data: {
+      kind: input.kind ?? 'proposal',
       userId: input.userId,
       jobUserId: input.jobUserId,
       mailboxId: input.mailbox.id,
@@ -159,13 +165,34 @@ export async function takeMailTask(userId: string, id: string, { peek = false } 
  */
 export async function recordSent(
   jobUserId: string,
-  sent: { mailboxId: string | null; from: string; to: string; subject: string; messageId: string | null },
+  sent: { mailboxId: string | null; from: string; to: string; subject: string; messageId: string | null; kind?: SentKind },
 ): Promise<void> {
-  const link = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { id: true, userId: true, status: true } });
-  if (!link) return;
-  await prisma.upworkMailSent.create({
-    data: { jobUserId: link.id, mailboxId: sent.mailboxId, fromAddress: sent.from, toAddress: sent.to, subject: sent.subject, messageId: sent.messageId },
+  const link = await prisma.upworkJobUser.findUnique({
+    where: { id: jobUserId },
+    select: { id: true, userId: true, status: true, proposalBidderName: true, proposalBidderCountry: true },
   });
+  if (!link) return;
+  const kind = sent.kind ?? 'proposal';
+  // Who bid (2026-12-20): the proposal's bidder now; a follow-up keeps the bidder of the proposal it follows.
+  const first =
+    kind === 'followup'
+      ? await prisma.upworkMailSent.findFirst({ where: { jobUserId: link.id, kind: 'proposal' }, orderBy: { sentAt: 'desc' }, select: { bidderName: true, bidderCountry: true } })
+      : null;
+  await prisma.upworkMailSent.create({
+    data: {
+      jobUserId: link.id,
+      mailboxId: sent.mailboxId,
+      fromAddress: sent.from,
+      toAddress: sent.to,
+      subject: sent.subject,
+      messageId: sent.messageId,
+      kind,
+      bidderName: first ? first.bidderName : link.proposalBidderName,
+      bidderCountry: first ? first.bidderCountry : link.proposalBidderCountry,
+    },
+  });
+  // The follow-up went: its text is cleared for the next one.
+  if (kind === 'followup') await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalFollowUp: null } });
   if (link.status !== 'APPLIED' && link.status !== 'REPLY') {
     await prisma.upworkJobUser.update({ where: { id: link.id }, data: { status: 'APPLIED' } });
     publish([{ kind: 'updated', id: link.id, userId: link.userId }]);
@@ -191,7 +218,7 @@ export async function mailTaskSent(userId: string, id: string): Promise<MailTask
       await prisma.upworkMailbox.updateMany({ where: { id: row.mailboxId }, data: { lastUsedAt: new Date(), lastError: null } });
     }
     if (row.jobUserId) {
-      await recordSent(row.jobUserId, { mailboxId: row.mailboxId, from: row.fromAddress, to: row.toAddress, subject: row.subject, messageId: null });
+      await recordSent(row.jobUserId, { mailboxId: row.mailboxId, from: row.fromAddress, to: row.toAddress, subject: row.subject, messageId: null, kind: row.kind === 'followup' ? 'followup' : 'proposal' });
     }
   }
   return mailTaskView(await ownTask(userId, id));

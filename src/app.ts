@@ -44,6 +44,7 @@ import { telegramRouter } from './telegram/telegram.routes.js';
 import { upworkRouter } from './upwork/upwork.routes.js';
 import { signalhireRouter } from './upwork/signalhire-callback.js';
 import { mailImagesRouter } from './upwork/mail-images.js';
+import { heroRouter } from './upwork/mail-website.js';
 import { adminKeysRouter, meKeysRouter } from './keys/keys.routes.js';
 
 // helmet's `exports` map carries no "types" condition, so a toolchain that
@@ -143,6 +144,7 @@ export function createApp(): Express {
   // SignalHire's answers come with no sign-in (each to its own random address): before the area's sign-in check.
   api.use('/upwork/signalhire', signalhireRouter);
   // Email pictures (PLAN.md §4): a reader's mail app fetches them with no sign-in.
+  api.use('/upwork/mail-images/hero', heroRouter);
   api.use('/upwork/mail-images', mailImagesRouter);
   api.use('/upwork', upworkRouter);
   api.use('/me', meKeysRouter);

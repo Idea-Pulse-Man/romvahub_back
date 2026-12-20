@@ -13,6 +13,7 @@
  */
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
+import { heroHtml, sectionsHtml } from './mail-website.js';
 import { withoutSignerName } from './proposal-text.js';
 
 /** The biggest style a user may save. */
@@ -99,22 +100,40 @@ export const BUILTIN_STYLES: BuiltinStyle[] = [
     ].join('\n'),
   },
   // PLAN.md §4 (2026-12-19): website look. Tables, 600px, inline styles; the brand's places ({{color}}, {{font}}…).
+  // 2026-12-20 (the user: "where is the background image, and why don't make section"): a hero with a background
+  // picture and the letter in sections (mail-website.ts), made by romva for free.
+  {
+    key: 'web-landing',
+    name: 'Website · Landing page',
+    group: 'website',
+    html: [
+      HEAD,
+      '<body style="margin:0;padding:0;background:{{bg}};">',
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{bg}};"><tr><td align="center" style="padding:24px 8px;">',
+      '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:{{radius}};overflow:hidden;">',
+      '<tr><td>{{hero}}</td></tr>',
+      '<tr><td>{{sections}}</td></tr>',
+      '<tr><td style="padding:4px 32px 24px 32px;background:#ffffff;font-family:{{font}};font-size:13px;line-height:1.5;color:#6b7280;">{{website}}',
+      '{{footer}}',
+      '</td></tr>',
+      '</table>',
+      '</td></tr></table>',
+      '</body></html>',
+    ].join('\n'),
+  },
   {
     key: 'web-clean',
     name: 'Website · Clean',
     group: 'website',
     html: [
       HEAD,
-      '<body style="margin:0;padding:0;background:{{bg}};">',
-      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{bg}};"><tr><td align="center" style="padding:24px 12px;">',
-      '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:{{radius}};overflow:hidden;">',
-      '<tr><td style="padding:20px 28px;border-bottom:3px solid {{color}};font-family:{{font}};">{{logo}}</td></tr>',
-      '<tr><td style="padding:24px 28px 8px 28px;font-family:{{font}};font-size:15px;line-height:1.65;color:{{textColor}};">',
-      '{{body}}',
-      '</td></tr>',
-      '<tr><td style="padding:0 28px;">{{portfolio}}</td></tr>',
-      '<tr><td align="left" style="padding:8px 28px 8px 28px;">{{button}}</td></tr>',
-      '<tr><td style="padding:8px 28px 24px 28px;font-family:{{font}};font-size:14px;line-height:1.5;color:{{textColor}};"><b>{{bidder}}</b><br><span style="color:#6b7280;">{{bidderCountry}}</span> {{website}}',
+      '<body style="margin:0;padding:0;background:#ffffff;">',
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#ffffff;"><tr><td align="center" style="padding:16px 8px;">',
+      '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background:#ffffff;">',
+      '<tr><td style="padding:12px 32px 16px 32px;border-bottom:3px solid {{color}};font-family:{{font}};">{{logo}}</td></tr>',
+      '<tr><td>{{heroBare}}</td></tr>',
+      '<tr><td>{{sections}}</td></tr>',
+      '<tr><td style="padding:4px 32px 24px 32px;font-family:{{font}};font-size:13px;line-height:1.5;color:#6b7280;">{{website}}',
       '{{footer}}',
       '</td></tr>',
       '</table>',
@@ -129,18 +148,11 @@ export const BUILTIN_STYLES: BuiltinStyle[] = [
     html: [
       HEAD,
       '<body style="margin:0;padding:0;background:{{bg}};">',
-      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{bg}};"><tr><td align="center" style="padding:24px 12px;">',
-      '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:{{radius}};overflow:hidden;">',
-      '<tr><td style="background:{{color}};padding:28px;font-family:{{font}};color:#ffffff;">',
-      '<div style="margin:0 0 10px 0;">{{logoLight}}</div>',
-      '<div style="font-size:22px;line-height:1.3;font-weight:bold;color:#ffffff;">{{title}}</div>',
-      '</td></tr>',
-      '<tr><td style="padding:24px 28px 8px 28px;font-family:{{font}};font-size:15px;line-height:1.65;color:{{textColor}};">',
-      '{{body}}',
-      '</td></tr>',
-      '<tr><td style="padding:0 28px;">{{portfolio}}</td></tr>',
-      '<tr><td align="center" style="padding:12px 28px;">{{button}}</td></tr>',
-      '<tr><td style="padding:8px 28px 24px 28px;background:{{soft}};font-family:{{font}};font-size:14px;line-height:1.5;color:{{textColor}};"><b>{{bidder}}</b> · {{bidderCountry}} {{website}}',
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{bg}};"><tr><td align="center" style="padding:24px 8px;">',
+      '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;">',
+      '<tr><td style="padding:0 0 14px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-radius:{{radius}};overflow:hidden;"><tr><td>{{hero}}</td></tr></table></td></tr>',
+      '<tr><td>{{sectionBoxes}}</td></tr>',
+      '<tr><td style="padding:4px 32px 24px 32px;font-family:{{font}};font-size:13px;line-height:1.5;color:#6b7280;">{{website}}',
       '{{footer}}',
       '</td></tr>',
       '</table>',
@@ -155,16 +167,14 @@ export const BUILTIN_STYLES: BuiltinStyle[] = [
     html: [
       HEAD,
       '<body style="margin:0;padding:0;background:{{bg}};">',
-      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{bg}};"><tr><td align="center" style="padding:24px 12px;">',
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{bg}};"><tr><td align="center" style="padding:24px 8px;">',
       '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;">',
-      '<tr><td align="center" style="padding:8px 0 18px 0;font-family:{{font}};">{{logo}}</td></tr>',
-      '<tr><td style="background:#ffffff;border-radius:{{radius}};padding:24px 28px;font-family:{{font}};font-size:15px;line-height:1.65;color:{{textColor}};border-top:4px solid {{color}};">',
-      '{{body}}',
-      '</td></tr>',
-      '<tr><td style="padding:18px 0 4px 0;font-family:{{font}};font-size:13px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;color:{{accent}};">{{portfolioTitle}}</td></tr>',
-      '<tr><td>{{portfolio}}</td></tr>',
-      '<tr><td align="center" style="padding:16px 0;">{{button}}</td></tr>',
-      '<tr><td style="background:#ffffff;border-radius:{{radius}};padding:16px 28px;font-family:{{font}};font-size:14px;line-height:1.5;color:{{textColor}};"><b>{{bidder}}</b> · {{bidderCountry}} {{website}}',
+      '<tr><td align="center" style="padding:4px 0 16px 0;font-family:{{font}};">{{logo}}</td></tr>',
+      '<tr><td style="padding:0 0 14px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-radius:{{radius}};overflow:hidden;"><tr><td>{{heroBare}}</td></tr></table></td></tr>',
+      '<tr><td style="padding:6px 4px 6px 4px;font-family:{{font}};font-size:13px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;color:{{accent}};">{{portfolioTitle}}</td></tr>',
+      '<tr><td style="padding:0 0 6px 0;">{{portfolio}}</td></tr>',
+      '<tr><td>{{sectionBoxes}}</td></tr>',
+      '<tr><td style="padding:4px 32px 24px 32px;font-family:{{font}};font-size:13px;line-height:1.5;color:#6b7280;">{{website}}',
       '{{footer}}',
       '</td></tr>',
       '</table>',
@@ -292,7 +302,7 @@ export const escapeHtml = (text: string) =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 /** Links in escaped text made clickable (a full stop or bracket after a link stays text). */
-function linkify(escaped: string): string {
+export function linkify(escaped: string): string {
   return escaped.replace(/\bhttps?:\/\/[^\s<>"']+/g, (url) => {
     const clean = url.replace(/[.,;:!?)\]]+$/, '');
     return `<a href="${clean}" style="color:#1a56db;">${clean}</a>${url.slice(clean.length)}`;
@@ -354,7 +364,7 @@ export function emailText(parts: EmailParts): string {
 }
 
 const PLACES =
-  /\{\{\s*(title|body|bidder|bidderCountry|client|clientLocation|footer|logo|logoLight|color|accent|bg|textColor|soft|font|radius|website|bookingUrl|button|portfolio|portfolioTitle)\s*\}\}/g;
+  /\{\{\s*(title|body|bidder|bidderCountry|client|clientLocation|footer|logo|logoLight|color|accent|bg|textColor|soft|font|radius|website|bookingUrl|button|portfolio|portfolioTitle|hero|heroBare|sections|sectionBoxes)\s*\}\}/g;
 
 function beforeBodyEnd(html: string, piece: string): string {
   const at = html.search(/<\/body\s*>/i);
@@ -373,8 +383,10 @@ export function fillStyle(html: string, parts: EmailParts): string {
     clientLocation: escapeHtml(parts.clientLocation ?? ''),
     footer: footerHtml(parts),
     ...brandValues(parts),
+    ...websiteValues(html, parts),
   };
-  const hasBody = /\{\{\s*body\s*\}\}/.test(html);
+  // The sections carry the letter (and the sign-off and the name) themselves.
+  const hasBody = /\{\{\s*(body|sections|sectionBoxes)\s*\}\}/.test(html);
   const hasFooter = /\{\{\s*footer\s*\}\}/.test(html);
   let out = html.replace(PLACES, (_place, key: string) => values[key] ?? '');
   if (!hasBody) out = beforeBodyEnd(out, values['body']!);
@@ -404,6 +416,20 @@ function brandValues(parts: EmailParts): Record<string, string> {
     portfolio: cardsHtml(cards, brand),
     portfolioTitle: cards.length ? 'Work' : '',
   };
+}
+
+/** The hero and the sections (mail-website.ts), made only when the style has them. */
+function websiteValues(html: string, parts: EmailParts): Record<string, string> {
+  const has = (place: string) => new RegExp(`\\{\\{\\s*${place}\\s*\\}\\}`).test(html);
+  const brand = parts.brand ?? CLASSIC;
+  const name = parts.bidder?.trim() || brand.name;
+  const withCards = !has('portfolio');
+  const out: Record<string, string> = {};
+  if (has('hero')) out['hero'] = heroHtml(parts, brand, logoHtml(brand, name, true));
+  if (has('heroBare')) out['heroBare'] = heroHtml(parts, brand, '');
+  if (has('sections')) out['sections'] = sectionsHtml(parts, brand, { boxed: false, withCards });
+  if (has('sectionBoxes')) out['sectionBoxes'] = sectionsHtml(parts, brand, { boxed: true, withCards });
+  return out;
 }
 
 /** The AI's email: romva's footer added (the AI was asked not to make one). */

@@ -8,6 +8,7 @@ import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
 import { BUILTIN_STYLES, fillStyle, type EmailParts } from '../src/upwork/mail-styles.js';
 import { addedWords, cleanEmailHtml } from '../src/upwork/mail-clean.js';
+import { heroPicture, splitLetter } from '../src/upwork/mail-website.js';
 import { recolor } from '../src/upwork/mail-colors.js';
 import { htmlDesigns } from '../src/upwork/proposal-text.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
@@ -44,6 +45,29 @@ describe('website look, the cleaner, colors and designs', () => {
 
     const answer = '===BEGIN===\n===DESIGN 1===\n<html><body>A</body></html>\n===DESIGN 2===\n<!doctype html><html><body>B</body></html>\n===END===';
     expect(htmlDesigns(answer)).toEqual(['<html><body>A</body></html>', '<!doctype html><html><body>B</body></html>']);
+  });
+
+  it('the website look (2026-12-20): a hero with a background picture, the letter in sections, a milestone timeline', async () => {
+    const letter = [
+      'Hi Guillaume,',
+      'I would reconcile every payout.',
+      'I previously worked on On My Way.',
+      'iOS: https://apps.apple.com/x',
+      "I'd store amounts in fils.",
+      'Milestone 1 ($3,500, 2 weeks): Ledger.',
+      'Open to a short call?',
+      'Best Regards,\nAlex Smith',
+    ].join('\n\n');
+    const split = splitLetter(letter);
+    expect([split.greeting, split.lead, split.signoff]).toEqual(['Hi Guillaume,', 'I would reconcile every payout.', 'Best Regards,\nAlex Smith']);
+    expect(split.sections.map((one) => one.kind)).toEqual(['work', 'approach', 'plan', 'next']);
+    const html = fillStyle(BUILTIN_STYLES.find((style) => style.key === 'web-landing')!.html, { ...PARTS, letter });
+    expect(html).toMatch(/background-image:url\('[^']*\/api\/upwork\/mail-images\/hero\/123456-654321\.jpg'\)/);
+    expect(html).toContain('Plan and milestones');
+    expect(html).toContain('>$3,500</span>');
+    expect(html.match(/Alex Smith<\/p>/g)).toHaveLength(1);
+    const picture = await heroPicture('123456-654321.jpg');
+    expect(picture?.subarray(0, 2).toString('hex')).toBe('ffd8');
   });
 });
 

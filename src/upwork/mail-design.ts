@@ -5,6 +5,7 @@
  */
 import type { Brand } from './mail-brand.js';
 import type { BrandLook, WorkCard } from './mail-styles.js';
+import { heroUrl } from './mail-website.js';
 import { pictureMissed, pictureOf, pictureRunning, keptPicture } from './site-picture.js';
 import { ANSWER_FORMAT, type PortfolioItem, type ReferenceItem } from './proposal-text.js';
 
@@ -130,6 +131,7 @@ function dataBlocks(data: DesignData): string[] {
       `Main color (buttons, links): ${brand.color}; accent (headings): ${brand.accent}; background around the email: ${brand.bg}; words: ${brand.text}; soft boxes: ${brand.soft}.`,
       `Font: ${brand.font}. Buttons: ${brand.buttonShape} corners.`,
       `Logo: ${brand.logoUrl ?? 'none (use the sender\'s name in the main color)'}.`,
+      `Hero background picture: ${heroUrl(brand, data.cards)} (dark: white words go over it).`,
       `Website: ${brand.website ?? 'none'}. Booking link (the call-to-action button): ${brand.bookingUrl ?? 'none (the button asks for a reply)'}.`,
     ].join('\n'),
     data.cards.length

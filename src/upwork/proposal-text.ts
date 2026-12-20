@@ -61,8 +61,11 @@ export const DEFAULT_HTML_PROMPT =
 
 /** The AI's website design and free design (PLAN.md §4, 2026-12-19): an email that looks like a small website. */
 export const DEFAULT_WEBSITE_PROMPT =
-  'Design this proposal as a modern HTML email that looks like a small, clean website: a header with the logo or the ' +
-  'sender\'s name, the letter split into short sections, short headings where they help, cards for the works given ' +
+  'Design this proposal as a modern HTML email that looks like a small website, not a letter: a hero at the top (a ' +
+  'table cell with the hero background picture given, as background="…" and background-image, the brand\'s dark color ' +
+  'behind it; the logo or the sender\'s name, the title, the greeting and the first paragraph in white over it), then ' +
+  'the rest of the letter split into sections with short headings (work done before, how it would be built, the plan ' +
+  'or milestones as a numbered timeline, the next step as a colored band), white and soft backgrounds by turns, cards for the works given ' +
   '(picture, name, caption, one line, a "View" button), and one clear call-to-action button (the booking link when ' +
   'there is one, else a reply). Keep every sentence of the letter, in the same order and with the same words; you may ' +
   'add only headings (at most 6 words each), button labels and the cards\' short lines. Never invent experience, ' +
@@ -353,7 +356,7 @@ const SIGN_OFF_START =
   /^[ \t]*[*_]*(?:(?:best|warm|warmest|kind|kindest)(?:[ \t]+(?:regards|wishes))?|regards|sincerely|yours[ \t]+(?:truly|sincerely)|warmly|cheers|(?:many[ \t]+)?thanks(?:[ \t]+again)?|thank[ \t]+you(?:[ \t]+again)?|with[ \t]+thanks|all[ \t]+the[ \t]+best|respectfully)\b/i;
 
 /** A sign-off line: it starts so, with 40 characters at most after that ("Thanks for your time, Sarah!"). */
-function isSignOff(line: string): boolean {
+export function isSignOff(line: string): boolean {
   const start = SIGN_OFF_START.exec(line);
   return Boolean(start) && line.slice(start![0].length).trimEnd().length <= 40;
 }

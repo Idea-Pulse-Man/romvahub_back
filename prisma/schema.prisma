@@ -1075,6 +1075,9 @@ model UpworkUserSettings {
   /// Auto follow-up (PLAN.md §9): on, and how many days after the proposal email.
   mailAutoFollow      Boolean      @default(true)
   mailAutoFollowDays  Int          @default(1)
+  /// Browser mailboxes the user removed on romva (2026-12-21): betaM's report does not add them back; adding one
+  /// by hand (Add to romva, Add mailbox) clears it.
+  mailboxesRemoved    Json?
   lastMailboxId       String?      @db.Uuid
   /// The user's own projects for proposal step 1: [{ title, link, description, skills }].
   portfolio           Json?

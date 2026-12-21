@@ -9,7 +9,7 @@
  *   - lets a browser mailbox wait for its gap (PLAN.md §7) while some betaM has reported it lately.
  */
 import { prisma } from '../prisma.js';
-import { listMailboxes, type MailboxView } from './upwork-mailboxes.js';
+import { browserAddable, listMailboxes, type MailboxView } from './upwork-mailboxes.js';
 import { BROWSER_PROVIDERS, expireMailTasks, takeMailTask, type BrowserProvider, type MailTaskForBetaU } from './upwork-mail-tasks.js';
 import { ConflictError } from '../http/errors.js';
 
@@ -74,9 +74,12 @@ export async function reportBrowser(
     create: { userId, betamId: input.betamId, name, version: input.version ?? null, mailboxes: mailboxes as object[] },
     update: { name, version: input.version ?? null, mailboxes: mailboxes as object[], seenAt: new Date() },
   });
-  if (mailboxes.length) {
+  // Not one the user removed on romva, nor one they have with a password (user, 2026-12-21: prefer the password).
+  const addable = mailboxes.length ? await browserAddable(userId, mailboxes.map((box) => box.address)) : new Set<string>();
+  const added = mailboxes.filter((box) => addable.has(box.address));
+  if (added.length) {
     const any = await prisma.upworkMailbox.count({ where: { userId } });
-    for (const [index, box] of mailboxes.entries()) {
+    for (const [index, box] of added.entries()) {
       await prisma.upworkMailbox.upsert({
         where: { userId_kind_address: { userId, kind: 'browser', address: box.address } },
         create: { userId, kind: 'browser', address: box.address, provider: box.provider, secret: '', isDefault: any === 0 && index === 0, warmupFrom: new Date() },
@@ -84,7 +87,8 @@ export async function reportBrowser(
       });
     }
   }
-  return { mailboxes: (await listMailboxes(userId)).filter((box) => box.kind === 'browser') };
+  // All of them (2026-12-21): betaM shows an address romva sends with its password as such.
+  return { mailboxes: await listMailboxes(userId) };
 }
 
 /**

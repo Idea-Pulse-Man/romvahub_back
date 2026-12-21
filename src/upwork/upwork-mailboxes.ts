@@ -180,9 +180,52 @@ const viewOf = (row: MailboxRow): MailboxView => ({
 const EMAIL = /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;]+$/;
 export const isEmail = (value: string) => EMAIL.test(value.trim());
 
+/**
+ * A browser mailbox whose address the user also has with a password (app password, Google or Microsoft sign-in):
+ * the password one is used and shown, the browser one is hidden (user, 2026-12-21: "prefer with password, show
+ * just only one").
+ */
+const shadowed = (row: { kind: string; address: string }, rows: Array<{ kind: string; address: string }>) =>
+  row.kind === 'browser' && rows.some((other) => other.kind !== 'browser' && other.address === row.address);
+
+/** A mailbox id as the lists show it: a hidden browser mailbox's id becomes its password twin's. */
+export async function shownMailboxId(userId: string, id: string | null): Promise<string | null> {
+  if (!id) return null;
+  const row = await prisma.upworkMailbox.findUnique({ where: { id }, select: { userId: true, kind: true, address: true } });
+  if (!row || row.userId !== userId || row.kind !== 'browser') return id;
+  const twin = await prisma.upworkMailbox.findFirst({ where: { userId, address: row.address, kind: { not: 'browser' } }, select: { id: true } });
+  return twin?.id ?? id;
+}
+
+/** The browser mailboxes the user removed on romva: betaM's report does not add them back. */
+async function removedAddresses(userId: string): Promise<string[]> {
+  const row = await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { mailboxesRemoved: true } });
+  return Array.isArray(row?.mailboxesRemoved) ? row.mailboxesRemoved.filter((v): v is string => typeof v === 'string') : [];
+}
+
+async function setRemoved(userId: string, address: string, removed: boolean): Promise<void> {
+  const now = await removedAddresses(userId);
+  if (now.includes(address) === removed) return;
+  const next = removed ? [address, ...now].slice(0, 500) : now.filter((one) => one !== address);
+  await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, mailboxesRemoved: next }, update: { mailboxesRemoved: next } });
+}
+
+/**
+ * betaM's report (betam.ts): which reported addresses become browser mailboxes. Not one the user removed on romva,
+ * and not one the user has with a password already.
+ */
+export async function browserAddable(userId: string, addresses: string[]): Promise<Set<string>> {
+  const [removed, owned] = await Promise.all([
+    removedAddresses(userId),
+    prisma.upworkMailbox.findMany({ where: { userId, kind: { not: 'browser' }, address: { in: addresses } }, select: { address: true } }),
+  ]);
+  return new Set(addresses.filter((one) => !removed.includes(one) && !owned.some((box) => box.address === one)));
+}
+
 /** The user's mailboxes, the ★ one first, then the newest. */
 export async function listMailboxes(userId: string): Promise<MailboxView[]> {
-  const rows = await prisma.upworkMailbox.findMany({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] });
+  const all = await prisma.upworkMailbox.findMany({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] });
+  const rows = all.filter((row) => !shadowed(row, all));
   if (!rows.length) return [];
   const [settings, waiting] = await Promise.all([
     rows.some((row) => row.warmupFrom) ? prisma.upworkUserSettings.findUnique({ where: { userId }, select: { mailDailyLimit: true } }) : null,
@@ -249,6 +292,8 @@ export async function addBrowserMailbox(userId: string, input: { provider: Brows
     create: { userId, kind: 'browser', address, provider: input.provider, secret: '', isDefault: any === 0, warmupFrom: new Date() },
     update: { provider: input.provider, lastError: null },
   });
+  // Added by hand: betaM's report may keep it again.
+  await setRemoved(userId, address, false);
   return listMailboxes(userId);
 }
 
@@ -322,7 +367,11 @@ export async function setDefaultMailbox(userId: string, id: string): Promise<Mai
 export async function removeMailbox(userId: string, id: string): Promise<MailboxView[]> {
   const row = await ownMailbox(userId, id);
   accessCache.delete(id);
-  await prisma.upworkMailbox.delete({ where: { id } });
+  // Its hidden browser twin goes too (one address, one line on the lists).
+  const twins = row.kind === 'browser' ? [] : await prisma.upworkMailbox.findMany({ where: { userId, kind: 'browser', address: row.address }, select: { id: true } });
+  await prisma.upworkMailbox.deleteMany({ where: { id: { in: [id, ...twins.map((one) => one.id)] } } });
+  // A browser mailbox (or its twin) removed: betaM's 5-minute report does not add it back.
+  if (row.kind === 'browser' || twins.length) await setRemoved(userId, row.address, true);
   if (row.isDefault) {
     const next = await prisma.upworkMailbox.findFirst({ where: { userId }, orderBy: { createdAt: 'desc' } });
     if (next) await prisma.upworkMailbox.update({ where: { id: next.id }, data: { isDefault: true } });

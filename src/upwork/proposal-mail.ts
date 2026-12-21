@@ -41,7 +41,7 @@ import { addedWords, cleanEmailHtml, emailChecks, styleFromEmail, withoutFooter,
 import { colorsIn, recolor } from './mail-colors.js';
 import { freeQuestion, lookOf, pictureChoice, websiteQuestion, workCards, type PictureChoice } from './mail-design.js';
 import { DESIGN_SPLIT, hasEmail } from './proposal-text.js';
-import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
+import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, shownMailboxId, type MailboxView } from './upwork-mailboxes.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
 import { checkWarmup, inMailboxTurn, nextSlot, threadOf, zoneOf } from './mail-inbox.js';
@@ -640,7 +640,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     bounced: emails.filter((email) => bounced.includes(email)),
     autoFollow: mine && sentRows.some((one) => one.kind !== 'followup') ? autoFollowOf(link, settings) : null,
     mailboxes,
-    lastMailboxId: settings.lastMailboxId,
+    lastMailboxId: await shownMailboxId(link.userId, settings.lastMailboxId),
     hasAddress: Boolean(link.proposalBidderAddress?.trim()),
     sent: sentRows.map((sent) => ({
       to: sent.toAddress,

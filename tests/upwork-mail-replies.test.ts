@@ -4,7 +4,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
-import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { addBrowserMailbox, mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { reportBrowser } from '../src/upwork/betam.js';
 import { isAutoReply, isBounce, isUnsubscribe, noteInbox } from '../src/upwork/mail-replies.js';
 import { followTime, tickAutoFollow } from '../src/upwork/auto-follow.js';
 import { createUser, type TestUser } from './helpers.js';
@@ -46,6 +47,24 @@ describe('PLAN.md §9', () => {
       };
     });
     afterEach(() => Object.assign(mailSenders, original));
+
+    it('one line per address (the password one first); a browser mailbox removed on romva is not added back by betaM', async () => {
+      await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'jackal@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200);
+      // Added by betaM before the password one: hidden now.
+      await prisma.upworkMailbox.create({ data: { userId: user.id, kind: 'browser', provider: 'gmail', address: 'jackal@gmail.com', secret: '' } });
+      const report = (boxes: Array<{ provider: 'gmail' | 'yahoo'; address: string }>) => reportBrowser(user.id, { betamId: 'browser-0001', name: 'Chrome', mailboxes: boxes });
+      await report([{ provider: 'gmail', address: 'jackal@gmail.com' }, { provider: 'yahoo', address: 'jhun@yahoo.com' }]);
+      let list = (await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes as Array<{ id: string; kind: string; address: string }>;
+      expect(list.map((box) => `${box.kind}:${box.address}`).sort()).toEqual(['browser:jhun@yahoo.com', 'smtp:jackal@gmail.com']);
+      // Removed on romva: the next report leaves it out; "Add to romva" brings it back.
+      await user.agent.delete(`/api/upwork/me/mailboxes/${list.find((box) => box.kind === 'browser')!.id}`).expect(200);
+      await report([{ provider: 'yahoo', address: 'jhun@yahoo.com' }]);
+      list = (await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes;
+      expect(list.map((box) => box.address)).toEqual(['jackal@gmail.com']);
+      await addBrowserMailbox(user.id, { provider: 'yahoo', address: 'jhun@yahoo.com' });
+      await report([{ provider: 'yahoo', address: 'jhun@yahoo.com' }]);
+      expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes).toHaveLength(2);
+    });
 
     it('a bounce moves the auto follow-up to the person’s other email; an unsubscribe stops the whole person; a reply turns the job Reply', async () => {
       const job = { upworkId: `~03${Date.now()}`, url: `https://www.upwork.com/jobs/~03${Date.now()}`, title: 'Dashboard', description: 'A React dashboard.', clientName: 'Chad', clientCountry: 'United States' };

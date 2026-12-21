@@ -13,7 +13,7 @@
  *   TRASH_DAYS later. The job itself goes with its last user. Nothing is
  *   archived, and Postgres reuses the space (Storage → "Compact Upwork jobs").
  */
-import { Prisma } from '../generated/prisma/client.js';
+import { Prisma, type UpworkJobStatus } from '../generated/prisma/client.js';
 import { NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
@@ -28,7 +28,7 @@ import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } f
 import { contactInEnglish, jobWritten, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
-import { publish, type LiveEvent } from './live.js';
+import { publish, setSharedStatus, type LiveEvent } from './live.js';
 import { questionsOf } from './proposal-text.js';
 import { reviewsToCopy } from './reviews.js';
 import { keepBeforeRemoving } from './saved-people.js';
@@ -444,8 +444,10 @@ async function saveOne(actor: UpworkActor, job: UpworkJobInput, betaUVersion: st
     });
     return { id: existing.id, jobId: shared.id, created: false, restored: restore, trashed: Boolean(existing.deletedAt) && !restore };
   }
+  // The status is shared: a job someone has already applied to comes in as Applied.
+  const other = await prisma.upworkJobUser.findFirst({ where: { jobId: shared.id }, orderBy: { updatedAt: 'desc' }, select: { status: true } });
   const link = await prisma.upworkJobUser.create({
-    data: { userId: actor.id, jobId: shared.id, source: job.source ?? null },
+    data: { userId: actor.id, jobId: shared.id, source: job.source ?? null, ...(other ? { status: other.status } : {}) },
     select: { id: true },
   });
   return { id: link.id, jobId: shared.id, created: true, restored: false, trashed: false };
@@ -708,11 +710,11 @@ export async function getJob(actor: UpworkActor, id: string) {
 }
 
 export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpworkJobInput) {
-  await findOwned(actor, id);
+  const owned = await findOwned(actor, id);
+  if (input.status) await setSharedStatus(owned.jobId, input.status.toUpperCase() as UpworkJobStatus);
   const row = await prisma.upworkJobUser.update({
     where: { id },
     data: {
-      ...(input.status ? { status: input.status.toUpperCase() as 'NEW' } : {}),
       ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
       ...(input.read !== undefined ? { readAt: input.read ? new Date() : null } : {}),
       ...(input.important !== undefined ? { importantAt: input.important ? new Date() : null } : {}),

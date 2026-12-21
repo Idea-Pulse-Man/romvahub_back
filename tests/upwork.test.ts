@@ -330,7 +330,7 @@ describe('Upwork jobs', () => {
 });
 
 describe('one job, shared by the users who saved it', () => {
-  it('saves a job once; each user keeps their own status, notes and Trash', async () => {
+  it('saves a job once; the status is shared, each user keeps their own notes and Trash', async () => {
     const a = await upworkUser();
     const b = await upworkUser();
     const savedA = await a.agent.post('/api/upwork/jobs').send({ jobs: [job('31', { clientName: 'Allan', clientCity: 'Atlanta' })] }).expect(200);
@@ -349,7 +349,8 @@ describe('one job, shared by the users who saved it', () => {
 
     await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ status: 'applied', notes: 'A’s own note' }).expect(200);
     const seenByB = await b.agent.get(`/api/upwork/jobs/${idB}`).expect(200);
-    expect(seenByB.body).toMatchObject({ status: 'new', notes: null, scrapedBy: { id: b.id } });
+    // The status is shared (2026-12-21); the notes stay A's own.
+    expect(seenByB.body).toMatchObject({ status: 'applied', notes: null, scrapedBy: { id: b.id } });
     expect(JSON.stringify(seenByB.body)).not.toContain('A’s own note');
     expect(JSON.stringify(seenByB.body)).not.toContain(a.email);
     // Each sees only their own copy.

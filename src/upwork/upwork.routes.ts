@@ -122,7 +122,7 @@ import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
-import { openStream } from './live.js';
+import { changer, openStream } from './live.js';
 import * as telegram from '../telegram/upwork-alerts.js';
 import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
 import { modelsForUser } from '../ai/key-models.js';
@@ -216,7 +216,9 @@ upworkRouter.use(requireAuth, requireArea('upwork'), tokenLimits, (req, _res, ne
   // betaU 2.7.0+ says which copy it is (PLAN.md §3 C): kept on its token, for the Tokens page.
   const copy = req.get('x-betau-copy');
   if (copy && req.user?.upworkTokenId) void builds.noteCopy(req.user.upworkTokenId, copy);
-  next();
+  // The jobs this request changes are told to their other users as "updated by" this user.
+  if (req.user) changer.run(req.user.id, next);
+  else next();
 });
 
 function actor(req: Request): upwork.UpworkActor {

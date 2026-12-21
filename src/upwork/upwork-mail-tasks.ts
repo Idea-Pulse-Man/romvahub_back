@@ -12,7 +12,7 @@
  */
 import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
-import { publish } from './live.js';
+import { publish, setSharedStatus } from './live.js';
 
 /** The mail sites betaU sends from: Gmail, Outlook.com, Outlook for work or school. */
 export const BROWSER_PROVIDERS = ['gmail', 'outlook', 'office'] as const;
@@ -172,7 +172,7 @@ export async function recordSent(
 ): Promise<void> {
   const link = await prisma.upworkJobUser.findUnique({
     where: { id: jobUserId },
-    select: { id: true, userId: true, status: true, proposalBidderName: true, proposalBidderCountry: true },
+    select: { id: true, userId: true, jobId: true, status: true, proposalBidderName: true, proposalBidderCountry: true },
   });
   if (!link) return;
   const kind = sent.kind ?? 'proposal';
@@ -198,10 +198,8 @@ export async function recordSent(
   });
   // The follow-up went: its text is cleared for the next one.
   if (kind === 'followup') await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalFollowUp: null } });
-  if (link.status !== 'APPLIED' && link.status !== 'REPLY') {
-    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { status: 'APPLIED' } });
-    publish([{ kind: 'updated', id: link.id, userId: link.userId }]);
-  }
+  // Applied, for every user who has the job (the status is shared); a Reply stays a Reply.
+  await setSharedStatus(link.jobId, 'APPLIED', ['REPLY']);
   if (sent.mailboxId) {
     await prisma.upworkUserSettings.upsert({
       where: { userId: link.userId },

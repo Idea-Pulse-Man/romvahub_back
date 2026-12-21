@@ -139,6 +139,26 @@ describe('GET /api/upwork/jobs/live', () => {
     expect(listenerCount()).toBe(0);
   });
 
+  it('shares the status of a job, and tells everyone who has it who changed it', async () => {
+    const anna = await upwork();
+    const ben = await upwork();
+    const [annaJob] = (await anna.agent.post('/api/upwork/jobs').send({ jobs: [job('9')] }).expect(200)).body.jobs;
+    const [benJob] = (await ben.agent.post('/api/upwork/jobs').send({ jobs: [job('9')] }).expect(200)).body.jobs;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    const bens = await open(ben.cookie);
+    await anna.agent.patch(`/api/upwork/jobs/${annaJob.id}`).send({ status: 'applied' }).expect(200);
+    await bens.waitFor(1);
+    expect(bens.events).toContainEqual(expect.objectContaining({ kind: 'updated', id: benJob.id, userId: ben.id, by: anna.id }));
+    expect((await ben.agent.get(`/api/upwork/jobs/${benJob.id}`).expect(200)).body.status).toBe('applied');
+
+    // Someone saving it later gets it as Applied too.
+    const cara = await upwork();
+    const [caraJob] = (await cara.agent.post('/api/upwork/jobs').send({ jobs: [job('9')] }).expect(200)).body.jobs;
+    expect((await cara.agent.get(`/api/upwork/jobs/${caraJob.id}`).expect(200)).body.status).toBe('applied');
+    bens.close();
+  });
+
   it('is closed to accounts without Upwork access and to betaU’s token', async () => {
     const remoteOnly = await createUser();
     await request().get('/api/upwork/jobs/live').expect(401);

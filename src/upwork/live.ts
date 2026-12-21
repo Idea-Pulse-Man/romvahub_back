@@ -7,8 +7,15 @@
  * A signal carries only the job's id (the user's own job id in the API), whose
  * job it is and what happened. It goes to that user's pages and to the Upwork
  * Admins' pages, nobody else. Signals live in memory: one server process.
+ *
+ * The job and its status are shared (2026-12-21): a change to the card or the
+ * status is told to every user who has the job (`jobsChanged`), each about
+ * their own copy, with who changed it.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Response } from 'express';
+import type { UpworkJobStatus } from '../generated/prisma/client.js';
+import { prisma, upworkJobWrites } from '../prisma.js';
 
 export type LiveKind = 'new' | 'updated' | 'trashed' | 'restored' | 'deleted';
 
@@ -18,6 +25,74 @@ export interface LiveEvent {
   id: string;
   /** Whose job it is. */
   userId: string;
+  /** Who changed the job (a user id), when a user did; left out when romva did (a search ending…). */
+  by?: string;
+  /** Their name, for "Updated by …". */
+  byName?: string;
+}
+
+/** The user whose request is changing jobs right now (the Upwork routes set it): a signal says who it was. */
+export const changer = new AsyncLocalStorage<string>();
+
+/** How long changes to shared jobs are gathered: a transaction ends first, and many writes make one signal. */
+export const SHARED_WAIT_MS = 400;
+
+const pending = new Map<string, string | undefined>();
+let timer: NodeJS.Timeout | null = null;
+
+/**
+ * Shared jobs changed (the card, or the status): every user who has one of them hears it about their own copy
+ * (2026-12-21: "each job status changed, just ping all users have this job").
+ */
+export function jobsChanged(jobIds: string[], by: string | undefined = changer.getStore()): void {
+  for (const id of jobIds) pending.set(id, by ?? pending.get(id));
+  if (timer || pending.size === 0) return;
+  timer = setTimeout(() => {
+    timer = null;
+    void flushShared();
+  }, SHARED_WAIT_MS);
+  timer.unref?.();
+}
+
+/** Sends what `jobsChanged` gathered (at once, for tests). */
+export async function flushShared(): Promise<void> {
+  if (pending.size === 0) return;
+  const batch = new Map(pending);
+  pending.clear();
+  if (listeners.size === 0) return;
+  try {
+    const links = await prisma.upworkJobUser.findMany({
+      where: { jobId: { in: [...batch.keys()] } },
+      select: { id: true, userId: true, jobId: true },
+    });
+    const who = [...new Set([...batch.values()].filter((id): id is string => Boolean(id)))];
+    const users = who.length
+      ? await prisma.user.findMany({ where: { id: { in: who } }, select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } })
+      : [];
+    const names = new Map(users.map((u) => [u.id, [u.profile?.firstName, u.profile?.lastName].filter(Boolean).join(' ') || u.email]));
+    publish(
+      links.map((link) => {
+        const by = batch.get(link.jobId);
+        return { kind: 'updated' as const, id: link.id, userId: link.userId, ...(by ? { by, byName: names.get(by) ?? '' } : {}) };
+      }),
+    );
+  } catch {
+    // The list's once-a-minute check is the backup.
+  }
+}
+
+upworkJobWrites.changed = (jobIds) => jobsChanged(jobIds);
+
+/**
+ * The job's status is shared (2026-12-21): every user who has the job gets it, and all of them hear it.
+ * `unless`: copies already at one of these statuses are left as they are.
+ */
+export async function setSharedStatus(jobId: string, status: UpworkJobStatus, unless: UpworkJobStatus[] = []): Promise<void> {
+  const { count } = await prisma.upworkJobUser.updateMany({
+    where: { jobId, status: { notIn: [status, ...unless] } },
+    data: { status },
+  });
+  if (count > 0) jobsChanged([jobId]);
 }
 
 interface Listener {

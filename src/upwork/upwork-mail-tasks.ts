@@ -12,6 +12,7 @@
  */
 import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
+import { logger } from '../logger.js';
 import { publish, setSharedStatus } from './live.js';
 
 /**
@@ -211,6 +212,10 @@ export async function recordSent(
   });
   // The follow-up went: its text is cleared for the next one.
   if (kind === 'followup') await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalFollowUp: null } });
+  // PLAN.md §9: the proposal went, so its auto follow-up is planned and the AI writes its text.
+  if (kind === 'proposal') {
+    await (await import('./auto-follow.js')).planAutoFollow(link.id).catch((error: unknown) => logger.warn({ err: error, jobUserId }, 'Auto follow-up not planned'));
+  }
   // Applied, for every user who has the job (the status is shared); a Reply stays a Reply.
   await setSharedStatus(link.jobId, 'APPLIED', ['REPLY']);
   if (sent.mailboxId) {

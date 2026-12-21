@@ -166,14 +166,14 @@ model User {
   bids                  Bid[]
   refreshTokens         RefreshToken[]
   loginHistory          LoginHistory[]
-  notificationsReceived Notification[]      @relation("NotificationRecipient")
-  notificationsSent     Notification[]      @relation("NotificationSender")
+  notificationsReceived Notification[]       @relation("NotificationRecipient")
+  notificationsSent     Notification[]       @relation("NotificationSender")
   /// The Upwork jobs this user saved (each job is shared: `UpworkJob`).
   upworkJobs            UpworkJobUser[]
   upworkPersonCards     UpworkPersonCard[]
   upworkSavedPeople     UpworkSavedPerson[]
-  upworkTokens          UpworkToken[]       @relation("UpworkTokenUser")
-  upworkTokensCreated   UpworkToken[]       @relation("UpworkTokenCreator")
+  upworkTokens          UpworkToken[]        @relation("UpworkTokenUser")
+  upworkTokensCreated   UpworkToken[]        @relation("UpworkTokenCreator")
   /// My profile (Upwork): the user's own keys, preferred AI, default service and Telegram.
   serviceKeys           UserServiceKey[]
   /// Which key this user uses for each service: their own, one an admin provides, or (an admin) a user's.
@@ -187,6 +187,7 @@ model User {
   /// Proposal emails betaU sends from the mail signed in in this user's browser (PLAN.md §1, phase 3).
   upworkMailTasks       UpworkMailTask[]
   upworkBetamBrowsers   UpworkBetamBrowser[]
+  upworkMailMarks       UpworkMailMark[]
   /// PLAN.md §4 (2026-12-19): brand styles, pictures for emails, mail AI runs, Compose drafts and their queue.
   upworkBrandStyles     UpworkBrandStyle[]
   upworkMailImages      UpworkMailImage[]
@@ -201,40 +202,46 @@ model User {
 /// Gmail, Yahoo, iCloud, Zoho or another server) or Outlook (the Microsoft sign-in, Mail.Send). The
 /// password or refresh token is encrypted (`crypto/secret-box.ts`).
 model UpworkMailbox {
-  id             String           @id @default(uuid()) @db.Uuid
-  userId         String           @db.Uuid
-  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id               String           @id @default(uuid()) @db.Uuid
+  userId           String           @db.Uuid
+  user             User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// `smtp` (an app password), `outlook` (Microsoft Graph) or `browser` (betaU sends from the mail signed in in the
   /// browser, phase 3: no secret).
-  kind           String
+  kind             String
   /// gmail, yahoo, icloud, zoho, other (smtp); outlook; or, for `browser`, gmail, outlook (outlook.live.com) or
   /// office (Outlook for work or school, outlook.office.com).
-  provider       String
-  address        String
+  provider         String
+  address          String
   /// The name Microsoft gives the account (Outlook); emails go out under the bidder's name when there is one.
-  fromName       String?
-  smtpHost       String?
-  smtpPort       Int?
+  fromName         String?
+  smtpHost         String?
+  smtpPort         Int?
   /// TLS from the start (port 465); false: STARTTLS (port 587).
-  smtpSecure     Boolean?
+  smtpSecure       Boolean?
   /// The app password (smtp) or the refresh token (outlook), encrypted; "" for `browser`.
-  secret         String
+  secret           String
   /// The ★ mailbox: used when this browser has none of its own and the profile none last used.
-  isDefault      Boolean          @default(false)
+  isDefault        Boolean          @default(false)
   /// Why the last send or test failed (null: it worked).
-  lastError      String?
-  lastUsedAt     DateTime?
+  lastError        String?
+  lastUsedAt       DateTime?
   /// Warm-up (PLAN.md §6): the day it started (10 emails a day, 5 more every second day up to the daily limit);
   /// null: no warm-up (mailboxes added before 2026-12-20, or turned off).
-  warmupFrom     DateTime?
+  warmupFrom       DateTime?
   /// The gap between two emails of this mailbox (PLAN.md §7), in minutes; 0: no gap.
-  sendGapMinutes Int              @default(5)
+  sendGapMinutes   Int              @default(5)
   /// The gap ±1 minute, at random.
-  sendGapRandom  Boolean          @default(true)
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
-  sent           UpworkMailSent[]
-  tasks          UpworkMailTask[]
+  sendGapRandom    Boolean          @default(true)
+  /// PLAN.md §9: the server reads an app-password mailbox's Inbox by IMAP: the last UID read (in this UIDVALIDITY),
+  /// when, and why it could not (null: it worked).
+  inboxUid         Int?
+  inboxUidValidity String?
+  inboxCheckedAt   DateTime?
+  inboxError       String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  sent             UpworkMailSent[]
+  tasks            UpworkMailTask[]
 
   @@unique([userId, kind, address])
   @@index([userId])
@@ -457,6 +464,33 @@ model UpworkMailTask {
   @@index([userId, status])
   @@index([jobUserId, createdAt(sort: Desc)])
   @@map("upwork_mail_tasks")
+}
+
+/// What the inbox said about an address romva emailed (PLAN.md §9, 2026-12-21): `bounced` (address not found),
+/// `unsubscribed` or `replied`. Read by betaM (Gmail's feed) or the server (IMAP, app-password mailboxes).
+model UpworkMailMark {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email     String
+  kind      String
+  /// The person's name as romva knows it (from the job), when known.
+  name      String?
+  /// The mailbox the email came to.
+  mailbox   String
+  jobUserId String?  @db.Uuid
+  subject   String   @default("")
+  snippet   String   @default("")
+  /// betam or imap.
+  via       String
+  /// The email it was read from (one mark per email and address).
+  key       String
+  at        DateTime @default(now())
+  createdAt DateTime @default(now())
+
+  @@unique([userId, key, email])
+  @@index([userId, email])
+  @@map("upwork_mail_marks")
 }
 
 /// A browser (Chrome profile or PC) with betaM in it (PLAN.md §8B, 2026-12-21): its name and the mail signed in
@@ -761,6 +795,12 @@ model UpworkJobUser {
   proposalMailPictures  Json?
   /// The follow-up email being written (2026-12-20); cleared when it is sent.
   proposalFollowUp      String?
+  /// Auto follow-up (PLAN.md §9): when it goes (null: none planned), `waiting`, `sent` or `stopped`, why it stopped,
+  /// and the AI run writing its text (cleared when its text was taken).
+  autoFollowAt          DateTime?
+  autoFollowState       String?
+  autoFollowNote        String?
+  autoFollowAiId        String?              @db.Uuid
   proposalSteps         UpworkProposalStep[]
   /// The proposal emails Apply sent for this job.
   mailSent              UpworkMailSent[]
@@ -1032,6 +1072,9 @@ model UpworkUserSettings {
   mailFirstPlain      Boolean      @default(false)
   /// Compose sends in the reader's working hours (8–17, Monday to Friday, PLAN.md §6).
   mailWorkHours       Boolean      @default(true)
+  /// Auto follow-up (PLAN.md §9): on, and how many days after the proposal email.
+  mailAutoFollow      Boolean      @default(true)
+  mailAutoFollowDays  Int          @default(1)
   lastMailboxId       String?      @db.Uuid
   /// The user's own projects for proposal step 1: [{ title, link, description, skills }].
   portfolio           Json?

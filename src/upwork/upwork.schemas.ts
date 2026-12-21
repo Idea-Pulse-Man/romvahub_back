@@ -468,6 +468,29 @@ export const UpworkMailSettingsSchema = z.object({
   /** PLAN.md §6: Inbox first, and Compose in the reader's working hours. */
   firstPlain: z.boolean().nullish(),
   workHours: z.boolean().nullish(),
+  /** PLAN.md §9: the auto follow-up, and its days. */
+  autoFollow: z.boolean().nullish(),
+  autoFollowDays: z.number().int().min(1).max(30).nullish(),
+});
+/** PLAN.md §9: a job's auto follow-up cancelled, or planned again. */
+export const AutoFollowSchema = z.object({ on: z.boolean() });
+export const MailMarkParamsSchema = z.object({ markId: z.uuid('Not a valid mark id.') });
+/** PLAN.md §9: Inbox emails betaM read (Gmail's feed): from people romva emailed, and mail systems. */
+export const BetamInboxSchema = z.object({
+  betamId: z.string().trim().min(8).max(64),
+  items: z
+    .array(
+      z.object({
+        mailbox: z.string().trim().min(3).max(200),
+        key: z.string().trim().min(1).max(500),
+        fromEmail: z.string().trim().min(3).max(200),
+        fromName: z.string().max(200).nullish(),
+        subject: z.string().max(500).default(''),
+        snippet: z.string().max(5000).default(''),
+        at: z.string().max(40).nullish(),
+      }),
+    )
+    .max(100),
 });
 /** A mailbox's warm-up on or off (PLAN.md §6). */
 export const WarmupSchema = z.object({ on: z.boolean() });

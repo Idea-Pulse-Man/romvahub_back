@@ -45,6 +45,8 @@ const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/upwork\/betam\/next$/ },
   { method: 'POST', path: /^\/api\/upwork\/betam\/browser$/ },
   { method: 'POST', path: /^\/api\/upwork\/betam\/mailboxes$/ },
+  // PLAN.md §9: betaM hands in the Inbox emails from people romva emailed, and bounces.
+  { method: 'POST', path: /^\/api\/upwork\/betam\/inbox$/ },
 ];
 
 export const isUpworkToken = (token: string): boolean => token.startsWith(UPWORK_TOKEN_PREFIX);

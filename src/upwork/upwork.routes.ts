@@ -32,6 +32,9 @@ import {
   AddMailboxSchema,
   AddBrowserMailboxSchema,
   BetamReportSchema,
+  BetamInboxSchema,
+  AutoFollowSchema,
+  MailMarkParamsSchema,
   MailboxParamsSchema,
   WarmupSchema,
   SendGapSchema,
@@ -133,6 +136,8 @@ import * as proposalMail from './proposal-mail.js';
 import * as mailboxes from './upwork-mailboxes.js';
 import * as mailTasks from './upwork-mail-tasks.js';
 import * as betam from './betam.js';
+import * as replies from './mail-replies.js';
+import { setAutoFollow } from './auto-follow.js';
 import * as mailStyles from './mail-styles.js';
 import * as brands from './mail-brand.js';
 import * as mailImages from './mail-images.js';
@@ -199,6 +204,9 @@ import { requirePage } from '../auth/pages.js';
  *   POST   /betam/browser         (betaM, PLAN.md §8B) its 5-minute report: { betamId, name, mailboxes }
  *   GET    /betam/next?browser=   (betaM) { task }: the next due email connected in that browser, taken once
  *   POST   /betam/mailboxes       (betaM) adds a browser mailbox { provider, address }
+ *   POST   /betam/inbox           (betaM, PLAN.md §9) Inbox emails from people romva emailed, and bounces
+ *   GET    /mail-marks            bounced / unsubscribed / replied, per address   DELETE /mail-marks/:markId
+ *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up cancelled or planned again
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
@@ -578,6 +586,23 @@ upworkRouter.post('/jobs/:id/proposal/follow-up/ai', validate({ params: UpworkJo
 upworkRouter.post('/jobs/:id/proposal/follow-up/send', validate({ params: UpworkJobIdParamsSchema, body: FollowUpSendSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof FollowUpSendSchema>, { id: string }>;
   res.json(await proposalMail.sendFollowUp(actor(req), valid.params.id, valid.body.text ?? null));
+});
+
+/** PLAN.md §9: the job's auto follow-up cancelled ({ on: false }) or planned again ({ on: true }). */
+upworkRouter.put('/jobs/:id/proposal/auto-follow', validate({ params: UpworkJobIdParamsSchema, body: AutoFollowSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof AutoFollowSchema>, { id: string }>;
+  res.json(await setAutoFollow(actor(req), valid.params.id, valid.body.on));
+});
+
+/** PLAN.md §9: what the Inbox said about the people romva emailed (bounced, unsubscribed, replied), newest first. */
+upworkRouter.get('/mail-marks', async (req, res) => {
+  res.json({ marks: await replies.listMarks(actor(req).id) });
+});
+
+upworkRouter.delete('/mail-marks/:markId', validate({ params: MailMarkParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { markId: string }>;
+  await replies.removeMark(actor(req).id, valid.params.markId);
+  res.json({ marks: await replies.listMarks(actor(req).id) });
 });
 
 upworkRouter.put('/jobs/:id/proposal/email/to', validate({ params: UpworkJobIdParamsSchema, body: MailToSchema }), async (req, res) => {
@@ -1030,7 +1055,19 @@ upworkRouter.post('/mail-tasks/:id/failed', validate({ params: MailTaskParamsSch
 /** betaM's 5-minute report (PLAN.md §8B): this browser and the mail signed in there → { mailboxes }. */
 upworkRouter.post('/betam/browser', validate({ body: BetamReportSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof BetamReportSchema>>;
-  res.json(await betam.reportBrowser(actor(req).id, valid.body));
+  // PLAN.md §9: and the addresses romva emailed, so betaM hands in only their emails (and bounces).
+  res.json({ ...(await betam.reportBrowser(actor(req).id, valid.body)), watch: await replies.watchList(actor(req).id) });
+});
+
+/** PLAN.md §9: the Inbox emails betaM read (Gmail's feed) → { bounced, unsubscribed, replied }. */
+upworkRouter.post('/betam/inbox', validate({ body: BetamInboxSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BetamInboxSchema>>;
+  const items = valid.body.items.map((one) => ({
+    ...one,
+    fromName: one.fromName ?? null,
+    at: one.at && !Number.isNaN(Date.parse(one.at)) ? new Date(one.at) : null,
+  }));
+  res.json(await replies.noteInbox(actor(req).id, items, 'betam'));
 });
 
 /** { task }: the next due email whose From is connected in this browser (?browser=betaM's id), taken once. */

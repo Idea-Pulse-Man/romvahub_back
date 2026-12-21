@@ -22,6 +22,7 @@ import { getMailAi, startMailAi, type MailAiView } from './mail-ai.js';
 import { composeQuestion, freeQuestion, lookOf, workCards, type ComposePurpose } from './mail-design.js';
 import { emailText, fillStyle, styleOf, withFooter, type EmailParts } from './mail-styles.js';
 import { jobRecipients, mailSettings, namesLine } from './proposal-mail.js';
+import { bouncedEmails } from './mail-replies.js';
 import { biddersOf, htmlPromptOf, portfolioOf, type StepInput } from './proposal.service.js';
 import { splitTitle, proposalResult } from './proposal-text.js';
 import { isEmail, ownMailbox, sendFrom } from './upwork-mailboxes.js';
@@ -133,8 +134,10 @@ async function viewOf(row: DraftRow): Promise<DraftView> {
   if (!to.length) problems.push('Add someone to send to.');
   if (!row.subject.trim() || !row.text.trim()) problems.push('Write the email first (✨ Write with AI, or type it).');
   if (row.by === 'free' && !designs.length) problems.push('Make the design first, or let romva make it.');
-  const blocked = to.filter((one) => settings.noMoreEmails.includes(one.email));
-  if (blocked.length) problems.push(`${blocked.length} address${blocked.length > 1 ? 'es are' : ' is'} marked “No more emails”: skipped.`);
+  // PLAN.md §9: addresses that bounced are skipped too.
+  const never = [...settings.noMoreEmails, ...(await bouncedEmails(row.userId))];
+  const blocked = to.filter((one) => never.includes(one.email));
+  if (blocked.length) problems.push(`${blocked.length} address${blocked.length > 1 ? 'es are' : ' is'} marked “No more emails” or “Address not found”: skipped.`);
   return {
     id: row.id,
     to,
@@ -360,7 +363,8 @@ export async function sendDraft(userId: string, id: string, input: { mailboxId: 
   if (row.status === 'sending') throw new BadRequestError('This email is being sent already.');
   const settings = await mailSettings(userId);
   const already = new Set((await prisma.upworkMailQueue.findMany({ where: { draftId: row.id, status: 'sent' }, select: { toEmail: true } })).map((q) => q.toEmail));
-  const people = to.filter((one) => !settings.noMoreEmails.includes(one.email) && !already.has(one.email));
+  const never = [...settings.noMoreEmails, ...(await bouncedEmails(userId))];
+  const people = to.filter((one) => !never.includes(one.email) && !already.has(one.email));
   if (!people.length) throw new BadRequestError('Nobody left to send to.');
   const mails: Array<{ person: DraftRecipient; mail: { subject: string; html: string; text: string } }> = [];
   for (const person of people) {

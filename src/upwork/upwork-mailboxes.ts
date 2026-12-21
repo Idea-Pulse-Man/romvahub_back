@@ -69,6 +69,8 @@ export interface MailboxView {
   gap: { minutes: number; random: boolean };
   /** PLAN.md §7: emails waiting for the gap, and when the next one goes. */
   queue: { waiting: number; next: string | null };
+  /** PLAN.md §9: an app-password mailbox's Inbox, read by the server (IMAP): when, and why not (null: not yet). */
+  inbox?: { checkedAt: string | null; error: string | null };
 }
 
 /** The gaps the user picks from (minutes; 0: none). */
@@ -197,6 +199,7 @@ export async function listMailboxes(userId: string): Promise<MailboxView[]> {
         warmup: warm ? { ...warm, sent: (await sentLastDay(row.id)).length } : null,
         queue: { waiting: queue?._count._all ?? 0, next: queue?._min.sendAfter?.toISOString() ?? null },
         ...(row.kind === 'browser' ? { connected: where.get(row.address) ?? [] } : {}),
+        ...(row.kind === 'smtp' ? { inbox: { checkedAt: row.inboxCheckedAt?.toISOString() ?? null, error: row.inboxError } } : {}),
       };
     }),
   );

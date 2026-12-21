@@ -44,7 +44,8 @@ import { DESIGN_SPLIT, hasEmail } from './proposal-text.js';
 import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
-import { checkWarmup, inMailboxTurn, nextSlot, threadOf } from './mail-inbox.js';
+import { checkWarmup, inMailboxTurn, nextSlot, threadOf, zoneOf } from './mail-inbox.js';
+import { bouncedEmails, stopAutoFollow } from './mail-replies.js';
 import { mailboxConnected } from './betam.js';
 import type { RouteInput } from './methods.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
@@ -68,7 +69,13 @@ export interface MailSettings {
   firstPlain: boolean;
   /** Compose sends in the reader's working hours (PLAN.md §6). */
   workHours: boolean;
+  /** Auto follow-up (PLAN.md §9): on, and how many days after the proposal email. */
+  autoFollow: boolean;
+  autoFollowDays: number;
 }
+
+/** The days an auto follow-up may wait (PLAN.md §9). */
+export const AUTO_FOLLOW_DAYS = [1, 2, 3, 5, 7] as const;
 
 const listOf = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && isEmail(v)).map((v) => v.trim().toLowerCase()) : [];
@@ -76,7 +83,18 @@ const listOf = (value: unknown): string[] =>
 export async function mailSettings(userId: string): Promise<MailSettings> {
   const row = await prisma.upworkUserSettings.findUnique({
     where: { userId },
-    select: { mailOptOut: true, mailUnsubscribeLink: true, noMoreEmails: true, mailStyleDefault: true, lastMailboxId: true, mailDailyLimit: true, mailFirstPlain: true, mailWorkHours: true },
+    select: {
+      mailOptOut: true,
+      mailUnsubscribeLink: true,
+      noMoreEmails: true,
+      mailStyleDefault: true,
+      lastMailboxId: true,
+      mailDailyLimit: true,
+      mailFirstPlain: true,
+      mailWorkHours: true,
+      mailAutoFollow: true,
+      mailAutoFollowDays: true,
+    },
   });
   return {
     optOut: row?.mailOptOut?.trim() || DEFAULT_OPT_OUT,
@@ -87,21 +105,34 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
     dailyLimit: row?.mailDailyLimit ?? 50,
     firstPlain: row?.mailFirstPlain ?? false,
     workHours: row?.mailWorkHours ?? true,
+    autoFollow: row?.mailAutoFollow ?? true,
+    autoFollowDays: row?.mailAutoFollowDays ?? 1,
   };
 }
 
 export async function saveMailSettings(
   userId: string,
-  input: { optOut?: string | null; unsubscribeLink?: boolean | null; defaultStyle?: string | null; dailyLimit?: number | null; firstPlain?: boolean | null; workHours?: boolean | null },
+  input: {
+    optOut?: string | null;
+    unsubscribeLink?: boolean | null;
+    defaultStyle?: string | null;
+    dailyLimit?: number | null;
+    firstPlain?: boolean | null;
+    workHours?: boolean | null;
+    autoFollow?: boolean | null;
+    autoFollowDays?: number | null;
+  },
 ): Promise<MailSettings> {
-  const data: { mailOptOut?: string | null; mailUnsubscribeLink?: boolean; mailStyleDefault?: string | null; mailDailyLimit?: number; mailFirstPlain?: boolean; mailWorkHours?: boolean } = {};
+  const data: Prisma.UpworkUserSettingsUncheckedUpdateInput = {};
+  if (typeof input.autoFollow === 'boolean') data.mailAutoFollow = input.autoFollow;
+  if (typeof input.autoFollowDays === 'number') data.mailAutoFollowDays = AUTO_FOLLOW_DAYS.includes(input.autoFollowDays as 1) ? input.autoFollowDays : 1;
   if (typeof input.firstPlain === 'boolean') data.mailFirstPlain = input.firstPlain;
   if (typeof input.workHours === 'boolean') data.mailWorkHours = input.workHours;
   if (typeof input.dailyLimit === 'number') data.mailDailyLimit = Math.max(1, Math.min(2000, Math.round(input.dailyLimit)));
   if (input.optOut !== undefined) data.mailOptOut = input.optOut?.trim().slice(0, 200) || null;
   if (typeof input.unsubscribeLink === 'boolean') data.mailUnsubscribeLink = input.unsubscribeLink;
   if (input.defaultStyle !== undefined) data.mailStyleDefault = input.defaultStyle ? (await styleOf(userId, input.defaultStyle)).key : null;
-  await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, ...data }, update: data });
+  await prisma.upworkUserSettings.upsert({ where: { userId }, create: { ...(data as Prisma.UpworkUserSettingsUncheckedCreateInput), userId }, update: data });
   return mailSettings(userId);
 }
 
@@ -291,6 +322,10 @@ export interface EmailView {
   };
   /** Why Apply cannot send now (none: it can). */
   problems: string[];
+  /** PLAN.md §9: the job's emails that bounced ("address not found"): never emailed again. */
+  bounced: string[];
+  /** PLAN.md §9: the auto follow-up of this job (null: no proposal email yet, or not the user's own job). */
+  autoFollow: AutoFollowView | null;
   /** The emails found for the job (the chosen person's first), and those marked "No more emails". */
   emails: string[];
   /** The same emails with whose they are (null name: the company's). */
@@ -332,6 +367,21 @@ export interface QueuedMail {
 const RUNNING = ['waiting', 'working'];
 
 /**
+ * The auto follow-up (PLAN.md §9): `waiting` (it goes `at`, in the client's working hours, `zone`), `sent`,
+ * `stopped` (with why), or null (none planned: the setting was off when the proposal went). `writing`: the AI is
+ * writing its text. `on`: the My profile switch.
+ */
+export interface AutoFollowView {
+  state: 'waiting' | 'sent' | 'stopped' | null;
+  at: string | null;
+  zone: string | null;
+  note: string | null;
+  writing: boolean;
+  on: boolean;
+  days: number;
+}
+
+/**
  * The follow-up email (user, 2026-12-20): it goes out as the bidder of the proposal email, from the same mailbox,
  * to the same people, with "Re: " and the proposal's subject. The text is written by hand or by the AI with the
  * "Follow-up email (AI)" prompt.
@@ -358,18 +408,46 @@ type SentRow = Awaited<ReturnType<typeof prisma.upworkMailSent.findMany>>[number
 
 const reSubject = (subject: string) => (/^re:/i.test(subject.trim()) ? subject.trim() : `Re: ${subject.trim()}`);
 
-function followUpOf(link: ProposalLink, sentRows: SentRow[], mailboxes: MailboxView[], blocked: string[], mailTask: MailTaskView | null, queued: QueuedMail[]): FollowUpView | null {
+/**
+ * Who the follow-up goes to (PLAN.md §9): the people the proposal went to, less those marked "No more emails"; an
+ * address that bounced is replaced by the same person's other emails (user, 2026-12-21: "if the card has another
+ * mail, send to that one").
+ */
+export function followUpTo(sentTo: string, recipients: Recipient[], blocked: string[], bounced: string[]): string[] {
+  const to: string[] = [];
+  for (const one of sentTo.split(/[,;]/).map((v) => v.trim().toLowerCase()).filter(Boolean)) {
+    if (!blocked.includes(one) && !bounced.includes(one)) {
+      if (!to.includes(one)) to.push(one);
+      continue;
+    }
+    if (!bounced.includes(one)) continue;
+    const name = recipients.find((r) => r.email === one && !r.company)?.name;
+    if (!name) continue;
+    for (const other of recipients) {
+      if (!other.company && other.name === name && !blocked.includes(other.email) && !bounced.includes(other.email) && !to.includes(other.email)) to.push(other.email);
+    }
+  }
+  return to;
+}
+
+function followUpOf(
+  link: ProposalLink,
+  sentRows: SentRow[],
+  mailboxes: MailboxView[],
+  blocked: string[],
+  mailTask: MailTaskView | null,
+  queued: QueuedMail[],
+  recipients: Recipient[] = [],
+  bounced: string[] = [],
+): FollowUpView | null {
   const bid = sentRows.find((row) => row.kind !== 'followup');
   if (!bid) return null;
   const box = mailboxes.find((one) => one.id === bid.mailboxId) ?? null;
-  const to = bid.toAddress
-    .split(',')
-    .map((one) => one.trim().toLowerCase())
-    .filter((one) => one && !blocked.includes(one));
+  const to = followUpTo(bid.toAddress, recipients, blocked, bounced);
   const problem = !box
     ? `The mailbox the proposal went from (${bid.fromAddress}) is not on My profile → Mail any more.`
     : !to.length
-      ? 'Everyone the proposal went to is marked “No more emails”.'
+      ? 'Everyone the proposal went to is marked “No more emails” or “Address not found”.'
       : mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')
         ? `betaU is sending an email from ${browserName(mailTask.provider)} in your browser.`
         : queued.some((one) => one.kind === 'followup' && one.status !== 'failed')
@@ -387,6 +465,19 @@ function followUpOf(link: ProposalLink, sentRows: SentRow[], mailboxes: MailboxV
     to,
     sent: sentRows.filter((row) => row.kind === 'followup' && row.sentAt > bid.sentAt).length,
     problem,
+  };
+}
+
+function autoFollowOf(link: ProposalLink, settings: MailSettings): AutoFollowView {
+  const state = link.autoFollowState === 'waiting' || link.autoFollowState === 'sent' || link.autoFollowState === 'stopped' ? link.autoFollowState : null;
+  return {
+    state,
+    at: link.autoFollowAt?.toISOString() ?? null,
+    zone: zoneOf(link.job.clientCountry),
+    note: link.autoFollowNote,
+    writing: Boolean(link.autoFollowAiId),
+    on: settings.autoFollow,
+    days: settings.autoFollowDays,
   };
 }
 
@@ -423,14 +514,17 @@ function styleDesigned(style: StyleView): boolean {
 async function emailView(link: ProposalLink, actorId: string, from: string | null = null, toGiven: string[] | null = null): Promise<EmailView> {
   const mine = link.userId === actorId;
   await expireMailTasks(link.userId);
-  const [proposal, settings, row, sentRows, mailTask, queueRows] = await Promise.all([
+  const [proposal, settings, row, sentRows, mailTask, queueRows, bounced] = await Promise.all([
     proposalView(link, actorId),
     mailSettings(link.userId),
     htmlRowOf(link),
     prisma.upworkMailSent.findMany({ where: { jobUserId: link.id }, orderBy: { sentAt: 'desc' }, take: 10 }),
     latestMailTask(link.id),
     prisma.upworkMailQueue.findMany({ where: { jobUserId: link.id, status: { not: 'sent' } }, orderBy: { sendAfter: 'asc' }, take: 10 }),
+    bouncedEmails(link.userId),
   ]);
+  // Never emailed: "No more emails" and, PLAN.md §9, the addresses that bounced.
+  const blocked = [...new Set([...settings.noMoreEmails, ...bounced])];
   const mailboxes = mine ? await listMailboxes(link.userId) : [];
   const queued: QueuedMail[] = queueRows.map((one) => ({
     id: one.id,
@@ -449,9 +543,9 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   const task = running && row?.taskId ? await prisma.upworkAiTask.findUnique({ where: { id: row.taskId }, select: { id: true, site: true, auto: true } }) : null;
 
   // Who it goes to: the emails picked on Apply's ▾ (still found, not "No more emails"), else romva's pick.
-  const found = jobRecipients(link.job, settings.noMoreEmails);
+  const found = jobRecipients(link.job, blocked);
   const emails = found.list.map((one) => one.email);
-  const usable = (list: string[]) => list.map((one) => one.trim().toLowerCase()).filter((one) => emails.includes(one) && !settings.noMoreEmails.includes(one));
+  const usable = (list: string[]) => list.map((one) => one.trim().toLowerCase()).filter((one) => emails.includes(one) && !blocked.includes(one));
   const picked = usable(toGiven ?? (Array.isArray(link.proposalMailTo) ? (link.proposalMailTo as unknown[]).filter((v): v is string => typeof v === 'string') : []));
   const to = picked.length ? [...new Set(picked)] : found.pick;
   // "Hi Justin," → "Hi Danny and Sophia,": the names of the people it goes to (the company's email: as written).
@@ -497,7 +591,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   }
   // Name, country and address may be empty (user, 2026-12-19): the footer just leaves those lines out.
   if (mine && !mailboxes.length) problems.push('Add a mailbox to send from.');
-  if (!to.length) problems.push(emails.length ? 'Every email of this job is marked “No more emails”.' : 'No email found for this job: Find contact info first.');
+  if (!to.length) problems.push(emails.length ? 'Every email of this job is marked “No more emails” or “Address not found”.' : 'No email found for this job: Find contact info first.');
   // Phase 3: one email at a time from the browser (a second click would send it twice).
   if (mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')) {
     problems.push(`betaU is sending this email from ${browserName(mailTask.provider)} in your browser.`);
@@ -543,6 +637,8 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     recipients: found.list,
     to,
     noMoreEmails: emails.filter((email) => settings.noMoreEmails.includes(email)),
+    bounced: emails.filter((email) => bounced.includes(email)),
+    autoFollow: mine && sentRows.some((one) => one.kind !== 'followup') ? autoFollowOf(link, settings) : null,
     mailboxes,
     lastMailboxId: settings.lastMailboxId,
     hasAddress: Boolean(link.proposalBidderAddress?.trim()),
@@ -555,7 +651,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
       bidderName: sent.bidderName,
       bidderCountry: sent.bidderCountry,
     })),
-    followUp: mine ? followUpOf(link, sentRows, mailboxes, settings.noMoreEmails, mailTask, queued) : null,
+    followUp: mine ? followUpOf(link, sentRows, mailboxes, blocked, mailTask, queued, found.list, bounced) : null,
     mailTask,
     queued,
   };
@@ -820,9 +916,13 @@ export async function saveFollowUp(actor: UpworkActor, id: string, text: string 
 
 /** The AI writes the follow-up (the "Follow-up email (AI)" prompt); the page waits for the run and keeps its text. */
 export async function followUpAi(actor: UpworkActor, id: string, given: RouteInput = {}): Promise<MailAiView> {
-  const link = await ownLink(actor, id);
+  return startFollowUpAi(await ownLink(actor, id), given);
+}
+
+/** The follow-up AI run for a job (the page's, or the auto follow-up's at Apply, PLAN.md §9: the default AI). */
+export async function startFollowUpAi(link: ProposalLink, given: RouteInput = {}): Promise<MailAiView> {
   const [proposal, bid, followUps, prompt] = await Promise.all([
-    proposalView(link, actor.id),
+    proposalView(link, link.userId),
     prisma.upworkMailSent.findFirst({ where: { jobUserId: link.id, kind: 'proposal' }, orderBy: { sentAt: 'desc' } }),
     prisma.upworkMailSent.count({ where: { jobUserId: link.id, kind: 'followup' } }),
     htmlPromptOf(link.userId, 'followup'),
@@ -849,7 +949,14 @@ export async function followUpAi(actor: UpworkActor, id: string, given: RouteInp
 export async function sendFollowUp(actor: UpworkActor, id: string, text: string | null): Promise<EmailView> {
   const link = await ownLink(actor, id);
   if (text != null) await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalFollowUp: text.replace(/\r\n?/g, '\n').trim().slice(0, 8000) || null } });
-  const fresh = await ownLink(actor, id);
+  await followUpSend(await ownLink(actor, id));
+  // Sent by hand: the auto follow-up (PLAN.md §9) is not needed any more.
+  await stopAutoFollow(link.id, 'You sent a follow-up yourself.');
+  return emailView(await ownLink(actor, id), actor.id);
+}
+
+/** Sends the job's follow-up as it stands (Follow up, or the auto follow-up when its time came, PLAN.md §9). */
+export async function followUpSend(fresh: ProposalLink): Promise<void> {
   const view = await emailView(fresh, fresh.userId);
   const follow = view.followUp;
   if (!follow) throw new BadRequestError('Send the proposal first: a follow-up comes after it.');
@@ -896,7 +1003,6 @@ export async function sendFollowUp(actor: UpworkActor, id: string, text: string 
       await recordSent(fresh.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: follow.subject, messageId: sent.messageId, threadId: sent.threadId, kind: 'followup' });
     });
   }
-  return emailView(await ownLink(actor, id), actor.id);
 }
 
 /**

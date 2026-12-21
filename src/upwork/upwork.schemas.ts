@@ -442,9 +442,9 @@ export const AddMailboxSchema = z.object({
   port: z.number().int().min(1).max(65535).nullish(),
   secure: z.boolean().nullish(),
 });
-/** Phase 3: a mailbox betaU sends from in the browser (Gmail, Outlook.com, Outlook for work or school). */
+/** Phase 3: a mailbox betaU sends from in the browser (Gmail, Outlook.com, Outlook for work or school); betaM also Yahoo and AOL. */
 export const AddBrowserMailboxSchema = z.object({
-  provider: z.enum(['gmail', 'outlook', 'office']),
+  provider: z.enum(['gmail', 'outlook', 'office', 'yahoo', 'aol']),
   address: z.string().trim().min(3).max(200),
 });
 export const MailboxParamsSchema = z.object({ mailboxId: z.uuid('Not a valid mailbox id.') });

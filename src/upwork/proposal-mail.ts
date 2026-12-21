@@ -42,7 +42,7 @@ import { colorsIn, recolor } from './mail-colors.js';
 import { freeQuestion, lookOf, pictureChoice, websiteQuestion, workCards, type PictureChoice } from './mail-design.js';
 import { DESIGN_SPLIT, hasEmail } from './proposal-text.js';
 import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
-import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
+import { betamActive, expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
 import { checkWarmup, inMailboxTurn, nextSlot, threadOf } from './mail-inbox.js';
 import type { RouteInput } from './methods.js';
@@ -754,7 +754,10 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
   const html = now.inboxFirst.html ?? now.html;
   const heldDesign = Boolean(now.inboxFirst.html);
   if (box.kind === 'browser') {
-    await startMailTask({ userId: link.userId, jobUserId: link.id, mailbox: box, to: now.to.join(','), subject: now.subject, html, text: now.text, heldDesign });
+    const task = () => startMailTask({ userId: link.userId, jobUserId: link.id, mailbox: box, to: now.to.join(','), subject: now.subject!, html, text: now.text!, heldDesign }).then(() => undefined);
+    // betaM on (PLAN.md §8): it takes due emails itself, so this one may wait for the mailbox's gap.
+    if (betamActive(link.userId)) await sendOrQueue(link, box, 'proposal', { to: now.to.join(','), subject: now.subject, html, text: now.text, fromName: link.proposalBidderName, heldDesign }, task);
+    else await task();
     return;
   }
   const subject = now.subject;
@@ -879,7 +882,9 @@ export async function sendFollowUp(actor: UpworkActor, id: string, text: string 
     }
   }
   if (box.kind === 'browser') {
-    await startMailTask({ userId: fresh.userId, jobUserId: fresh.id, mailbox: box, to: follow.to.join(','), subject: follow.subject, html, text: plain, kind: 'followup' });
+    const task = () => startMailTask({ userId: fresh.userId, jobUserId: fresh.id, mailbox: box, to: follow.to.join(','), subject: follow.subject, html, text: plain, kind: 'followup' }).then(() => undefined);
+    if (betamActive(fresh.userId)) await sendOrQueue(fresh, box, 'followup', { to: follow.to.join(','), subject: follow.subject, html, text: plain, fromName: follow.bidderName }, task);
+    else await task();
   } else {
     const to = follow.to.join(', ');
     // PLAN.md §7: waits for the mailbox's gap; its reply headers are read when it goes.

@@ -45,6 +45,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   outlook: 'Outlook',
   office: 'Outlook (work or school)',
   google: 'Gmail',
+  aol: 'AOL Mail',
 };
 
 export interface MailboxView {
@@ -241,6 +242,12 @@ export async function addBrowserMailbox(userId: string, input: { provider: Brows
     update: { provider: input.provider, lastError: null },
   });
   return listMailboxes(userId);
+}
+
+/** betaM (PLAN.md §8): the user's browser mailboxes, as its window lists them. */
+export async function browserMailboxes(userId: string): Promise<Array<{ id: string; provider: string; address: string; lastError: string | null }>> {
+  const rows = await prisma.upworkMailbox.findMany({ where: { userId, kind: 'browser' }, orderBy: { createdAt: 'asc' }, select: { id: true, provider: true, address: true, lastError: true } });
+  return rows;
 }
 
 /** What an SMTP server's refusal means, in a line. */

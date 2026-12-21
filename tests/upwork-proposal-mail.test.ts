@@ -9,6 +9,7 @@ import { providers, type Turn } from '../src/ai/web-search/index.js';
 import { BUILTIN_STYLES, emailText, fillStyle, withFooter, type EmailParts } from '../src/upwork/mail-styles.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { sendDue } from '../src/upwork/mail-compose.js';
+import { forgetBetam } from '../src/upwork/upwork-mail-tasks.js';
 import { googleCalls, saveGoogleSettings, type GmailOutgoing } from '../src/mail/google.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
 
@@ -72,6 +73,7 @@ describe('Apply and the AI’s HTML', () => {
   });
   afterEach(() => {
     Object.assign(mailSenders, original);
+    forgetBetam();
     delete providers.chatgpt;
     vi.restoreAllMocks();
   });
@@ -279,6 +281,28 @@ describe('Apply and the AI’s HTML', () => {
     expect(test).toMatchObject({ status: 'waiting', to: 'alex@gmail.com' });
     await user.agent.post(`/api/upwork/mail-tasks/${test.id}/failed`).send({ reason: 'Sign in to Gmail first.' }).expect(200);
     expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0].lastError).toBe('Sign in to Gmail first.');
+  });
+
+  it('PLAN.md §8 betaM: it takes due emails itself; while it asks, a browser mailbox waits for its gap', async () => {
+    const first = await readyJob();
+    await new Promise((done) => setTimeout(done, 5));
+    const id = await readyJob();
+    const box = (await user.agent.post('/api/upwork/betam/mailboxes').send({ provider: 'yahoo', address: 'alex@yahoo.com' }).expect(200)).body.mailboxes[0];
+    expect(box).toMatchObject({ provider: 'yahoo', address: 'alex@yahoo.com' });
+    await user.agent.put(`/api/upwork/me/mailboxes/${box.id}/gap`).send({ random: false }).expect(200);
+    expect((await user.agent.get('/api/upwork/betam/next').expect(200)).body.task).toBeNull();
+
+    await user.agent.post(`/api/upwork/jobs/${first}/proposal/apply`).send({ mailboxId: box.id }).expect(200);
+    const task = (await user.agent.get('/api/upwork/betam/next').expect(200)).body.task;
+    expect(task).toMatchObject({ provider: 'yahoo', from: 'alex@yahoo.com', to: 'justin@acme.com' });
+    expect((await user.agent.get('/api/upwork/betam/next').expect(200)).body.task).toBeNull();
+    await user.agent.post(`/api/upwork/mail-tasks/${task.id}/sent`).send({}).expect(200);
+
+    const email = (await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200)).body;
+    expect(email.queued).toMatchObject([{ kind: 'proposal', status: 'waiting', from: 'alex@yahoo.com' }]);
+    await sendDue(new Date(Date.now() + 6 * 60_000));
+    expect((await user.agent.get('/api/upwork/betam/next').expect(200)).body.task).toMatchObject({ provider: 'yahoo', to: 'justin@acme.com' });
+    expect((await emailOf(id)).queued).toEqual([]);
   });
 
   it('the AI’s HTML (step 5) on a key: the footer added; out of date when the letter changes; romva’s free HTML again', async () => {

@@ -11,7 +11,7 @@
  * and a plain-text part. "No more emails" addresses are skipped. Browser mailboxes (betaU) are not used here.
  */
 import { gapFloorMs, gapMs, inMailboxTurn, lastSentAt, nextSlot, nextWorkTime, sentLastDay, threadOf, warmupOf, zoneOf } from './mail-inbox.js';
-import { recordSent } from './upwork-mail-tasks.js';
+import { recordSent, startMailTask } from './upwork-mail-tasks.js';
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
@@ -511,6 +511,13 @@ async function sendCompose(item: QueueRow, draft: { jobUserId: string | null; pu
 async function sendJobMail(item: QueueRow): Promise<void> {
   const kind = item.kind === 'followup' ? 'followup' : 'proposal';
   const to = item.toEmail;
+  // A mailbox signed in in the browser (PLAN.md §8): the email becomes due for betaM, which takes it at its next ask.
+  const box = await prisma.upworkMailbox.findUnique({ where: { id: item.mailboxId }, select: { id: true, kind: true, provider: true, address: true } });
+  if (box?.kind === 'browser') {
+    await startMailTask({ userId: item.userId, jobUserId: item.jobUserId, mailbox: box, to, subject: item.subject, html: item.html, text: item.text, kind, heldDesign: item.heldDesign });
+    await prisma.upworkMailQueue.delete({ where: { id: item.id } });
+    return;
+  }
   const reply = kind === 'followup' ? await threadOf(item.jobUserId!, to.split(/[,;]\s*/)) : null;
   const result = await sendFrom(item.userId, item.mailboxId, { fromName: item.fromName, to, subject: item.subject, html: item.html, text: item.text, unsubscribe: true, reply });
   await recordSent(item.jobUserId!, { mailboxId: result.mailboxId, from: result.from, to, subject: item.subject, messageId: result.messageId, threadId: result.threadId, heldDesign: item.heldDesign, kind });

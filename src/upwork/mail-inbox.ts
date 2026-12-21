@@ -122,8 +122,13 @@ export function gapFloorMs(box: SendGap): number {
 
 /** When the mailbox's last email went (any kind), or null. */
 export async function lastSentAt(mailboxId: string): Promise<Date | null> {
-  const row = await prisma.upworkMailSent.findFirst({ where: { mailboxId }, orderBy: { sentAt: 'desc' }, select: { sentAt: true } });
-  return row?.sentAt ?? null;
+  const [row, task] = await Promise.all([
+    prisma.upworkMailSent.findFirst({ where: { mailboxId }, orderBy: { sentAt: 'desc' }, select: { sentAt: true } }),
+    // A browser mailbox's email being sent now (betaM/betaU, PLAN.md §8): it counts as going out now.
+    prisma.upworkMailTask.findFirst({ where: { mailboxId, status: { in: ['waiting', 'sending'] } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
+  ]);
+  const newest = Math.max(row?.sentAt.getTime() ?? 0, task?.createdAt.getTime() ?? 0);
+  return newest ? new Date(newest) : null;
 }
 
 /**

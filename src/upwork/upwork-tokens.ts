@@ -41,6 +41,10 @@ const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/upwork\/mail-tasks\/[0-9a-f-]{36}$/i },
   { method: 'POST', path: /^\/api\/upwork\/mail-tasks\/[0-9a-f-]{36}\/(sent|failed)$/i },
   { method: 'POST', path: /^\/api\/upwork\/watch$/ },
+  // betaM (PLAN.md §8): the next due email, and the browser mailboxes it finds.
+  { method: 'GET', path: /^\/api\/upwork\/betam\/next$/ },
+  { method: 'GET', path: /^\/api\/upwork\/betam\/mailboxes$/ },
+  { method: 'POST', path: /^\/api\/upwork\/betam\/mailboxes$/ },
 ];
 
 export const isUpworkToken = (token: string): boolean => token.startsWith(UPWORK_TOKEN_PREFIX);

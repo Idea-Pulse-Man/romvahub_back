@@ -47,7 +47,19 @@ export const isUpworkToken = (token: string): boolean => token.startsWith(UPWORK
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 
-export function assertUpworkTokenRoute(req: Request): void {
+/**
+ * betaU's upload.bat (2026-12-20): an Upwork Admin's token may also upload a betaU zip (POST /betau). The
+ * owner's level is read from the database on each call, so it stops at once when they are no longer Admin.
+ */
+export function isBetauUpload(req: Request): boolean {
+  return req.method === 'POST' && /^\/api\/upwork\/betau$/.test(req.originalUrl.split('?')[0]?.replace(/\/+$/, '') ?? '');
+}
+
+export function assertUpworkTokenRoute(req: Request, upwork: 'none' | 'user' | 'admin' = 'user'): void {
+  if (isBetauUpload(req)) {
+    if (upwork !== 'admin') throw new ForbiddenError('Only an Upwork Admin’s token may upload betaU.');
+    return;
+  }
   const path = req.originalUrl.split('?')[0]?.replace(/\/+$/, '') ?? '';
   if (!TOKEN_ROUTES.some((route) => route.method === req.method && route.path.test(path))) {
     throw new ForbiddenError('An Upwork token may only be used to save Upwork jobs.');
@@ -67,7 +79,9 @@ function signedOut(row: { id: string; signedOutAlertAt: Date | null; user: { id:
 }
 
 /** The token's user; 401 when it is unknown, revoked or expired, or its user may not use Upwork now. */
-export async function resolveUpworkToken(token: string): Promise<{ userId: string; email: string; tokenId: string }> {
+export async function resolveUpworkToken(
+  token: string,
+): Promise<{ userId: string; email: string; tokenId: string; upwork: 'none' | 'user' | 'admin' }> {
   const row = await prisma.upworkToken.findUnique({
     where: { tokenHash: hash(token) },
     select: {
@@ -99,7 +113,7 @@ export async function resolveUpworkToken(token: string): Promise<{ userId: strin
   if (!row.lastUsedAt || Date.now() - row.lastUsedAt.getTime() > TOUCH_EVERY_MS) {
     void prisma.upworkToken.update({ where: { id: row.id }, data: { lastUsedAt: new Date() } }).catch(() => undefined);
   }
-  return { userId: row.user.id, email: row.user.email, tokenId: row.id };
+  return { userId: row.user.id, email: row.user.email, tokenId: row.id, upwork: accessOf(row.user).upwork };
 }
 
 // ------------------------------------------------------------------ the Tokens page

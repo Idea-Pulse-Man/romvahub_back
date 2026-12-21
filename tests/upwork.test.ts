@@ -543,6 +543,12 @@ describe('Upwork tokens (betaU)', () => {
     const upload = await admin.agent.post('/api/upwork/betau').attach('zip', await zip.generateAsync({ type: 'nodebuffer' }), 'betaU.zip').expect(201);
     expect(upload.body).toMatchObject({ version: '2.7.0' });
     await bidder.agent.post('/api/upwork/betau').attach('zip', Buffer.from('x'), 'betaU.zip').expect(403);
+    // upload.bat: an Upwork Admin's token uploads too (that route only); a user's token does not.
+    const adminToken = (await admin.agent.post('/api/upwork/tokens').send({ userId: admin.id, expiresInDays: 30 }).expect(201)).body.token as string;
+    const bidderToken = (await admin.agent.post('/api/upwork/tokens').send({ userId: bidder.id, expiresInDays: 30 }).expect(201)).body.token as string;
+    await request().post('/api/upwork/betau').set(bearer(adminToken)).attach('zip', await zip.generateAsync({ type: 'nodebuffer' }), 'betaU.zip').expect(201);
+    await request().post('/api/upwork/betau').set(bearer(bidderToken)).attach('zip', await zip.generateAsync({ type: 'nodebuffer' }), 'betaU.zip').expect(403);
+    await request().get('/api/upwork/tokens').set(bearer(adminToken)).expect(403);
     expect((await bidder.agent.get('/api/upwork/betau').expect(200)).body.latest).toMatchObject({ version: '2.7.0' });
 
     const binary = (res: NodeJS.ReadableStream, done: (err: Error | null, body: Buffer) => void) => {

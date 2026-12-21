@@ -449,7 +449,12 @@ export const UpworkMailSettingsSchema = z.object({
   unsubscribeLink: z.boolean().nullish(),
   defaultStyle: z.string().max(64).nullish(),
   dailyLimit: z.number().int().min(1).max(2000).nullish(),
+  /** PLAN.md §6: Inbox first, and Compose in the reader's working hours. */
+  firstPlain: z.boolean().nullish(),
+  workHours: z.boolean().nullish(),
 });
+/** A mailbox's warm-up on or off (PLAN.md §6). */
+export const WarmupSchema = z.object({ on: z.boolean() });
 export const NoMoreEmailSchema = z.object({ email: z.string().trim().min(3).max(200) });
 export const MailStyleSchema = z.object({ name: z.string().trim().max(80), html: z.string().min(1).max(STYLE_MAX) });
 export const MailStyleChangeSchema = z.object({ name: z.string().trim().max(80).optional(), html: z.string().min(1).max(STYLE_MAX).optional() });

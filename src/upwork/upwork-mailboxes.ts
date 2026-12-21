@@ -23,6 +23,7 @@ import * as graph from '../mail/graph.js';
 import * as google from '../mail/google.js';
 import { microsoftApp, safeOrigin } from '../mail/mail.service.js';
 import { signState, type OAuthState } from '../mail/oauth-state.js';
+import { checkDomain, newMessageId, sentLastDay, unsubscribeHeaders, warmupOf, type DomainCheck, type ReplyTo } from './mail-inbox.js';
 import { BROWSER_NAMES, startMailTask, type BrowserProvider, type MailTaskView } from './upwork-mail-tasks.js';
 
 /** The app-password services romva knows the server of. */
@@ -58,6 +59,8 @@ export interface MailboxView {
   lastError: string | null;
   lastUsedAt: string | null;
   smtpHost: string | null;
+  /** Warm-up (PLAN.md §6): day, today's limit, sent in the last 24 hours; null: off. */
+  warmup: { day: number; limit: number; done: boolean; sent: number } | null;
 }
 
 export interface OutgoingMail {
@@ -66,8 +69,35 @@ export interface OutgoingMail {
   subject: string;
   html: string;
   text: string;
-  /** The List-Unsubscribe header (mailto); Graph cannot set it. */
-  listUnsubscribe?: string;
+  /** The email's own Message-ID ("<uuid@domain>", PLAN.md §6). */
+  messageId?: string;
+  /** A follow-up: the email it answers, and all of the thread (PLAN.md §6). */
+  inReplyTo?: string;
+  references?: string[];
+  /** Gmail's thread (a Google mailbox). */
+  threadId?: string | null;
+  /** List-Unsubscribe and List-Unsubscribe-Post (PLAN.md §6: one click). */
+  headers?: Record<string, string>;
+}
+
+/** The nodemailer fields of an email (SMTP, and the MIME Gmail and Outlook get). */
+export const mimeFields = (mail: OutgoingMail) => ({
+  from: mail.from.name ? { name: mail.from.name, address: mail.from.address } : mail.from.address,
+  to: mail.to,
+  subject: mail.subject,
+  html: mail.html,
+  text: mail.text,
+  ...(mail.messageId ? { messageId: mail.messageId } : {}),
+  ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}),
+  ...(mail.references?.length ? { references: mail.references } : {}),
+  ...(mail.headers && Object.keys(mail.headers).length ? { headers: mail.headers } : {}),
+});
+
+/** The whole email as RFC 822 bytes. */
+export async function mimeOf(mail: OutgoingMail): Promise<Buffer> {
+  const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
+  const info = await transport.sendMail(mimeFields(mail));
+  return info.message as Buffer;
 }
 
 interface SmtpLogin {
@@ -104,22 +134,16 @@ export const mailSenders = {
   smtp: async (login: SmtpLogin, mail: OutgoingMail): Promise<{ messageId: string | null }> => {
     const transport = transportOf(login);
     try {
-      const info = await transport.sendMail({
-        from: mail.from.name ? { name: mail.from.name, address: mail.from.address } : mail.from.address,
-        to: mail.to,
-        subject: mail.subject,
-        html: mail.html,
-        text: mail.text,
-        ...(mail.listUnsubscribe ? { headers: { 'List-Unsubscribe': mail.listUnsubscribe } } : {}),
-      });
-      return { messageId: typeof info.messageId === 'string' ? info.messageId : null };
+      const info = await transport.sendMail(mimeFields(mail));
+      return { messageId: typeof info.messageId === 'string' ? info.messageId : (mail.messageId ?? null) };
     } finally {
       transport.close();
     }
   },
+  /** The whole email (MIME, PLAN.md §6): the plain-text part and the reply headers go too. */
   outlook: async (accessToken: string, mail: OutgoingMail): Promise<{ messageId: string | null }> => {
-    await graph.sendMail(accessToken, { to: mail.to, subject: mail.subject, html: mail.html });
-    return { messageId: null };
+    await graph.sendMime(accessToken, await mimeOf(mail));
+    return { messageId: mail.messageId ?? null };
   },
 };
 
@@ -135,6 +159,7 @@ const viewOf = (row: MailboxRow): MailboxView => ({
   lastError: row.lastError,
   lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
   smtpHost: row.kind === 'smtp' ? row.smtpHost : null,
+  warmup: null,
 });
 
 const EMAIL = /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;]+$/;
@@ -143,7 +168,29 @@ export const isEmail = (value: string) => EMAIL.test(value.trim());
 /** The user's mailboxes, the ★ one first, then the newest. */
 export async function listMailboxes(userId: string): Promise<MailboxView[]> {
   const rows = await prisma.upworkMailbox.findMany({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] });
-  return rows.map(viewOf);
+  const warming = rows.filter((row) => row.warmupFrom);
+  if (!warming.length) return rows.map(viewOf);
+  const limit = (await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { mailDailyLimit: true } }))?.mailDailyLimit ?? 50;
+  return Promise.all(
+    rows.map(async (row) => {
+      const warm = warmupOf(row.warmupFrom, limit);
+      return { ...viewOf(row), warmup: warm ? { ...warm, sent: (await sentLastDay(row.id)).length } : null };
+    }),
+  );
+}
+
+/** Warm-up on (from today) or off for one mailbox (PLAN.md §6). */
+export async function setWarmup(userId: string, id: string, on: boolean): Promise<MailboxView[]> {
+  const row = await ownMailbox(userId, id);
+  await prisma.upworkMailbox.update({ where: { id: row.id }, data: { warmupFrom: on ? (row.warmupFrom ?? new Date()) : null } });
+  return listMailboxes(userId);
+}
+
+/** The DNS of the mailbox's domain: SPF, DKIM, DMARC, MX (PLAN.md §6). */
+export async function mailboxDomain(userId: string, id: string): Promise<DomainCheck> {
+  const row = await ownMailbox(userId, id);
+  const provider = row.kind === 'google' ? 'google' : row.kind === 'outlook' ? 'outlook' : row.provider;
+  return checkDomain(row.address, provider);
 }
 
 /** One of the user's own mailboxes (another user's is "not found"). */
@@ -163,7 +210,7 @@ export async function addBrowserMailbox(userId: string, input: { provider: Brows
   const any = await prisma.upworkMailbox.count({ where: { userId } });
   await prisma.upworkMailbox.upsert({
     where: { userId_kind_address: { userId, kind: 'browser', address } },
-    create: { userId, kind: 'browser', address, provider: input.provider, secret: '', isDefault: any === 0 },
+    create: { userId, kind: 'browser', address, provider: input.provider, secret: '', isDefault: any === 0, warmupFrom: new Date() },
     update: { provider: input.provider, lastError: null },
   });
   return listMailboxes(userId);
@@ -220,7 +267,7 @@ export async function addSmtpMailbox(
   const data = { provider: input.provider, smtpHost: host, smtpPort: port, smtpSecure: secure, secret: encryptSecret(pass), lastError: null };
   await prisma.upworkMailbox.upsert({
     where: { userId_kind_address: { userId, kind: 'smtp', address } },
-    create: { userId, kind: 'smtp', address, ...data, isDefault: any === 0 },
+    create: { userId, kind: 'smtp', address, ...data, isDefault: any === 0, warmupFrom: new Date() },
     update: data,
   });
   return listMailboxes(userId);
@@ -306,7 +353,7 @@ export async function finishOutlookConnect(state: OAuthState, query: Record<stri
     const data = { provider: 'outlook', fromName: who.displayName || null, secret: encryptSecret(tokens.refreshToken), lastError: null };
     const row = await prisma.upworkMailbox.upsert({
       where: { userId_kind_address: { userId: state.userId, kind: 'outlook', address } },
-      create: { userId: state.userId, kind: 'outlook', address, ...data, isDefault: any === 0 },
+      create: { userId: state.userId, kind: 'outlook', address, ...data, isDefault: any === 0, warmupFrom: new Date() },
       update: data,
     });
     accessCache.set(row.id, tokens);
@@ -380,7 +427,7 @@ export async function finishGoogleConnect(state: OAuthState, query: Record<strin
     const data = { provider: 'gmail', fromName: who.displayName, secret: encryptSecret(tokens.refreshToken), lastError: null };
     const row = await prisma.upworkMailbox.upsert({
       where: { userId_kind_address: { userId: state.userId, kind: 'google', address } },
-      create: { userId: state.userId, kind: 'google', address, ...data, isDefault: any === 0 },
+      create: { userId: state.userId, kind: 'google', address, ...data, isDefault: any === 0, warmupFrom: new Date() },
       update: data,
     });
     googleCache.set(row.id, tokens);
@@ -401,15 +448,17 @@ export async function finishGoogleConnect(state: OAuthState, query: Record<strin
 export async function sendFrom(
   userId: string,
   mailboxId: string,
-  mail: Omit<OutgoingMail, 'from' | 'listUnsubscribe'> & { fromName: string | null; unsubscribe?: boolean },
-) {
+  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null },
+): Promise<{ messageId: string | null; threadId: string | null; from: string; mailboxId: string }> {
   const row = await ownMailbox(userId, mailboxId);
   if (row.kind === 'browser') throw new BadRequestError(`${row.address} sends through betaU in your browser, not from romva.`);
-  const { fromName, unsubscribe, ...rest } = mail;
+  const { fromName, unsubscribe, reply, ...rest } = mail;
   const outgoing: OutgoingMail = {
     ...rest,
     from: { name: fromName ?? row.fromName, address: row.address },
-    ...(unsubscribe ? { listUnsubscribe: `<mailto:${row.address}?subject=unsubscribe>` } : {}),
+    messageId: newMessageId(row.address),
+    ...(reply ? { inReplyTo: reply.inReplyTo, references: reply.references, threadId: reply.threadId } : {}),
+    ...(unsubscribe ? { headers: unsubscribeHeaders({ u: userId, m: row.id, t: rest.to }, row.address) } : {}),
   };
   try {
     const sent =
@@ -419,7 +468,7 @@ export async function sendFrom(
           ? await google.googleCalls.send(await googleAccess(row), outgoing)
           : await mailSenders.smtp(loginOf(row), outgoing);
     await prisma.upworkMailbox.update({ where: { id: row.id }, data: { lastUsedAt: new Date(), lastError: null } });
-    return { ...sent, from: row.address, mailboxId: row.id };
+    return { messageId: sent.messageId, threadId: 'threadId' in sent && typeof sent.threadId === 'string' ? sent.threadId : null, from: row.address, mailboxId: row.id };
   } catch (error) {
     const reason =
       error instanceof BadRequestError

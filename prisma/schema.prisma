@@ -221,6 +221,9 @@ model UpworkMailbox {
   /// Why the last send or test failed (null: it worked).
   lastError  String?
   lastUsedAt DateTime?
+  /// Warm-up (PLAN.md §6): the day it started (10 emails a day, 5 more every second day up to the daily limit);
+  /// null: no warm-up (mailboxes added before 2026-12-20, or turned off).
+  warmupFrom DateTime?
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   sent       UpworkMailSent[]
@@ -258,7 +261,13 @@ model UpworkMailSent {
   fromAddress String
   toAddress   String
   subject     String
+  /// The email's own Message-ID ("<uuid@domain>", PLAN.md §6): a follow-up answers it (In-Reply-To/References).
   messageId   String?
+  /// Gmail's thread (a Google mailbox): a follow-up goes into it.
+  threadId    String?
+  /// Inbox first (PLAN.md §6): the proposal went as a plain letter while the job has a designed email; the
+  /// follow-up carries the designed one.
+  heldDesign  Boolean        @default(false)
   /// `proposal` (Apply) or `followup` (Follow up, 2026-12-20).
   kind        String         @default("proposal")
   /// Who bid, as the email went out (2026-12-20): a follow-up goes out as the same bidder, from the same mailbox.
@@ -417,6 +426,8 @@ model UpworkMailTask {
   text        String
   /// `proposal` or `followup` (2026-12-20): kept in the job's sent list as that.
   kind        String         @default("proposal")
+  /// Inbox first (PLAN.md §6): a plain letter while the job has a designed email.
+  heldDesign  Boolean        @default(false)
   /// `waiting` (for betaU), `sending` (betaU took it), `sent` or `failed`.
   status      String         @default("waiting")
   message     String?
@@ -974,6 +985,10 @@ model UpworkUserSettings {
   mailStyleDefault  String?
   /// Compose (PLAN.md §4 phase 2): emails a mailbox sends a day at most.
   mailDailyLimit    Int          @default(50)
+  /// Inbox first (PLAN.md §6): Apply sends a website-look email as a plain letter.
+  mailFirstPlain    Boolean      @default(true)
+  /// Compose sends in the reader's working hours (8–17, Monday to Friday, PLAN.md §6).
+  mailWorkHours     Boolean      @default(true)
   lastMailboxId     String?      @db.Uuid
   /// The user's own projects for proposal step 1: [{ title, link, description, skills }].
   portfolio         Json?

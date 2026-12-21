@@ -44,6 +44,7 @@ import { DESIGN_SPLIT, hasEmail } from './proposal-text.js';
 import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
+import { checkWarmup, threadOf } from './mail-inbox.js';
 import type { RouteInput } from './methods.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
 
@@ -62,6 +63,10 @@ export interface MailSettings {
   lastMailboxId: string | null;
   /** Compose (PLAN.md §4 phase 2): emails a mailbox sends a day at most. */
   dailyLimit: number;
+  /** Inbox first (PLAN.md §6): Apply sends a website-look email as a plain letter; the Follow up carries the design. */
+  firstPlain: boolean;
+  /** Compose sends in the reader's working hours (PLAN.md §6). */
+  workHours: boolean;
 }
 
 const listOf = (value: unknown): string[] =>
@@ -70,7 +75,7 @@ const listOf = (value: unknown): string[] =>
 export async function mailSettings(userId: string): Promise<MailSettings> {
   const row = await prisma.upworkUserSettings.findUnique({
     where: { userId },
-    select: { mailOptOut: true, mailUnsubscribeLink: true, noMoreEmails: true, mailStyleDefault: true, lastMailboxId: true, mailDailyLimit: true },
+    select: { mailOptOut: true, mailUnsubscribeLink: true, noMoreEmails: true, mailStyleDefault: true, lastMailboxId: true, mailDailyLimit: true, mailFirstPlain: true, mailWorkHours: true },
   });
   return {
     optOut: row?.mailOptOut?.trim() || DEFAULT_OPT_OUT,
@@ -79,14 +84,18 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
     defaultStyle: row?.mailStyleDefault || DEFAULT_STYLE,
     lastMailboxId: row?.lastMailboxId ?? null,
     dailyLimit: row?.mailDailyLimit ?? 50,
+    firstPlain: row?.mailFirstPlain ?? true,
+    workHours: row?.mailWorkHours ?? true,
   };
 }
 
 export async function saveMailSettings(
   userId: string,
-  input: { optOut?: string | null; unsubscribeLink?: boolean | null; defaultStyle?: string | null; dailyLimit?: number | null },
+  input: { optOut?: string | null; unsubscribeLink?: boolean | null; defaultStyle?: string | null; dailyLimit?: number | null; firstPlain?: boolean | null; workHours?: boolean | null },
 ): Promise<MailSettings> {
-  const data: { mailOptOut?: string | null; mailUnsubscribeLink?: boolean; mailStyleDefault?: string | null; mailDailyLimit?: number } = {};
+  const data: { mailOptOut?: string | null; mailUnsubscribeLink?: boolean; mailStyleDefault?: string | null; mailDailyLimit?: number; mailFirstPlain?: boolean; mailWorkHours?: boolean } = {};
+  if (typeof input.firstPlain === 'boolean') data.mailFirstPlain = input.firstPlain;
+  if (typeof input.workHours === 'boolean') data.mailWorkHours = input.workHours;
   if (typeof input.dailyLimit === 'number') data.mailDailyLimit = Math.max(1, Math.min(2000, Math.round(input.dailyLimit)));
   if (input.optOut !== undefined) data.mailOptOut = input.optOut?.trim().slice(0, 200) || null;
   if (typeof input.unsubscribeLink === 'boolean') data.mailUnsubscribeLink = input.unsubscribeLink;
@@ -261,6 +270,11 @@ export interface EmailView {
   /** The email as it would go out now (null: no letter yet, or the AI's HTML not made). */
   html: string | null;
   text: string | null;
+  /**
+   * Inbox first (PLAN.md §6): `on` when Apply sends this website-look email as a plain letter (`html`: that letter);
+   * `designed`: the job's email has a website look at all.
+   */
+  inboxFirst: { on: boolean; designed: boolean; html: string | null };
   /** The AI option's HTML (step 5). */
   ai: {
     made: boolean;
@@ -317,6 +331,10 @@ export interface FollowUpView {
   sent: number;
   /** Why it cannot be sent now (null: it can, once it has text). */
   problem: string | null;
+  /** PLAN.md §6: it answers the proposal email (false: a mailbox in the browser, which sends a new email). */
+  threaded: boolean;
+  /** The proposal went as a plain letter (Inbox first): the designed email goes under the follow-up. */
+  withDesign: boolean;
 }
 
 type SentRow = Awaited<ReturnType<typeof prisma.upworkMailSent.findMany>>[number];
@@ -339,6 +357,8 @@ function followUpOf(link: ProposalLink, sentRows: SentRow[], mailboxes: MailboxV
         ? `betaU is sending an email from ${browserName(mailTask.provider)} in your browser.`
         : null;
   return {
+    threaded: box ? box.kind !== 'browser' : false,
+    withDesign: bid.heldDesign,
     text: link.proposalFollowUp ?? '',
     subject: reSubject(bid.subject),
     mailboxId: box?.id ?? null,
@@ -367,6 +387,14 @@ async function designOf(link: ProposalLink, proposal: ProposalView, settings: Ma
   const base = partsOf(link, proposal, settings, from);
   const parts: EmailParts | null = base ? { ...base, brand: lookOf(brand), cards } : null;
   return { by, style, brand, prompt, choice, cards, pending, parts };
+}
+
+/** A style with a website look: built-in website ones, or the user's own with pictures, sections or a layout. */
+function styleDesigned(style: StyleView): boolean {
+  if (style.group === 'website') return true;
+  if (style.group === 'letter') return false;
+  const tables = (style.html.match(/<table\b/gi) ?? []).length;
+  return /<img\b|\{\{\s*(hero|heroBare|sections|sectionBoxes|portfolio|button|logo|logoLight)\s*\}\}/i.test(style.html) || tables >= 3;
 }
 
 /**
@@ -419,6 +447,14 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     else html = designs[design] ? finished(designs[design]!) : null;
   }
 
+  // Inbox first (PLAN.md §6): a website look goes as the plain US cold email on Apply.
+  const designed = Boolean(html) && (Boolean(edit) || by !== 'romva' || styleDesigned(style));
+  const inboxFirst = {
+    on: designed && settings.firstPlain,
+    designed,
+    html: designed && settings.firstPlain && shown ? fillStyle((await styleOf(link.userId, DEFAULT_STYLE)).html, shown) : null,
+  };
+
   const problems: string[] = [];
   if (!parts) problems.push('Write the proposal first (step 2 or later).');
   else if (!parts.subject) problems.push('No title yet: generate the proposal, or type a title on its card (✎).');
@@ -459,6 +495,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     subject: parts?.subject || null,
     html,
     text: shown ? emailText(shown) : null,
+    inboxFirst,
     ai: {
       made: Boolean(row?.text),
       status: row?.status ?? 'idle',
@@ -645,11 +682,13 @@ export async function sendTest(actor: UpworkActor, id: string, mailboxId: string
   const now = await emailView(link, link.userId, box.address, null);
   if (!now.subject || !now.html || !now.text) throw new BadRequestError(now.problems[0] ?? 'The email is not ready yet.');
   const subject = `[Test] ${now.subject}`;
+  // What Apply sends (Inbox first: the plain letter).
+  const html = now.inboxFirst.html ?? now.html;
   if (box.kind === 'browser') {
-    const testTask = await startMailTask({ userId: link.userId, jobUserId: null, mailbox: box, to, subject, html: now.html, text: now.text });
+    const testTask = await startMailTask({ userId: link.userId, jobUserId: null, mailbox: box, to, subject, html, text: now.text });
     return { ...now, testTask };
   }
-  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html: now.html, text: now.text, unsubscribe: true });
+  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text: now.text, unsubscribe: true });
   return now;
 }
 
@@ -678,13 +717,17 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
   const blocking = now.problems.filter((problem) => !problem.startsWith('Add a mailbox'));
   if (blocking.length) throw new BadRequestError(blocking[0]!);
   if (!now.subject || !now.html || !now.text || !now.to.length) throw new BadRequestError('The email is not ready yet.');
+  await checkWarmup(box, (await mailSettings(link.userId)).dailyLimit);
   const to = now.to.join(', ');
+  // Inbox first (PLAN.md §6): the plain letter; the designed email waits for the Follow up.
+  const html = now.inboxFirst.html ?? now.html;
+  const heldDesign = Boolean(now.inboxFirst.html);
   if (box.kind === 'browser') {
-    await startMailTask({ userId: link.userId, jobUserId: link.id, mailbox: box, to: now.to.join(','), subject: now.subject, html: now.html, text: now.text });
+    await startMailTask({ userId: link.userId, jobUserId: link.id, mailbox: box, to: now.to.join(','), subject: now.subject, html, text: now.text, heldDesign });
     return;
   }
-  const sent = await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject: now.subject, html: now.html, text: now.text, unsubscribe: true });
-  await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: now.subject, messageId: sent.messageId });
+  const sent = await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject: now.subject, html, text: now.text, unsubscribe: true });
+  await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: now.subject, messageId: sent.messageId, threadId: sent.threadId, heldDesign });
 }
 
 /** The follow-up's text, as typed (or as the AI wrote it); empty: none. */
@@ -746,18 +789,41 @@ export async function sendFollowUp(actor: UpworkActor, id: string, text: string 
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? box.address : null,
   };
+  await checkWarmup(box, settings.dailyLimit);
   const jobStyle = await styleOf(fresh.userId, fresh.proposalStyle ?? settings.defaultStyle);
   const style = jobStyle.group === 'letter' ? jobStyle : await styleOf(fresh.userId, 'us-cold');
-  const html = fillStyle(style.html, parts);
-  const plain = emailText(parts);
+  let html = fillStyle(style.html, parts);
+  let plain = emailText(parts);
+  // Inbox first (PLAN.md §6): the proposal went as a plain letter, so the designed email goes under the follow-up.
+  if (follow.withDesign) {
+    const designed = await emailView(fresh, fresh.userId, box.address, follow.to);
+    if (designed.html && designed.inboxFirst.designed) {
+      html = withDesignBelow(html, designed.html);
+      if (designed.text) plain = `${plain}\n\n---------- My proposal ----------\n\n${designed.text}`;
+    }
+  }
   if (box.kind === 'browser') {
     await startMailTask({ userId: fresh.userId, jobUserId: fresh.id, mailbox: box, to: follow.to.join(','), subject: follow.subject, html, text: plain, kind: 'followup' });
   } else {
     const to = follow.to.join(', ');
-    const sent = await sendFrom(fresh.userId, box.id, { fromName: follow.bidderName, to, subject: follow.subject, html, text: plain, unsubscribe: true });
-    await recordSent(fresh.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: follow.subject, messageId: sent.messageId, kind: 'followup' });
+    // A real reply (PLAN.md §6): In-Reply-To/References to the emails before, Gmail's thread.
+    const reply = await threadOf(fresh.id, follow.to);
+    const sent = await sendFrom(fresh.userId, box.id, { fromName: follow.bidderName, to, subject: follow.subject, html, text: plain, unsubscribe: true, reply });
+    await recordSent(fresh.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: follow.subject, messageId: sent.messageId, threadId: sent.threadId, kind: 'followup' });
   }
   return emailView(await ownLink(actor, id), actor.id);
+}
+
+/**
+ * The follow-up letter with the designed email under it (PLAN.md §6): the design's body goes in before the
+ * follow-up's footer, without its own footer (one footer at the end).
+ */
+export function withDesignBelow(followHtml: string, designedHtml: string): string {
+  const body = /<body[^>]*>([\s\S]*)<\/body\s*>/i.exec(designedHtml)?.[1] ?? designedHtml;
+  const inner = withoutFooter(body).trim();
+  const block = `<div style="margin:24px 0 0 0;padding-top:16px;border-top:1px solid #e5e7eb;">${inner}</div>`;
+  const at = followHtml.indexOf('<div data-romva-footer="1"');
+  return at >= 0 ? `${followHtml.slice(0, at)}${block}\n${followHtml.slice(at)}` : `${followHtml}\n${block}`;
 }
 
 /** The emails picked on Apply's ▾ (several: one email to them all, "Hi Danny and Sophia,"); [] = romva's pick again. */

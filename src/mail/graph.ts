@@ -207,6 +207,24 @@ export async function sendMail(accessToken: string, mail: { to: string; subject:
   });
 }
 
+/**
+ * Sends a whole email (MIME, PLAN.md §6): its plain-text part, Message-ID and reply headers go as they are. Graph
+ * takes it base64-encoded with Content-Type text/plain, and keeps it in Sent Items.
+ */
+export async function sendMime(accessToken: string, mime: Buffer): Promise<void> {
+  const response = await fetch(`${GRAPH}/me/sendMail`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'text/plain' },
+    body: mime.toString('base64'),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (response.status === 401) throw new SignInExpiredError('Microsoft refused the access token.');
+  if (!response.ok) {
+    const json = (await response.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+    throw new BadGatewayError(`Outlook answered ${response.status}: ${json.error?.code ?? ''} ${json.error?.message ?? ''}`.trim().slice(0, 300));
+  }
+}
+
 export async function moveMessage(accessToken: string, messageId: string, destinationId: string): Promise<void> {
   await graph(accessToken, `/me/messages/${encodeURIComponent(messageId)}/move`, {
     method: 'POST',

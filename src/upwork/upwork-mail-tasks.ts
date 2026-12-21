@@ -71,6 +71,8 @@ export async function startMailTask(input: {
   text: string;
   /** A follow-up (2026-12-20); else the proposal. */
   kind?: SentKind;
+  /** Inbox first (PLAN.md §6): a plain letter while the job has a designed email. */
+  heldDesign?: boolean;
 }): Promise<MailTaskView> {
   const row = await prisma.upworkMailTask.create({
     data: {
@@ -84,6 +86,7 @@ export async function startMailTask(input: {
       subject: input.subject,
       html: input.html,
       text: input.text,
+      heldDesign: input.heldDesign ?? false,
     },
   });
   return mailTaskView(row);
@@ -165,7 +168,7 @@ export async function takeMailTask(userId: string, id: string, { peek = false } 
  */
 export async function recordSent(
   jobUserId: string,
-  sent: { mailboxId: string | null; from: string; to: string; subject: string; messageId: string | null; kind?: SentKind },
+  sent: { mailboxId: string | null; from: string; to: string; subject: string; messageId: string | null; threadId?: string | null; heldDesign?: boolean; kind?: SentKind },
 ): Promise<void> {
   const link = await prisma.upworkJobUser.findUnique({
     where: { id: jobUserId },
@@ -186,6 +189,8 @@ export async function recordSent(
       toAddress: sent.to,
       subject: sent.subject,
       messageId: sent.messageId,
+      threadId: sent.threadId ?? null,
+      heldDesign: sent.heldDesign ?? false,
       kind,
       bidderName: first ? first.bidderName : link.proposalBidderName,
       bidderCountry: first ? first.bidderCountry : link.proposalBidderCountry,
@@ -218,7 +223,7 @@ export async function mailTaskSent(userId: string, id: string): Promise<MailTask
       await prisma.upworkMailbox.updateMany({ where: { id: row.mailboxId }, data: { lastUsedAt: new Date(), lastError: null } });
     }
     if (row.jobUserId) {
-      await recordSent(row.jobUserId, { mailboxId: row.mailboxId, from: row.fromAddress, to: row.toAddress, subject: row.subject, messageId: null, kind: row.kind === 'followup' ? 'followup' : 'proposal' });
+      await recordSent(row.jobUserId, { mailboxId: row.mailboxId, from: row.fromAddress, to: row.toAddress, subject: row.subject, messageId: null, heldDesign: row.heldDesign, kind: row.kind === 'followup' ? 'followup' : 'proposal' });
     }
   }
   return mailTaskView(await ownTask(userId, id));

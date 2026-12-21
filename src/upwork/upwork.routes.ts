@@ -32,6 +32,7 @@ import {
   AddMailboxSchema,
   AddBrowserMailboxSchema,
   MailboxParamsSchema,
+  WarmupSchema,
   MailTaskParamsSchema,
   MailTaskFailedSchema,
   OutlookConnectSchema,
@@ -686,6 +687,18 @@ upworkRouter.post('/me/mailboxes/:mailboxId/test', validate({ params: MailboxPar
 upworkRouter.put('/me/mailboxes/:mailboxId/default', validate({ params: MailboxParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailboxParamsSchema>>;
   res.json({ mailboxes: await mailboxes.setDefaultMailbox(actor(req).id, valid.params.mailboxId) });
+});
+
+/** Warm-up on or off (PLAN.md §6). */
+upworkRouter.put('/me/mailboxes/:mailboxId/warmup', validate({ params: MailboxParamsSchema, body: WarmupSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof WarmupSchema>, z.infer<typeof MailboxParamsSchema>>;
+  res.json({ mailboxes: await mailboxes.setWarmup(actor(req).id, valid.params.mailboxId, valid.body.on) });
+});
+
+/** The mailbox's domain: SPF, DKIM, DMARC, MX (PLAN.md §6). */
+upworkRouter.get('/me/mailboxes/:mailboxId/domain', validate({ params: MailboxParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailboxParamsSchema>>;
+  res.json(await mailboxes.mailboxDomain(actor(req).id, valid.params.mailboxId));
 });
 
 upworkRouter.delete('/me/mailboxes/:mailboxId', validate({ params: MailboxParamsSchema }), async (req, res) => {

@@ -174,6 +174,6 @@ describe('free design, hand edit, brands and Compose', () => {
     await user.agent.post(`/api/upwork/mail/drafts/${next.id}/send`).send({ mailboxId: box.id }).expect(200);
     await sendDue(new Date());
     expect(sent).toHaveLength(2);
-    expect((await user.agent.get(`/api/upwork/mail/drafts/${next.id}`).expect(200)).body.queue.items[0].message).toMatch(/Daily limit \(2\)/);
+    await vi.waitFor(async () => expect((await user.agent.get(`/api/upwork/mail/drafts/${next.id}`).expect(200)).body.queue.items[0].message).toMatch(/Daily limit \(2\)/), { timeout: 3000, interval: 50 });
   });
 });

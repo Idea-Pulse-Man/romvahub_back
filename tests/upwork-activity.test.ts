@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
+import { userHooks } from '../src/admin/users.service.js';
 import { createUser, type TestUser } from './helpers.js';
 
 /** A user of the Upwork area only. */
@@ -54,8 +55,14 @@ describe('restricted users and the Activity page', () => {
       data: { userId: a.id, kind: 'people', service: 'chatgpt', jobId: shared.id, people: ['al'], emails: ['al@acme.com'], linkedins: ['https://www.linkedin.com/in/al'] },
     });
 
+    const alerts: string[] = [];
+    const hook = userHooks.restrictChanged;
+    userHooks.restrictChanged = async (userId, restricted) => void alerts.push(`${userId}:${restricted}`);
+    await admin.agent.patch(`/api/admin/users/${a.id}`).send({ restricted: true }).expect(200);
     await admin.agent.patch(`/api/admin/users/${a.id}`).send({ restricted: true }).expect(200);
     await admin.agent.patch(`/api/admin/users/${admin.id}`).send({ restricted: true }).expect(400);
+    userHooks.restrictChanged = hook;
+    expect(alerts).toEqual([`${a.id}:true`]); // the user hears it once, only when it changes
 
     const seenByA = (await a.agent.get(`/api/upwork/jobs/${idA}`).expect(200)).body;
     expect(seenByA.people.map((p: { name: string }) => p.name)).toEqual(['Al Moss']);

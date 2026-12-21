@@ -407,6 +407,9 @@ export async function createUser(input: CreateUserInput, actor?: AdminActor): Pr
   return getUser(user.id);
 }
 
+/** Telegram's "restricted by admin" line to that user; set by `telegram/upwork-alerts.ts`. */
+export const userHooks: { restrictChanged?: (userId: string, restricted: boolean) => Promise<void> } = {};
+
 export async function updateUser(
   actorOrId: string | AdminActor,
   userId: string,
@@ -416,7 +419,7 @@ export async function updateUser(
   const actorId = actor.id;
   const existing = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, remoteAccess: true, upworkRole: true, status: true, superAdmin: true, canControlKeys: true, pageAccess: true },
+    select: { id: true, role: true, remoteAccess: true, upworkRole: true, status: true, superAdmin: true, canControlKeys: true, pageAccess: true, upworkRestricted: true },
   });
   if (!existing) throw new NotFoundError('No such account.');
   const current = { superAdmin: existing.superAdmin, ...accessOf(existing) };
@@ -521,6 +524,12 @@ export async function updateUser(
 
   // No longer an admin of an area: the keys this account shared with it go back to "Only me".
   if (changed.length > 0) await normalizeShares(userId);
+
+  // Restrict turned on or off: the user hears it on their Upwork Telegram (sent in the background).
+  const restrictedNow = changed.includes('upwork') && wanted.upwork !== 'user' ? false : (input.restricted ?? existing.upworkRestricted);
+  if (restrictedNow !== existing.upworkRestricted && userHooks.restrictChanged) {
+    void userHooks.restrictChanged(userId, restrictedNow).catch(() => undefined);
+  }
 
   // Password change, suspend or new access: end live sessions so a stolen/open
   // browser cannot keep using the account, and the access is read again at the

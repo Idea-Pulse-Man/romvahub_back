@@ -11,9 +11,10 @@ import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { EMPTY_CONTACT, withAll, type UpworkContact } from './contact-text.js';
 import { endCard, reachable, savedContact, startCardContact, typedCardContact } from './contact.service.js';
-import { peopleOf, personView, searchView, shownTexts } from './people.js';
+import { peopleOf, personView, searchView, shownTexts, type UpworkPerson } from './people.js';
+import { emptyOwn, isRestricted, ownFinds, seenPeople } from './activity.js';
 import { learnEnglish } from './translate.js';
-import { savedPeopleOf, savedPerson } from './saved-people.js';
+import { savedPeopleOf, savedPerson, worthKeeping } from './saved-people.js';
 import type { SearchService } from './upwork-settings.js';
 
 export interface CardInput {
@@ -85,10 +86,11 @@ export async function listCards(userId: string) {
     select: { id: true, jobId: true, deletedAt: true },
   });
   const jobOf = new Map(jobs.map((job) => [job.jobId, job]));
-  const people = saved.flatMap((row) => {
+  const all = saved.flatMap((row) => {
     const person = savedPerson(row);
     return person ? [{ row, person }] : [];
   });
+  const people = await seenByUser(userId, all);
   await learnEnglish(people.flatMap(({ person }) => shownTexts(person)));
   return {
     cards: cards.map(cardView),
@@ -153,21 +155,36 @@ export async function createCard(userId: string, input: CardInput, from?: { save
   return cardView(row);
 }
 
+/**
+ * People of jobs as `userId` sees them: a restricted user (2026-12-21, `activity.ts`) only the people and contact
+ * details their own searches found, and only those left with something to reach them by.
+ */
+async function seenByUser<T extends { row: { jobId: string }; person: UpworkPerson }>(userId: string, list: T[]): Promise<T[]> {
+  if (list.length === 0 || !(await isRestricted(userId))) return list;
+  const own = await ownFinds(userId, list.map((one) => one.row.jobId));
+  return list.flatMap((one) => {
+    const [seen] = seenPeople([one.person], own.get(one.row.jobId) ?? emptyOwn());
+    return seen && worthKeeping(seen) ? [{ ...one, person: seen }] : [];
+  });
+}
+
 /** A person kept from one of the user's jobs (the job may be deleted). */
 async function keptPerson(userId: string, id: string) {
   const row = await prisma.upworkSavedPerson.findUnique({ where: { id } });
   const person = row && row.userId === userId ? savedPerson(row) : null;
-  if (!person) throw new NotFoundError('No such person.');
-  return person;
+  const [seen] = person && row ? await seenByUser(userId, [{ row, person }]) : [];
+  if (!seen) throw new NotFoundError('No such person.');
+  return seen.person;
 }
 
 /** A person of one of the user's jobs. */
 async function jobPerson(userId: string, jobId: string | null | undefined, personId: string | null | undefined) {
-  const link = jobId ? await prisma.upworkJobUser.findUnique({ where: { id: jobId }, select: { userId: true, job: { select: { people: true } } } }) : null;
+  const link = jobId ? await prisma.upworkJobUser.findUnique({ where: { id: jobId }, select: { userId: true, jobId: true, job: { select: { people: true } } } }) : null;
   if (!link || link.userId !== userId) throw new NotFoundError('No such Upwork job.');
   const person = peopleOf(link.job.people).find((p) => p.id === personId);
-  if (!person) throw new NotFoundError('No such person on this job.');
-  return person;
+  const [seen] = person ? await seenByUser(userId, [{ row: { jobId: link.jobId }, person }]) : [];
+  if (!seen) throw new NotFoundError('No such person on this job.');
+  return seen.person;
 }
 
 /** The card as the form says: every field, empty ones cleared. Email and phone typed are kept by searches. */

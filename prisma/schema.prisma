@@ -138,6 +138,10 @@ model User {
   /// Pages still being built that an admin turned on for this account (`auth/pages.ts`), e.g. `htmlStyle`
   /// (a job's HTML Style tab). Not listed: the page is hidden and its API refused. Default: none.
   pageAccess     String[]          @default([])
+  /// Upwork (2026-12-21): a restricted user sees only what their own searches found on a shared job (the people,
+  /// emails, phones and LinkedIns: `upwork/activity.ts`), and other users' changes do not light up their lists.
+  /// Other users still see what they find. Set by the Super Admin or an Upwork Admin on Upwork Users only.
+  upworkRestricted Boolean        @default(false)
   /// The AI romva's Resumes, cover letters and answers use for this user (Remote):
   /// openai, gemini, anthropic or deepseek. Null: the server's AI Settings.
   remoteAi       String?
@@ -194,6 +198,8 @@ model User {
   upworkMailAi          UpworkMailAi[]
   upworkMailDrafts      UpworkMailDraft[]
   upworkMailQueue       UpworkMailQueue[]
+  /// Every search this user ran and the credits it cost (the admin's Activity page, `upwork/activity.ts`).
+  upworkActivity        UpworkActivity[]
 
   @@map("users")
 }
@@ -905,6 +911,42 @@ model UpworkProposalStep {
 
   @@unique([jobUserId, step])
   @@map("upwork_proposal_steps")
+}
+
+/// One Upwork search a user ran, or the credits a contact service's key lost after one (2026-12-21,
+/// `upwork/activity.ts`): the admin's Activity page counts them, and a restricted user's view of a shared job
+/// keeps only the people and contact details their own rows hold. Removed with the user.
+model UpworkActivity {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// people (Find people), contact (Find contact info on a job), card (on a person card), typed (typed by hand),
+  /// credits (a key's credits went down after a search).
+  kind      String
+  /// The service or AI clicked: hunter, tavily, prospeo, icypeas, signalhire, chatgpt, gemini, claude, deepseek,
+  /// grok; manual for typed.
+  service   String
+  /// Every service and AI asked in this search (the one clicked, and the next ones of the contact chain).
+  services  String[] @default([])
+  /// The shared job (no relation: the job may be removed), the person on it (null: the job's own contact), or a card.
+  jobId     String?  @db.Uuid
+  personId  String?
+  cardId    String?  @db.Uuid
+  /// found, not_found, need_info or failed.
+  status    String?
+  /// What the search brought: the job's people (ids), and the emails, phones and LinkedIns (as written).
+  people    String[] @default([])
+  emails    String[] @default([])
+  phones    String[] @default([])
+  linkedins String[] @default([])
+  /// kind credits: how many.
+  credits   Float?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, jobId])
+  @@index([createdAt])
+  @@map("upwork_activity")
 }
 
 /// How often an Upwork method ran on an API key in a month (My profile → Keys: "used by"),

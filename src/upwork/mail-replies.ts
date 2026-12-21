@@ -16,7 +16,7 @@
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { savedContact } from './contact.service.js';
-import { setSharedStatus } from './live.js';
+import { setStatus } from './live.js';
 import { jobRecipients, markNoMoreEmails, mailSettings } from './proposal-mail.js';
 import type { ProposalLink } from './proposal.service.js';
 
@@ -341,7 +341,7 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
       out.replied.push(item.fromEmail);
       if (job) {
         await stopAutoFollow(job.id, `${name ?? item.fromEmail} replied.`);
-        await setSharedStatus(job.jobId, 'REPLY');
+        await setStatus(job.id, 'REPLY');
       }
       await bell(
         userId,

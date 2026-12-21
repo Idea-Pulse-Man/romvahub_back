@@ -45,9 +45,11 @@ export const UpdateUserSchema = z
     canControlKeys: z.boolean().optional(),
     /** Every page still being built that is on for this account (the whole list; left out: unchanged). */
     pages: z.array(PageKeySchema).max(PAGE_KEYS.length * 2).optional(),
+    /** Upwork Users only (the Super Admin or an Upwork Admin): sees only their own finds, no live updates from others. */
+    restricted: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
-    message: 'Supply at least one of email, password, status, remote, upwork, canControlKeys or pages.',
+    message: 'Supply at least one of email, password, status, remote, upwork, canControlKeys, pages or restricted.',
   });
 
 export const UserIdParamsSchema = z.object({ id: z.uuid('Not a valid user id.') });

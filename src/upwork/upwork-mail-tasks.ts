@@ -13,7 +13,7 @@
 import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { logger } from '../logger.js';
-import { publish, setSharedStatus } from './live.js';
+import { setStatus } from './live.js';
 
 /**
  * The mail sites sent from in the browser: Gmail, Outlook.com, Outlook for work or school (betaU and betaM), and
@@ -216,8 +216,8 @@ export async function recordSent(
   if (kind === 'proposal') {
     await (await import('./auto-follow.js')).planAutoFollow(link.id).catch((error: unknown) => logger.warn({ err: error, jobUserId }, 'Auto follow-up not planned'));
   }
-  // Applied, for every user who has the job (the status is shared); a Reply stays a Reply.
-  await setSharedStatus(link.jobId, 'APPLIED', ['REPLY']);
+  // Applied, for the user who sent it (each user's own status); a Reply stays a Reply.
+  await setStatus(link.id, 'APPLIED', ['REPLY']);
   if (sent.mailboxId) {
     await prisma.upworkUserSettings.upsert({
       where: { userId: link.userId },

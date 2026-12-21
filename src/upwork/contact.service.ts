@@ -114,6 +114,7 @@ import { onRouteKeys, routeFor, type Route } from './methods.js';
 import { keyFailedOver, keysToTry, type ResolvedKey } from '../keys/key-access.js';
 import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
 import type { SaveContactInput } from './upwork.schemas.js';
+import { emptyOwn, isRestricted, mergeContact, newValues, ownFinds, recordSearch, seenContact, serviceOfBy, valuesOf } from './activity.js';
 
 /** The same client's contact, found for another job, is used again for this long. */
 const REUSE_MS = 90 * 86_400_000;
@@ -252,6 +253,8 @@ function best<T extends { name: string; title: string | null }>(people: T[], wan
 // ------------------------------------------------------------------ one search
 
 interface Search {
+  /** The services asked so far (the activity log: `activity.ts`). */
+  asked?: string[];
   /** Who is looked for: a person Find LinkedIn suggested, or (null) the job's poster, CEO or founder. */
   person: UpworkPerson | null;
   lookup: Lookup;
@@ -1645,20 +1648,68 @@ interface Target {
   personId: string | null;
   /** When it started: only that search may end it (a newer one wins). */
   at: string;
+  /** Who runs it (the activity log), and the contact it started from (what they see: `startingContact`). */
+  userId?: string;
+  seen?: UpworkContact | null;
+  /** A restricted user's (`activity.ts`): what it finds is added to the shared contact, never over it. */
+  restricted?: boolean;
+}
+
+/**
+ * Where `userId`'s search starts: the contact as they see it. A restricted user (2026-12-21) sees only what their
+ * own searches found, so someone else's email never makes their search "already has an email".
+ */
+export async function startingContact(userId: string | null | undefined, jobId: string, shared: UpworkContact | null): Promise<{ contact: UpworkContact | null; restricted: boolean }> {
+  if (!userId || !(await isRestricted(userId))) return { contact: shared, restricted: false };
+  const own = (await ownFinds(userId, [jobId])).get(jobId) ?? emptyOwn();
+  return { contact: seenContact(shared, own), restricted: true };
+}
+
+/** A search ended: noted for the admin's Activity page, with what it brought. */
+async function noteContactSearch(target: Target, outcome: { status: SearchStatus; by: string; contact?: UpworkContact | null; found?: FoundDetails | null; services?: string[] }) {
+  if (!target.userId) return;
+  const values = newValues(outcome.contact ?? null, target.seen ?? null);
+  const linkedin = outcome.found?.linkedin;
+  if (linkedin && !values.linkedins.some((one) => one.toLowerCase() === linkedin.toLowerCase())) values.linkedins.push(linkedin);
+  const service = serviceOfBy(outcome.by);
+  await recordSearch({
+    userId: target.userId,
+    kind: 'contact',
+    service,
+    services: outcome.services?.length ? outcome.services : [service],
+    jobId: target.jobId,
+    personId: target.personId,
+    status: outcome.status,
+    values,
+  });
 }
 
 /** Ends a search: what was found, and where it stands. A contact typed in meanwhile, or a newer search, wins. */
 export async function endContact(
   target: Target,
+  outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null; found?: FoundDetails | null; services?: string[] },
+): Promise<boolean> {
+  const restricted = target.restricted ?? (await isRestricted(target.userId));
+  const ended = await endContactRow(target, outcome, restricted);
+  if (ended) await noteContactSearch(target, outcome);
+  return ended;
+}
+
+async function endContactRow(
+  target: Target,
   outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null; found?: FoundDetails | null },
+  restricted: boolean,
 ): Promise<boolean> {
   if (!target.personId) {
+    // A restricted user's search started from what they see: what it found is added to the shared contact.
+    const shared = restricted && outcome.contact ? savedContact((await prisma.upworkJob.findUnique({ where: { id: target.jobId }, select: { contact: true } }))?.contact ?? null) : null;
+    const contact = outcome.contact ? (restricted ? mergeContact(shared, outcome.contact) : outcome.contact) : null;
     const data: Prisma.UpworkJobUpdateManyMutationInput = {
       contactStatus: outcome.status,
       contactMessage: outcome.message,
       contactBy: outcome.by,
       contactAt: new Date(),
-      ...(outcome.contact ? { contact: asJson(outcome.contact) } : {}),
+      ...(contact ? { contact: asJson(contact) } : {}),
     };
     const { count } = await prisma.upworkJob.updateMany({
       where: { id: target.jobId, contactStatus: 'finding', contactAt: new Date(target.at) },
@@ -1686,7 +1737,7 @@ export async function endContact(
       message: outcome.message,
       at: new Date().toISOString(),
       by: outcome.by,
-      info: outcome.contact ?? person.contact.info,
+      info: outcome.contact ? (restricted ? mergeContact(person.contact.info, outcome.contact) : outcome.contact) : person.contact.info,
     };
     await tx.upworkJob.update({ where: { id: target.jobId }, data: { people: peopleJson(people) } });
     return true;
@@ -1745,7 +1796,19 @@ async function companyDetails(jobId: string, found: UpworkContact) {
 }
 
 /** Marks the search started (the job's own contact, or one person's), unless one runs already. */
-export async function claimContact(jobId: string, personId: string | null, by: string): Promise<{ target: Target; person: UpworkPerson | null; before: UpworkContact | null } | null> {
+export async function claimContact(
+  jobId: string,
+  personId: string | null,
+  by: string,
+  userId?: string,
+): Promise<{ target: Target; person: UpworkPerson | null; before: UpworkContact | null } | null> {
+  const claimed = await claimContactRow(jobId, personId, by);
+  if (!claimed || !userId) return claimed;
+  const { contact, restricted } = await startingContact(userId, jobId, claimed.before);
+  return { ...claimed, before: contact, target: { ...claimed.target, userId, seen: contact, restricted } };
+}
+
+async function claimContactRow(jobId: string, personId: string | null, by: string): Promise<{ target: Target; person: UpworkPerson | null; before: UpworkContact | null } | null> {
   const at = new Date();
   if (!personId) {
     const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
@@ -1786,7 +1849,7 @@ export async function startContact(userId: string, jobId: string, input: StartCo
       const { startTabSearch } = await import('./ai-tasks.js');
       return startTabSearch(userId, jobId, { kind: 'contact', site: service, personId, auto: input.queue === true });
     }
-    const claimed = await claimContact(jobId, personId, byText(service, 'api'));
+    const claimed = await claimContact(jobId, personId, byText(service, 'api'), userId);
     if (!claimed) return NOTHING_RUNS;
     const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
     const question = contactQuestion(factsOf(job), claimed.person ? personFacts(claimed.person, job) : null);
@@ -1836,9 +1899,10 @@ export async function startContact(userId: string, jobId: string, input: StartCo
 
   // Picked or chosen before the search is claimed: a key that cannot be used is a 400, not a failed search.
   const owned = await keysToTry(userId, 'upwork', service, input.keyId);
-  const claimed = await claimContact(jobId, personId, service);
+  const claimed = await claimContact(jobId, personId, service, userId);
   if (!claimed) return NOTHING_RUNS;
-  const done = runService(userId, claimed, service, input.again === true, owned).catch((error: unknown) =>
+  // A restricted user never gets another job's contact for free: it is someone else's find.
+  const done = runService(userId, claimed, service, input.again === true || claimed.target.restricted === true, owned).catch((error: unknown) =>
     logger.error({ err: error, jobId }, 'Find contact info could not be saved'),
   );
   return { task: null, done };
@@ -1948,6 +2012,7 @@ function jobEmails(job: JobRow, jobContact: UpworkContact | null, company: strin
 
 /** After a service ran: its key's credits read again, Telegram told it works, a key that failed over said. */
 async function settle(search: Search, userId: string, service: ContactService) {
+  if (search.used) (search.asked ??= []).push(service);
   if (search.used && search.key) {
     afterUse(search.key, service, userId);
     if (!search.keyFailed) await reportWorks(userId, service);
@@ -2127,7 +2192,7 @@ async function runService(
     status ??= found ? 'found' : problems ? 'failed' : 'not_found';
     if (status !== 'found' && found) status = 'found';
     if (status !== 'found' && reachable(before)) {
-      await endContact(target, { status: 'found', message: ['Nothing new was found.', said].filter(Boolean).join(' '), by: service });
+      await endContact(target, { status: 'found', message: ['Nothing new was found.', said].filter(Boolean).join(' '), by: service, services: search.asked });
       await searchEnded(userId, target.jobId, 'contact', 'found');
       return;
     }
@@ -2136,6 +2201,7 @@ async function runService(
       message: said,
       by: service,
       contact: keepManual(before, search.contact),
+      services: search.asked,
     });
     if (!person && key) await prisma.upworkJob.update({ where: { id: target.jobId }, data: { clientKey: key } });
     await searchEnded(userId, target.jobId, 'contact', status);
@@ -2190,7 +2256,7 @@ async function claimCard(cardId: string, by: string): Promise<{ at: Date; card: 
 export async function endCard(
   cardId: string,
   at: Date | null,
-  outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null },
+  outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null; services?: string[] },
 ): Promise<boolean> {
   const card = await prisma.upworkPersonCard.findUnique({ where: { id: cardId } });
   if (!card || card.contactStatus !== 'finding' || (at && card.contactAt?.getTime() !== at.getTime())) return false;
@@ -2213,6 +2279,18 @@ export async function endCard(
       ...fill,
     },
   });
+  if (count === 1) {
+    const service = serviceOfBy(outcome.by);
+    await recordSearch({
+      userId: card.userId,
+      kind: 'card',
+      service,
+      services: outcome.services?.length ? outcome.services : [service],
+      cardId,
+      status: outcome.status,
+      values: newValues(c ?? null, savedContact(card.contact)),
+    });
+  }
   return count === 1;
 }
 
@@ -2366,7 +2444,7 @@ async function runCardService(userId: string, claimed: { at: Date; card: CardRow
     const said = message ? [message, search.note].filter(Boolean).join(' ') : [problems, search.note].filter(Boolean).join(' ') || null;
     status ??= found ? 'found' : problems ? 'failed' : 'not_found';
     if (status !== 'found' && found) status = 'found';
-    await endCard(card.id, at, { status, message: said, by: service, contact: keepManual(before, search.contact) });
+    await endCard(card.id, at, { status, message: said, by: service, contact: keepManual(before, search.contact), services: search.asked });
   } catch (error) {
     logger.error({ err: error, cardId: card.id }, 'Person card: Find contact info failed');
     await endCard(card.id, at, { status: 'failed', message: 'The search failed. Try again.', by: service });
@@ -2411,10 +2489,15 @@ const typedContact = (before: UpworkContact | null, input: Partial<UpworkContact
 });
 
 /** The job's own contact, typed in by hand. All empty: the contact is removed. */
-export async function saveContact(jobId: string, input: SaveContactInput): Promise<void> {
+export async function saveContact(jobId: string, input: SaveContactInput, userId?: string): Promise<void> {
   const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId }, select: { contact: true } });
-  const contact = typedContact(savedContact(job.contact), input);
+  const typed = typedContact(savedContact(job.contact), input);
   const empty = Object.values(input).every((value) => !value);
+  const restricted = await isRestricted(userId);
+  // A restricted user typed into what they see: added to the shared contact, which their empty form never empties.
+  if (restricted && empty) return;
+  const contact = restricted ? mergeContact(savedContact(job.contact), typed) : typed;
+  if (userId && !empty) await recordSearch({ userId, kind: 'typed', service: 'manual', jobId, values: valuesOf(typed) });
   await prisma.upworkJob.update({
     where: { id: jobId },
     data: {
@@ -2433,13 +2516,19 @@ export async function savePersonContact(
   jobId: string,
   personId: string,
   input: Pick<SaveContactInput, 'title' | 'email' | 'phone' | 'linkedin'>,
+  userId?: string,
 ): Promise<void> {
+  const restricted = await isRestricted(userId);
+  const empty = Object.values(input).every((value) => !value);
+  if (restricted && empty) return;
+  if (userId && !empty) await recordSearch({ userId, kind: 'typed', service: 'manual', jobId, personId, values: valuesOf({ ...EMPTY_CONTACT, ...input }) });
   await withJobLock(jobId, async (tx, job) => {
     const people = peopleOf(job.people);
     const person = people.find((p) => p.id === personId);
     if (!person) throw new NotFoundError('No such person on this job.');
-    const empty = Object.values(input).every((value) => !value);
-    const contact = typedContact(person.contact.info, { name: person.name, ...input });
+    const typed = typedContact(person.contact.info, { name: person.name, ...input });
+    // A restricted user's typing is added to what the others see, never over it.
+    const contact = restricted ? mergeContact(person.contact.info, typed) : typed;
     person.contact = empty
       ? { ...NO_CONTACT }
       : { status: reachable(contact) ? 'found' : 'not_found', message: null, at: new Date().toISOString(), by: 'manual', info: contact };

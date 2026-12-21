@@ -50,6 +50,8 @@ export interface AdminUserSummary {
   upwork: AreaLevel;
   /** Pages still being built that are turned on for this account (`auth/pages.ts`). */
   pages: PageKey[];
+  /** Upwork: sees only their own finds on shared jobs, and no live updates from other users (`upwork/activity.ts`). */
+  restricted: boolean;
   status: UserAccountStatus;
   createdAt: string;
   /** Most recent successful sign-in, if any. */
@@ -119,6 +121,7 @@ const summarySelect = {
   superAdmin: true,
   canControlKeys: true,
   pageAccess: true,
+  upworkRestricted: true,
   status: true,
   createdAt: true,
   profile: {
@@ -149,6 +152,7 @@ type SummaryRow = {
   superAdmin: boolean;
   canControlKeys: boolean;
   pageAccess: string[];
+  upworkRestricted: boolean;
   status: 'ACTIVE' | 'SUSPENDED';
   createdAt: Date;
   profile: {
@@ -192,6 +196,7 @@ async function toSummary(row: SummaryRow): Promise<AdminUserSummary> {
     canControlKeys: row.superAdmin || row.canControlKeys,
     ...accessOf(row),
     pages: effectivePages(row),
+    restricted: row.upworkRestricted,
     status: toApiStatus(row.status),
     createdAt: row.createdAt.toISOString(),
     lastLoginAt: last?.createdAt.toISOString() ?? null,
@@ -421,6 +426,10 @@ export async function updateUser(
     if (existing.superAdmin) throw new BadRequestError('The Super Admin always controls users’ API keys.');
   }
   if (!canSee(actor, current)) throw new NotFoundError('No such account.');
+  if (input.restricted !== undefined) {
+    if (!actor.superAdmin && actor.upwork !== 'admin') throw new ForbiddenError('Only the Super Admin or an Upwork Admin can restrict a user.');
+    if (current.upwork !== 'user' || existing.superAdmin) throw new BadRequestError('Only an Upwork User can be restricted.');
+  }
 
   // Page access: the Super Admin, or an admin of each changed page's area; set on that area's Users only
   // (its admins always have the page).
@@ -502,6 +511,9 @@ export async function updateUser(
       ...(changed.includes('upwork') ? { upworkRole: upworkColumn(wanted.upwork) } : {}),
       ...(input.canControlKeys !== undefined && !existing.superAdmin ? { canControlKeys: input.canControlKeys } : {}),
       ...(pages ? { pageAccess: pages } : {}),
+      ...(input.restricted !== undefined ? { upworkRestricted: input.restricted } : {}),
+      // No longer an Upwork User (an admin, or no Upwork access): not restricted any more.
+      ...(changed.includes('upwork') && wanted.upwork !== 'user' ? { upworkRestricted: false } : {}),
       // Not an admin of any area any more: the switch goes off with it.
       ...(wanted.remote !== 'admin' && wanted.upwork !== 'admin' ? { canControlKeys: false } : {}),
     },

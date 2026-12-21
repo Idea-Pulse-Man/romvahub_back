@@ -16,6 +16,7 @@
  * (`keys/key-access.ts`: `withFallback`). Who else uses them and (Prospeo)
  * what a search finds are set for the service, so every key of it is alike.
  */
+import { CREDIT_SERVICES, recordCredits } from './activity.js';
 import { decryptSecret, encryptSecret } from '../crypto/secret-box.js';
 import { BadRequestError } from '../http/errors.js';
 import { logger } from '../logger.js';
@@ -439,12 +440,30 @@ export interface UsedKey {
  * credits are read again in the background (on the owner's key).
  */
 export function afterUse(key: UsedKey, service: KeyService, byUserId: string): void {
-  void markUsed(key.id, byUserId)
-    .then(() => refreshKey(key.ownerId, service, key.id))
+  // One read at a time per key: what its credits went down by is the search's (the admin's Activity page).
+  const run = async () => {
+    await markUsed(key.id, byUserId);
+    const remaining = async () => (await prisma.userServiceKey.findUnique({ where: { id: key.id }, select: { remaining: true } }))?.remaining ?? null;
+    const before = await remaining();
+    await refreshKey(key.ownerId, service, key.id);
+    const after = await remaining();
+    if ((CREDIT_SERVICES as readonly string[]).includes(service) && before !== null && after !== null && after < before) {
+      await recordCredits(byUserId, service, Math.round((before - after) * 100) / 100);
+    }
+  };
+  const next = (reads.get(key.id) ?? Promise.resolve())
+    .then(run)
     .catch((error: unknown) =>
       logger.warn({ service, why: error instanceof Error ? error.message : String(error) }, 'Credits could not be read after a search'),
-    );
+    )
+    .finally(() => {
+      if (reads.get(key.id) === next) reads.delete(key.id);
+    });
+  reads.set(key.id, next);
 }
+
+/** The credit reads waiting per key (`afterUse`). */
+const reads = new Map<string, Promise<void>>();
 
 /** A search found the key refused, or its credits gone: noted on the key, so its owner's page says so. */
 export async function keyProblem(key: UsedKey, problem: string): Promise<void> {

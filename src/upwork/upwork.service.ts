@@ -28,7 +28,8 @@ import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } f
 import { contactInEnglish, jobWritten, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
-import { publish, setSharedStatus, type LiveEvent } from './live.js';
+import { publish, type LiveEvent } from './live.js';
+import { isRestricted, ownFinds, restrictJob } from './activity.js';
 import { questionsOf } from './proposal-text.js';
 import { reviewsToCopy } from './reviews.js';
 import { keepBeforeRemoving } from './saved-people.js';
@@ -444,10 +445,9 @@ async function saveOne(actor: UpworkActor, job: UpworkJobInput, betaUVersion: st
     });
     return { id: existing.id, jobId: shared.id, created: false, restored: restore, trashed: Boolean(existing.deletedAt) && !restore };
   }
-  // The status is shared: a job someone has already applied to comes in as Applied.
-  const other = await prisma.upworkJobUser.findFirst({ where: { jobId: shared.id }, orderBy: { updatedAt: 'desc' }, select: { status: true } });
+  // The status is each user's own (2026-12-21): a job another user applied to comes in as New.
   const link = await prisma.upworkJobUser.create({
-    data: { userId: actor.id, jobId: shared.id, source: job.source ?? null, ...(other ? { status: other.status } : {}) },
+    data: { userId: actor.id, jobId: shared.id, source: job.source ?? null },
     select: { id: true },
   });
   return { id: link.id, jobId: shared.id, created: true, restored: false, trashed: false };
@@ -605,9 +605,10 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       ? computedPage(where, sort, way, skip, query.pageSize)
       : prisma.upworkJobUser.findMany({ where, orderBy, include: listInclude, skip, take: query.pageSize }),
   ]);
-  await learnJobsEnglish(rows);
+  const seen = await asSeen(actor, rows);
+  await learnJobsEnglish(seen);
   return {
-    items: rows.map((row) => toJob(row, { full: false })),
+    items: seen.map((row) => toJob(row, { full: false })),
     total,
     trashCount,
     appliedCount,
@@ -700,7 +701,19 @@ async function computedPage(
 export async function findOwned(actor: UpworkActor, id: string) {
   const row = await prisma.upworkJobUser.findUnique({ where: { id }, include });
   if (!row || (!isAdmin(actor) && row.userId !== actor.id)) throw new NotFoundError('No such Upwork job.');
-  return row;
+  return (await asSeen(actor, [row]))[0]!;
+}
+
+/**
+ * A restricted user's own copies (2026-12-21, `activity.ts`): the shared job with only what their own searches
+ * found. For reading only: every write reads the job again by its id.
+ */
+async function asSeen<T extends { userId: string; job: Parameters<typeof restrictJob>[0] }>(actor: UpworkActor, rows: T[]): Promise<T[]> {
+  if (isAdmin(actor) || rows.length === 0 || !(await isRestricted(actor.id))) return rows;
+  const own = await ownFinds(actor.id, rows.map((row) => row.job.id));
+  return rows.map((row) =>
+    row.userId === actor.id ? { ...row, job: restrictJob(row.job, own.get(row.job.id), { people: peopleOf, contact: savedContact }) } : row,
+  );
 }
 
 export async function getJob(actor: UpworkActor, id: string) {
@@ -710,11 +723,12 @@ export async function getJob(actor: UpworkActor, id: string) {
 }
 
 export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpworkJobInput) {
-  const owned = await findOwned(actor, id);
-  if (input.status) await setSharedStatus(owned.jobId, input.status.toUpperCase() as UpworkJobStatus);
+  await findOwned(actor, id);
   const row = await prisma.upworkJobUser.update({
     where: { id },
     data: {
+      // Each user's own (2026-12-21, the user: "a bid is not same b bided"): another user's copy keeps its status.
+      ...(input.status ? { status: input.status.toUpperCase() as UpworkJobStatus } : {}),
       ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
       ...(input.read !== undefined ? { readAt: input.read ? new Date() : null } : {}),
       ...(input.important !== undefined ? { importantAt: input.important ? new Date() : null } : {}),
@@ -759,7 +773,7 @@ export async function findJobLinkedin(actor: UpworkActor, id: string, input: Fin
 
 export async function saveJobContact(actor: UpworkActor, id: string, input: SaveContactInput) {
   const link = await findOwned(actor, id);
-  await saveContact(link.jobId, input);
+  await saveContact(link.jobId, input, actor.id);
   return getJob(actor, id);
 }
 
@@ -824,7 +838,7 @@ export async function removeJobPerson(actor: UpworkActor, id: string, personId: 
 
 export async function saveJobPersonContact(actor: UpworkActor, id: string, personId: string, input: PersonContactInput) {
   const link = await findOwned(actor, id);
-  await savePersonContact(link.jobId, personId, input);
+  await savePersonContact(link.jobId, personId, input, actor.id);
   return getJob(actor, id);
 }
 

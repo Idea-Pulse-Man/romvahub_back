@@ -8,9 +8,11 @@
  * job it is and what happened. It goes to that user's pages and to the Upwork
  * Admins' pages, nobody else. Signals live in memory: one server process.
  *
- * The job and its status are shared (2026-12-21): a change to the card or the
- * status is told to every user who has the job (`jobsChanged`), each about
- * their own copy, with who changed it.
+ * The job is shared (2026-12-21): a change to the card is told to every user
+ * who has the job (`jobsChanged`), each about their own copy, with who changed
+ * it, except restricted users (`activity.ts`), who hear only their own changes.
+ * The status is each user's own (2026-12-21, the user: "a bid is not same b
+ * bided"): only its user hears it.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Response } from 'express';
@@ -61,10 +63,12 @@ export async function flushShared(): Promise<void> {
   pending.clear();
   if (listeners.size === 0) return;
   try {
-    const links = await prisma.upworkJobUser.findMany({
+    const found = await prisma.upworkJobUser.findMany({
       where: { jobId: { in: [...batch.keys()] } },
-      select: { id: true, userId: true, jobId: true },
+      select: { id: true, userId: true, jobId: true, user: { select: { upworkRestricted: true } } },
     });
+    // A restricted user's lists do not light up for other users' changes (2026-12-21: "not auto-updated").
+    const links = found.filter((link) => !link.user.upworkRestricted || batch.get(link.jobId) === link.userId);
     const who = [...new Set([...batch.values()].filter((id): id is string => Boolean(id)))];
     const users = who.length
       ? await prisma.user.findMany({ where: { id: { in: who } }, select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } })
@@ -84,15 +88,14 @@ export async function flushShared(): Promise<void> {
 upworkJobWrites.changed = (jobIds) => jobsChanged(jobIds);
 
 /**
- * The job's status is shared (2026-12-21): every user who has the job gets it, and all of them hear it.
- * `unless`: copies already at one of these statuses are left as they are.
+ * One user's status of a job (each user's own since 2026-12-21: "a bid is not same b bided"); only they hear it.
+ * `unless`: a copy already at one of these statuses is left as it is.
  */
-export async function setSharedStatus(jobId: string, status: UpworkJobStatus, unless: UpworkJobStatus[] = []): Promise<void> {
-  const { count } = await prisma.upworkJobUser.updateMany({
-    where: { jobId, status: { notIn: [status, ...unless] } },
-    data: { status },
-  });
-  if (count > 0) jobsChanged([jobId]);
+export async function setStatus(jobUserId: string, status: UpworkJobStatus, unless: UpworkJobStatus[] = []): Promise<void> {
+  const link = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { userId: true, status: true } });
+  if (!link || link.status === status || unless.includes(link.status)) return;
+  await prisma.upworkJobUser.update({ where: { id: jobUserId }, data: { status } });
+  publish([{ kind: 'updated', id: jobUserId, userId: link.userId }]);
 }
 
 interface Listener {

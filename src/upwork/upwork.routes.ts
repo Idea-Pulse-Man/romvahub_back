@@ -124,6 +124,7 @@ import * as builds from './betau-builds.js';
 import { knowsNobody, knownOnlyByCountry, withRules } from './client-read.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
+import { activityReport } from './activity.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
 import { changer, openStream } from './live.js';
@@ -213,6 +214,7 @@ import { requirePage } from '../auth/pages.js';
  *   POST   /jobs/purge     { ids } deletes jobs in the Trash for good, now
  *   POST   /jobs/delete-forever { ids } deletes jobs for good, now, in the Trash or not (no Trash)
  *   GET    /dashboard      the Upwork Dashboard's numbers
+ *   GET    /activity?days= (Upwork Admin) each user's searches, finds and credits (the Activity page)
  *   GET    /users          (Upwork Admin) the users to filter by
  *   GET    /token          with an Upwork token (betaU): whose it is, until when it works, the newest betaU on romva
  *   GET    /betau          the newest betaU on romva; GET /betau/download: it, as this user's own copy (a zip)
@@ -1101,6 +1103,14 @@ upworkRouter.get('/dashboard', validate({ query: UpworkDashboardQuerySchema }), 
   const query = (req as ValidatedRequest<unknown, unknown, UpworkDashboardQuery>).valid.query;
   checkTz(query.tz);
   res.json(await upwork.dashboard(actor(req), query));
+});
+
+// ------------------------------------------------------------------ the Activity page (admins only, 2026-12-21)
+
+/** Every Upwork user's searches, what they found and the credits spent; `days` (1–365) left out: all. */
+upworkRouter.get('/activity', requireArea('upwork', 'admin'), async (req, res) => {
+  const days = Number(req.query['days']);
+  res.json(await activityReport(Number.isInteger(days) && days >= 1 && days <= 365 ? days : null));
 });
 
 // ------------------------------------------------------------------ the study log (admins only, hidden from users)

@@ -31,6 +31,7 @@ import {
   BidderQuerySchema,
   AddMailboxSchema,
   AddBrowserMailboxSchema,
+  BetamReportSchema,
   MailboxParamsSchema,
   WarmupSchema,
   SendGapSchema,
@@ -131,6 +132,7 @@ import * as proposal from './proposal.service.js';
 import * as proposalMail from './proposal-mail.js';
 import * as mailboxes from './upwork-mailboxes.js';
 import * as mailTasks from './upwork-mail-tasks.js';
+import * as betam from './betam.js';
 import * as mailStyles from './mail-styles.js';
 import * as brands from './mail-brand.js';
 import * as mailImages from './mail-images.js';
@@ -194,8 +196,9 @@ import { requirePage } from '../auth/pages.js';
  *                                 (phase 3); ?peek=1 (the page): only its state
  *   POST   /mail-tasks/:id/sent   (betaU) it went out: the job is marked Applied
  *   POST   /mail-tasks/:id/failed (betaU, or the page that could not hand it over) { reason }
- *   GET    /betam/next            (betaM, PLAN.md §8) { task }: the next due email, taken once
- *   GET    /betam/mailboxes       (betaM) the browser mailboxes; POST adds one { provider, address }
+ *   POST   /betam/browser         (betaM, PLAN.md §8B) its 5-minute report: { betamId, name, mailboxes }
+ *   GET    /betam/next?browser=   (betaM) { task }: the next due email connected in that browser, taken once
+ *   POST   /betam/mailboxes       (betaM) adds a browser mailbox { provider, address }
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
@@ -1024,21 +1027,23 @@ upworkRouter.post('/mail-tasks/:id/failed', validate({ params: MailTaskParamsSch
 
 // ------------------------------------------------------------------ betaM: the mail extension (PLAN.md §8)
 
-/** { task }: the next due email of this user, taken once (null: none). betaM asks every minute. */
-upworkRouter.get('/betam/next', async (req, res) => {
-  res.json({ task: await mailTasks.nextMailTask(actor(req).id) });
+/** betaM's 5-minute report (PLAN.md §8B): this browser and the mail signed in there → { mailboxes }. */
+upworkRouter.post('/betam/browser', validate({ body: BetamReportSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BetamReportSchema>>;
+  res.json(await betam.reportBrowser(actor(req).id, valid.body));
 });
 
-upworkRouter.get('/betam/mailboxes', async (req, res) => {
-  mailTasks.noteBetamSeen(actor(req).id);
-  res.json({ mailboxes: await mailboxes.browserMailboxes(actor(req).id) });
+/** { task }: the next due email whose From is connected in this browser (?browser=betaM's id), taken once. */
+upworkRouter.get('/betam/next', async (req, res) => {
+  const browser = String(req.query['browser'] ?? '').slice(0, 64);
+  res.json({ task: browser ? await betam.nextForBrowser(actor(req).id, browser) : null });
 });
 
 /** betaM's Find my mailboxes → Add to romva: a "signed in in this browser" mailbox. */
 upworkRouter.post('/betam/mailboxes', validate({ body: AddBrowserMailboxSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof AddBrowserMailboxSchema>>;
-  await mailboxes.addBrowserMailbox(actor(req).id, valid.body);
-  res.json({ mailboxes: await mailboxes.browserMailboxes(actor(req).id) });
+  const all = await mailboxes.addBrowserMailbox(actor(req).id, valid.body);
+  res.json({ mailboxes: all.filter((box) => box.kind === 'browser') });
 });
 
 upworkRouter.post('/watch', validate({ body: WatchBeatSchema }), async (req, res) => {

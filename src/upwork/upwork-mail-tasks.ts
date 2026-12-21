@@ -7,7 +7,7 @@
  * is refused, so one click never sends twice), opens the compose page, fills it, presses Send and says how it went.
  * Only "sent" marks the job Applied.
  *
- * A task nobody took in 10 minutes (betaU off, or signed in as someone else) fails with the reason; one taken but
+ * A task nobody took in 15 minutes (betaU off, or signed in as someone else) fails with the reason; one taken but
  * not reported in 10 minutes fails too, telling the user to look in the Sent folder before sending again.
  */
 import { ConflictError, NotFoundError } from '../http/errors.js';
@@ -32,30 +32,9 @@ export const BROWSER_NAMES: Record<BrowserProvider, string> = {
 /** The sites only betaM sends from (betaU has no page code for them). */
 export const BETAM_ONLY: readonly string[] = ['yahoo', 'aol'];
 
-/**
- * betaM (PLAN.md §8) asks for the next due email every minute. While it has asked lately, romva knows its emails
- * get taken without the page handing them over, so a browser mailbox can wait for its gap (§7). In memory: one
- * server process; after a restart betaM's next ask (a minute) brings it back.
- */
-const betamSeen = new Map<string, number>();
-const BETAM_FRESH_MS = 3 * 60_000;
-
-export function noteBetamSeen(userId: string, now = Date.now()): void {
-  betamSeen.set(userId, now);
-}
-
-export function betamActive(userId: string, now = Date.now()): boolean {
-  const at = betamSeen.get(userId);
-  return at !== undefined && now - at < BETAM_FRESH_MS;
-}
-
-/** Tests: forget every betaM. */
-export function forgetBetam(): void {
-  betamSeen.clear();
-}
 
 /** How long a task waits for betaU to take it, and for betaU to say how it went. */
-const WAIT_MS = 10 * 60_000;
+const WAIT_MS = 15 * 60_000;
 const SEND_MS = 10 * 60_000;
 /** Tasks are kept this long (their HTML with them), then removed. */
 const KEEP_DAYS = 30;
@@ -132,7 +111,7 @@ export async function expireMailTasks(userId: string, now = Date.now()): Promise
     where: { userId, status: 'waiting', createdAt: { lt: new Date(now - WAIT_MS) } },
     data: {
       status: 'failed',
-      message: 'Nobody took it in 10 minutes. Is betaM (or betaU) on in Chrome, signed in as you, with the mail site signed in? Press Apply again.',
+      message: 'Nobody took it in 15 minutes. Is betaM (or betaU) on in Chrome, signed in as you, with the mail site signed in? Press Apply again.',
       finishedAt: new Date(now),
     },
   });
@@ -194,25 +173,6 @@ export async function takeMailTask(userId: string, id: string, { peek = false } 
   const { count } = await prisma.upworkMailTask.updateMany({ where: { id, status: 'waiting' }, data: { status: 'sending', takenAt: new Date() } });
   if (!count) throw new ConflictError('betaU is sending this email already.');
   return { id: row.id, provider: row.provider, from: row.fromAddress, to: row.toAddress, subject: row.subject, html: row.html, text: row.text, test: !row.jobUserId };
-}
-
-/**
- * betaM (PLAN.md §8): the user's oldest waiting email, taken (once), or null. The ask is noted: betaM is on, so a
- * browser mailbox's emails may wait for their gap.
- */
-export async function nextMailTask(userId: string): Promise<MailTaskForBetaU | null> {
-  noteBetamSeen(userId);
-  await expireMailTasks(userId);
-  const waiting = await prisma.upworkMailTask.findMany({ where: { userId, status: 'waiting' }, orderBy: { createdAt: 'asc' }, take: 5, select: { id: true } });
-  for (const { id } of waiting) {
-    try {
-      return (await takeMailTask(userId, id)) as MailTaskForBetaU;
-    } catch (error) {
-      // Taken by betaU (or another betaM) in the meantime: the next one.
-      if (!(error instanceof ConflictError)) throw error;
-    }
-  }
-  return null;
 }
 
 /**

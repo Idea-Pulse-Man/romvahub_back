@@ -43,7 +43,7 @@ const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'POST', path: /^\/api\/upwork\/watch$/ },
   // betaM (PLAN.md §8): the next due email, and the browser mailboxes it finds.
   { method: 'GET', path: /^\/api\/upwork\/betam\/next$/ },
-  { method: 'GET', path: /^\/api\/upwork\/betam\/mailboxes$/ },
+  { method: 'POST', path: /^\/api\/upwork\/betam\/browser$/ },
   { method: 'POST', path: /^\/api\/upwork\/betam\/mailboxes$/ },
 ];
 

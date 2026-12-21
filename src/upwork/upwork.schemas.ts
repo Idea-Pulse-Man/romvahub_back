@@ -447,6 +447,13 @@ export const AddBrowserMailboxSchema = z.object({
   provider: z.enum(['gmail', 'outlook', 'office', 'yahoo', 'aol']),
   address: z.string().trim().min(3).max(200),
 });
+/** betaM's 5-minute report (PLAN.md §8B): its browser and the mail signed in there. */
+export const BetamReportSchema = z.object({
+  betamId: z.string().trim().min(8).max(64),
+  name: z.string().trim().max(80).default('Chrome'),
+  version: z.string().max(20).nullish(),
+  mailboxes: z.array(z.object({ provider: z.enum(['gmail', 'outlook', 'office', 'yahoo', 'aol']), address: z.string().trim().min(3).max(200) })).max(50),
+});
 export const MailboxParamsSchema = z.object({ mailboxId: z.uuid('Not a valid mailbox id.') });
 /** An email betaU sends from the browser (phase 3). */
 export const MailTaskParamsSchema = z.object({ id: z.uuid('Not a valid email id.') });

@@ -186,6 +186,7 @@ model User {
   upworkMailStyles      UpworkMailStyle[]
   /// Proposal emails betaU sends from the mail signed in in this user's browser (PLAN.md §1, phase 3).
   upworkMailTasks       UpworkMailTask[]
+  upworkBetamBrowsers   UpworkBetamBrowser[]
   /// PLAN.md §4 (2026-12-19): brand styles, pictures for emails, mail AI runs, Compose drafts and their queue.
   upworkBrandStyles     UpworkBrandStyle[]
   upworkMailImages      UpworkMailImage[]
@@ -456,6 +457,26 @@ model UpworkMailTask {
   @@index([userId, status])
   @@index([jobUserId, createdAt(sort: Desc)])
   @@map("upwork_mail_tasks")
+}
+
+/// A browser (Chrome profile or PC) with betaM in it (PLAN.md §8B, 2026-12-21): its name and the mail signed in
+/// there, as betaM last reported it (every 5 minutes). An email goes only to a betaM whose browser has its address.
+model UpworkBetamBrowser {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The id betaM made for itself when it was installed.
+  betamId   String
+  /// "Chrome · Home PC": betaM's own, the user can change it in betaM.
+  name      String
+  /// [{ provider, address }]: the mail signed in in this browser.
+  mailboxes Json     @default("[]")
+  version   String?
+  seenAt    DateTime @default(now())
+  createdAt DateTime @default(now())
+
+  @@unique([userId, betamId])
+  @@map("upwork_betam_browsers")
 }
 
 /// One Upwork job (the betaU extension scrapes it), saved once and shared by

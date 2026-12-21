@@ -24,6 +24,7 @@ import * as google from '../mail/google.js';
 import { microsoftApp, safeOrigin } from '../mail/mail.service.js';
 import { signState, type OAuthState } from '../mail/oauth-state.js';
 import { checkDomain, newMessageId, sentLastDay, unsubscribeHeaders, warmupOf, type DomainCheck, type ReplyTo } from './mail-inbox.js';
+import { connectedIn } from './betam.js';
 import { BROWSER_NAMES, startMailTask, type BrowserProvider, type MailTaskView } from './upwork-mail-tasks.js';
 
 /** The app-password services romva knows the server of. */
@@ -58,6 +59,8 @@ export interface MailboxView {
   isDefault: boolean;
   /** Why the last send or test failed (null: it worked). */
   lastError: string | null;
+  /** A browser mailbox (PLAN.md §8B): the betaM browsers that report it signed in now (empty: none). */
+  connected?: Array<{ name: string; seenAt: string }>;
   lastUsedAt: string | null;
   smtpHost: string | null;
   /** Warm-up (PLAN.md §6): day, today's limit, sent in the last 24 hours; null: off. */
@@ -184,6 +187,7 @@ export async function listMailboxes(userId: string): Promise<MailboxView[]> {
     prisma.upworkMailQueue.groupBy({ by: ['mailboxId'], where: { userId, status: { in: ['waiting', 'sending'] } }, _count: { _all: true }, _min: { sendAfter: true } }),
   ]);
   const limit = settings?.mailDailyLimit ?? 50;
+  const where = rows.some((row) => row.kind === 'browser') ? await connectedIn(userId) : new Map<string, Array<{ name: string; seenAt: string }>>();
   return Promise.all(
     rows.map(async (row) => {
       const warm = warmupOf(row.warmupFrom, limit);
@@ -192,6 +196,7 @@ export async function listMailboxes(userId: string): Promise<MailboxView[]> {
         ...viewOf(row),
         warmup: warm ? { ...warm, sent: (await sentLastDay(row.id)).length } : null,
         queue: { waiting: queue?._count._all ?? 0, next: queue?._min.sendAfter?.toISOString() ?? null },
+        ...(row.kind === 'browser' ? { connected: where.get(row.address) ?? [] } : {}),
       };
     }),
   );
@@ -242,12 +247,6 @@ export async function addBrowserMailbox(userId: string, input: { provider: Brows
     update: { provider: input.provider, lastError: null },
   });
   return listMailboxes(userId);
-}
-
-/** betaM (PLAN.md §8): the user's browser mailboxes, as its window lists them. */
-export async function browserMailboxes(userId: string): Promise<Array<{ id: string; provider: string; address: string; lastError: string | null }>> {
-  const rows = await prisma.upworkMailbox.findMany({ where: { userId, kind: 'browser' }, orderBy: { createdAt: 'asc' }, select: { id: true, provider: true, address: true, lastError: true } });
-  return rows;
 }
 
 /** What an SMTP server's refusal means, in a line. */

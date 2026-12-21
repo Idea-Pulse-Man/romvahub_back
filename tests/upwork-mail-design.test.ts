@@ -141,6 +141,12 @@ describe('free design, hand edit, brands and Compose', () => {
     expect(email.edit.outOfDate).toBe(false);
     email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/html/edit`).send({ html: null }).expect(200)).body;
     expect(email.edit.has).toBe(false);
+
+    // Send test to me: to the mailbox itself, or to the address picked (2026-12-20).
+    const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/test`).send({ mailboxId: box.id }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/test`).send({ mailboxId: box.id, to: 'Me@Outlook.com' }).expect(200);
+    expect(sent.map((mail) => [mail.to, mail.subject])).toEqual([['alex@gmail.com', '[Test] Your dashboard'], ['me@outlook.com', '[Test] Your dashboard']]);
   });
 
   it('Compose: the AI writes the words; one email each with their name; a pause between them; the daily limit', async () => {

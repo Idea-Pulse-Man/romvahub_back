@@ -633,20 +633,23 @@ export async function recolorEmail(actor: UpworkActor, id: string, input: { map?
 }
 
 /**
- * Send test to me: the email as it would go out, to the mailbox's own address, subject "[Test] …". Not kept in the
- * sent list; the job is not marked Applied. A browser mailbox: a task the page hands betaU.
+ * Send test to me: the email as it would go out, to the mailbox's own address or to `toGiven` (user, 2026-12-20:
+ * pick the address that gets it), subject "[Test] …". Not kept in the sent list; the job is not marked Applied.
+ * A browser mailbox: a task the page hands betaU.
  */
-export async function sendTest(actor: UpworkActor, id: string, mailboxId: string): Promise<EmailView & { testTask?: MailTaskView }> {
+export async function sendTest(actor: UpworkActor, id: string, mailboxId: string, toGiven: string | null = null): Promise<EmailView & { testTask?: MailTaskView }> {
   const link = await ownLink(actor, id);
   const box = await ownMailbox(link.userId, mailboxId);
+  const to = toGiven?.trim().toLowerCase() || box.address;
+  if ((await mailSettings(link.userId)).noMoreEmails.includes(to)) throw new BadRequestError(`${to} is marked “No more emails”: romva does not send to it.`);
   const now = await emailView(link, link.userId, box.address, null);
   if (!now.subject || !now.html || !now.text) throw new BadRequestError(now.problems[0] ?? 'The email is not ready yet.');
   const subject = `[Test] ${now.subject}`;
   if (box.kind === 'browser') {
-    const testTask = await startMailTask({ userId: link.userId, jobUserId: null, mailbox: box, to: box.address, subject, html: now.html, text: now.text });
+    const testTask = await startMailTask({ userId: link.userId, jobUserId: null, mailbox: box, to, subject, html: now.html, text: now.text });
     return { ...now, testTask };
   }
-  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to: box.address, subject, html: now.html, text: now.text, unsubscribe: true });
+  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html: now.html, text: now.text, unsubscribe: true });
   return now;
 }
 

@@ -476,7 +476,11 @@ export const GenerateHtmlSchema = z.object({
 export const HtmlEditSchema = z.object({ html: z.string().max(600_000).nullish(), keep: z.boolean().optional() });
 const hex = z.string().regex(/^#[0-9a-f]{6}$/i, 'A color is #rrggbb.');
 export const RecolorSchema = z.object({ map: z.record(hex, hex).nullish(), brand: z.string().max(64).nullish() });
-export const TestMailSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.') });
+export const TestMailSchema = z.object({
+  mailboxId: z.uuid('Pick a mailbox to send from.'),
+  // Who gets the test (user, 2026-12-20): empty = the mailbox's own address.
+  to: z.union([z.literal(''), z.email('Type a whole email address.').max(254)]).nullish(),
+});
 export const BrandSchema = z.object({
   name: z.string().trim().max(60).optional(),
   colors: z.object({ main: hex.optional(), accent: hex.optional(), bg: hex.optional(), text: hex.optional(), soft: hex.optional() }).optional(),

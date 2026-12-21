@@ -540,7 +540,7 @@ upworkRouter.post('/jobs/:id/proposal/recolor', requirePage('htmlStyle'), valida
 
 upworkRouter.post('/jobs/:id/proposal/test', validate({ params: UpworkJobIdParamsSchema, body: TestMailSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof TestMailSchema>, { id: string }>;
-  res.json(await proposalMail.sendTest(actor(req), valid.params.id, valid.body.mailboxId));
+  res.json(await proposalMail.sendTest(actor(req), valid.params.id, valid.body.mailboxId, valid.body.to || null));
 });
 
 upworkRouter.put('/jobs/:id/proposal/follow-up', validate({ params: UpworkJobIdParamsSchema, body: FollowUpTextSchema }), async (req, res) => {

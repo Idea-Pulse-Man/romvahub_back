@@ -20,12 +20,12 @@ import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
-import { linkJob, noteNobody } from './clients.js';
+import { clientRetyped, linkJob, noteNobody } from './clients.js';
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
 import { RULES_VERSION } from './client-rules.js';
 import { afterWatchSave } from './page-check.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { contactInEnglish, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
+import { contactInEnglish, jobWritten, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
@@ -39,6 +39,7 @@ import type {
   ListUpworkJobsQuery,
   PersonContactInput,
   SaveContactInput,
+  ClientInfoInput,
   SaveUpworkJobsInput,
   UpdateUpworkJobInput,
   UpworkDashboardQuery,
@@ -139,17 +140,19 @@ export function clientPeople(row: { clientName: string | null; clientNames: stri
  * have it too.
  */
 export function clientCompany(
-  row: { description: string; clientCompany: string | null; title?: string | null },
+  row: { description: string; clientCompany: string | null; clientWebsite?: string | null; title?: string | null },
   found: { company: string | null; website: string | null; sure: boolean; mode: string } | null,
 ) {
   const typed = found?.mode === 'manual' ? found : null;
   const sure = found?.sure ? found : null;
   const own = realCompany(row.clientCompany, row.title);
-  const site = ownWebsite(row.description, own, row.title);
+  // Typed on the Client card: that website ("" = none, not the one found).
+  const cleared = row.clientWebsite === '';
+  const site = domainOf(row.clientWebsite) || (cleared ? null : ownWebsite(row.description, own, row.title));
   return {
     company:
       typed?.company || own || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
-    website: domainOf(typed?.website) || site || domainOf(sure?.website) || null,
+    website: domainOf(typed?.website) || site || (cleared ? null : domainOf(sure?.website)) || null,
   };
 }
 
@@ -259,7 +262,7 @@ function jobView(link: LinkRow, full: boolean) {
     people: people.map(personView),
     /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
     reach: { ...reach, person: english(reach.person) },
-    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'skipped',
+    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'flagged' | 'skipped',
     notes: link.notes,
     source: link.source,
     /** Read by this user since (null: unread): the list shows it faded. */
@@ -777,6 +780,40 @@ export async function setClientPerson(actor: UpworkActor, id: string, name: stri
   return getJob(actor, id);
 }
 
+/**
+ * The Client card corrected by hand (2026-12-21, the user: company "iPhone" read from "an app for iPhone and
+ * Android"): name, company, website, city, country as typed; an empty one is emptied. Shared, like the job.
+ * A later save by betaU never writes over them (`FILLED_ONCE`): an emptied company is kept as "Individual"
+ * (no company) so it is not filled again. A contact typed by hand takes the new company and website too.
+ */
+export async function saveJobClient(actor: UpworkActor, id: string, input: ClientInfoInput) {
+  const link = await findOwned(actor, id);
+  const before = await prisma.upworkJob.findUniqueOrThrow({ where: { id: link.jobId } });
+  const shown = clientPeople(before, peopleOf(before.people)).name;
+  const data: Prisma.UpworkJobUpdateInput = {};
+  if ((input.name ?? '') !== (shown ?? '')) {
+    const others = clientNames(before).filter((one) => one.toLowerCase() !== (shown ?? '').toLowerCase() && one.toLowerCase() !== input.name?.toLowerCase());
+    const names = [...(input.name ? [input.name] : []), ...others].slice(0, 3);
+    data.clientName = names[0] ?? null;
+    data.clientNames = names;
+  }
+  const company = input.company ?? (realCompany(before.clientCompany, before.title) ? 'Individual' : before.clientCompany);
+  if (company !== before.clientCompany) data.clientCompany = company;
+  const website = input.website ? domainOf(input.website) : '';
+  if (website !== clientCompany(before, contactView(before).info).website) data.clientWebsite = website;
+  if (input.city !== before.clientCity) data.clientCity = input.city;
+  if (input.country !== before.clientCountry) data.clientCountry = input.country;
+  const typed = savedContact(before.contact);
+  if (typed?.mode === 'manual' && (typed.company !== input.company || domainOf(typed.website) !== domainOf(input.website))) {
+    data.contact = { ...typed, company: input.company, website: input.website } as unknown as Prisma.InputJsonObject;
+  }
+  if (Object.keys(data).length === 0) return getJob(actor, id);
+  await prisma.upworkJob.update({ where: { id: link.jobId }, data });
+  await clientRetyped(before, link.jobId);
+  await jobWritten(link.jobId);
+  return getJob(actor, id);
+}
+
 export async function removeJobPerson(actor: UpworkActor, id: string, personId: string) {
   const link = await findOwned(actor, id);
   await removePerson(link.jobId, personId);
@@ -954,7 +991,7 @@ export async function dashboard(actor: UpworkActor, query: UpworkDashboardQuery)
       WHERE ${scope} AND j."experienceLevel" IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 5`,
   ]);
   const named = (rows: Array<{ name: string; count: bigint }>) => rows.map((row) => ({ name: row.name, count: num(row.count) }));
-  const statusCounts = { new: 0, saved: 0, applied: 0, reply: 0, skipped: 0 };
+  const statusCounts = { new: 0, saved: 0, applied: 0, reply: 0, flagged: 0, skipped: 0 };
   for (const row of statuses) statusCounts[row.name as keyof typeof statusCounts] = num(row.count);
 
   let perUser: Array<{ id: string; email: string; name: string; total: number; last7: number; today: number }> | undefined;

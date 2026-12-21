@@ -89,6 +89,8 @@ enum UpworkJobStatus {
   APPLIED @map("applied")
   /// The client replied to the proposal (stays on the Applied tab).
   REPLY   @map("reply")
+  /// Marked by the user to look at again (2026-12-21); stays on the Jobs tab.
+  FLAGGED @map("flagged")
   SKIPPED @map("skipped")
 
   @@map("upwork_job_status")
@@ -500,8 +502,11 @@ model UpworkJob {
   clientName            String?
   /// The client's people named in the reviews, newest first, at most 3 ("Jorge", "Carlos"): `clientName` is the first.
   clientNames           String[] @default([])
-  /// When Upwork's data or the description says it.
+  /// When Upwork's data or the description says it, or the user typed it on the Client card.
   clientCompany         String?
+  /// The client's website, typed by the user on the Client card (2026-12-21). Null: never typed;
+  /// "": the user emptied it (no website, not the one found).
+  clientWebsite         String?
   /// "$17.25 /hr avg hourly rate paid", and the hours the client has paid for.
   clientAvgHourly       Float?
   clientHours           Int?

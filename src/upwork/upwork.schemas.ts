@@ -141,7 +141,7 @@ export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: 
 /** betaU 2.3.0+: a watch's job skipped because the quick find (`site`) found nothing about its client. */
 export const QuickFindNobodySchema = z.object({ job: UpworkJobInputSchema, site: z.enum(AI_SITE_VALUES) });
 
-export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'reply', 'skipped']);
+export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'reply', 'flagged', 'skipped']);
 
 const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.');
 
@@ -255,6 +255,15 @@ export const MarkPersonSchema = z.object({ right: z.boolean() });
 
 /** The client's person to show and contact: one of the names the reviews gave. */
 export const ClientPersonSchema = z.object({ name: z.string().trim().min(1).max(50) });
+
+/** The job page's Client card, corrected by hand (2026-12-21): an empty field empties it. */
+export const ClientInfoSchema = z.object({
+  name: optional(50),
+  company: optional(100),
+  website,
+  city: optional(100),
+  country: optional(100),
+});
 
 /** The contact typed in by hand: it replaces the one saved. */
 export const SaveContactSchema = z.object({
@@ -594,6 +603,7 @@ export type WatchBeatInput = z.infer<typeof WatchBeatSchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;
 export type SaveKeyInput = z.infer<typeof SaveKeySchema>;
 export type SaveContactInput = z.infer<typeof SaveContactSchema>;
+export type ClientInfoInput = z.infer<typeof ClientInfoSchema>;
 export type DeleteUpworkJobsInput = z.infer<typeof DeleteUpworkJobsSchema>;
 export type CreateUpworkTokenInput = z.infer<typeof CreateUpworkTokenSchema>;
 export type UpworkDashboardQuery = z.infer<typeof UpworkDashboardQuerySchema>;

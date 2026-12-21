@@ -231,7 +231,12 @@ describe('Upwork jobs', () => {
     expect((await bidder.agent.get('/api/upwork/jobs?applied=true&status=applied').expect(200)).body.total).toBe(1);
 
     const dashboard = await bidder.agent.get('/api/upwork/dashboard').expect(200);
-    expect(dashboard.body.statuses).toMatchObject({ applied: 1, reply: 1, new: 1 });
+    expect(dashboard.body.statuses).toMatchObject({ applied: 1, reply: 1, new: 1, flagged: 0 });
+
+    // Flagged (12-21): stays on the Jobs tab.
+    const z = saved.body.jobs[2].id as string;
+    expect((await bidder.agent.patch(`/api/upwork/jobs/${z}`).send({ status: 'flagged' }).expect(200)).body.status).toBe('flagged');
+    expect((await bidder.agent.get('/api/upwork/jobs?applied=false&status=flagged').expect(200)).body.total).toBe(1);
   });
 
   it('moves deleted jobs to the Trash, puts them back, and deletes them for good', async () => {

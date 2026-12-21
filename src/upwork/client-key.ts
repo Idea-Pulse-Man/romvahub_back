@@ -11,6 +11,8 @@ import { companyByDomain, domainOf, isSharedHost, ownWebsite, realCompany, squas
 export interface ClientFacts {
   description: string;
   clientCompany: string | null;
+  /** The website the user typed on the Client card ("": emptied). */
+  clientWebsite?: string | null;
   /** The job's title: a company that is only its title (or a task in it) is none. */
   title?: string | null;
   clientName: string | null;
@@ -25,9 +27,9 @@ export interface ClientFacts {
 
 /** `found`: what a search found about the company (its website, its name), when it was sure. */
 export function clientKey(job: ClientFacts, found?: { website?: string | null; company?: string | null } | null): string {
-  const typed = domainOf(found?.website ?? null);
+  const typed = job.clientWebsite === '' ? null : domainOf(job.clientWebsite ?? found?.website ?? null);
   const own = realCompany(job.clientCompany, job.title);
-  const domain = typed && !isSharedHost(typed) ? typed : ownWebsite(job.description, own, job.title);
+  const domain = typed && !isSharedHost(typed) ? typed : job.clientWebsite === '' ? null : ownWebsite(job.description, own, job.title);
   if (domain) return `d:${domain}`;
   const company = own || realCompany(found?.company) || null;
   if (company && squashCompany(company).length >= 2) return `c:${squashCompany(company)}/${squash(job.clientCountry)}`;

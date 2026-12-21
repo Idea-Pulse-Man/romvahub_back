@@ -276,6 +276,40 @@ export async function rememberClient(jobId: string): Promise<void> {
   }
 }
 
+/**
+ * The user corrected the client on a job's Client card (2026-12-21, "not iPhone… user can edit this"): the
+ * job's key and its client record take what was typed (an emptied company is emptied there too), and the
+ * client loses the keys the wrong facts made, so another client's job with them is not taken for this one.
+ * `before`: the job as it was. Never throws.
+ */
+export async function clientRetyped(before: JobRow, jobId: string): Promise<void> {
+  try {
+    const job = await prisma.upworkJob.findUnique({ where: { id: jobId } });
+    if (!job) return;
+    const key = clientKey(job);
+    const now = new Set([key, ...weakKeys(job)]);
+    const gone = new Set([clientKey(before), ...weakKeys(before)].filter((k) => k && !now.has(k)));
+    if (key !== (job.clientKey ?? '')) await prisma.upworkJob.update({ where: { id: jobId }, data: { clientKey: key } });
+    const client = job.clientId ? await prisma.upworkClient.findUnique({ where: { id: job.clientId } }) : null;
+    if (client) {
+      await prisma.upworkClient.update({
+        where: { id: client.id },
+        data: {
+          name: job.clientName,
+          names: job.clientNames,
+          company: realCompany(job.clientCompany, job.title),
+          city: job.clientCity,
+          country: job.clientCountry,
+          keys: client.keys.filter((k) => !gone.has(k)),
+        },
+      });
+    }
+  } catch (err) {
+    logger.warn({ err, jobId }, 'Upwork: the client typed in was not put on the client record');
+  }
+  await rememberClient(jobId);
+}
+
 /** A client as the facts `conflicts` compares. */
 const factsOfClient = (client: ClientRow): ClientFacts => ({
   description: '',

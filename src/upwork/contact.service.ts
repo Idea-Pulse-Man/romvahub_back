@@ -194,8 +194,9 @@ export function lookupOf(job: JobRow): Lookup {
   return {
     name: manual?.name ?? job.clientName,
     company: manual?.company ?? realCompany(job.clientCompany, job.title),
-    website: manual?.website ?? null,
-    found: manual ? null : (typed?.website ?? null),
+    // Typed on the Client card (12-21): "" = the user emptied it, so the website found before is not used either.
+    website: manual?.website ?? (job.clientWebsite || null),
+    found: manual || job.clientWebsite === '' ? null : (typed?.website ?? null),
     city: job.clientCity,
     country: job.clientCountry,
     description: job.description,

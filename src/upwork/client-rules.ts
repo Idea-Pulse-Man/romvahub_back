@@ -150,7 +150,7 @@ const NOT_COMPANY = new Set(
   `shopify amazon google apple microsoft meta facebook instagram tiktok youtube linkedin twitter upwork fiverr wordpress woocommerce
   elementor squarespace wix webflow bubble base44 n8n zapier airtable notion figma canva adobe indesign photoshop illustrator hubspot
   salesforce highlevel gohighlevel stripe paypal quickbooks xero slack discord telegram whatsapp zoom udemy coursera openai chatgpt claude
-  gemini cursor copilot ios android react next node python javascript typescript flutter firebase supabase vercel aws azure docker siteground
+  gemini cursor copilot ios android iphone ipad ipados macos watchos react next node python javascript typescript flutter firebase supabase vercel aws azure docker siteground
   godaddy etsy ebay walmart patreon kajabi teachable clickfunnels mailchimp klaviyo ahrefs semrush showit framer thinkific kartra gumroad
   bigcommerce magento squarespace weebly duda hostinger bluehost zoho odoo netsuite oracle sap monday clickup asana jira confluence pipedrive
   keap activecampaign convertkit beehiiv substack salla learnworlds skool cometchat retell vapi lovable replit flutterflow retool sanity

@@ -87,6 +87,7 @@ import {
   UpworkDashboardQuerySchema,
   UpworkJobIdParamsSchema,
   ClientPersonSchema,
+  ClientInfoSchema,
   UpworkTokenIdParamsSchema,
   WatchBeatSchema,
   type CreateUpworkTokenInput,
@@ -98,6 +99,7 @@ import {
   type MyUpworkInput,
   type PersonContactInput,
   type SaveContactInput,
+  type ClientInfoInput,
   type SaveKeyInput,
   type SaveUpworkJobsInput,
   type UpdateUpworkJobInput,
@@ -167,6 +169,8 @@ import { requirePage } from '../auth/pages.js';
  *   PUT    /jobs/:id/contact  the job's contact typed in by hand (all empty: removed)
  *   PATCH  /jobs/:id/people/:personId          { right } "Right person"
  *   PUT    /jobs/:id/client-person    { name } shows and contacts another of the client's people
+ *   PUT    /jobs/:id/client   { name?, company?, website?, city?, country? } the Client card corrected by hand
+ *                             (empty: emptied); the client record follows. The page then searches again.
  *   DELETE /jobs/:id/people/:personId          removes a suggested person
  *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
  *   GET    /person-cards   Person cards: { cards (own), fromJobs (the people on own jobs) }
@@ -384,6 +388,15 @@ upworkRouter.put(
   async (req, res) => {
     const { valid } = req as ValidatedRequest<{ name: string }, { id: string }>;
     res.json(await upwork.setClientPerson(actor(req), valid.params.id, valid.body.name));
+  },
+);
+
+upworkRouter.put(
+  '/jobs/:id/client',
+  validate({ params: UpworkJobIdParamsSchema, body: ClientInfoSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<ClientInfoInput, { id: string }>;
+    res.json(await upwork.saveJobClient(actor(req), valid.params.id, valid.body));
   },
 );
 

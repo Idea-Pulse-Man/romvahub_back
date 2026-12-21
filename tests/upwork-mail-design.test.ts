@@ -165,7 +165,11 @@ describe('free design, hand edit, brands and Compose', () => {
     // The second waits for the mailbox's gap (PLAN.md §7: 5 min); at its time it goes, with "there" for no name.
     await sendDue(new Date(Date.now() + 100_000));
     expect(sent).toHaveLength(1);
-    await sendDue(new Date(Date.now() + 6 * 60_000));
+    // 7 minutes: the gap is 5 ± 1 random minutes. Again until it goes: the queue skips a call while the Send's own run is busy.
+    await vi.waitFor(async () => {
+      await sendDue(new Date(Date.now() + 7 * 60_000));
+      expect(sent).toHaveLength(2);
+    }, { timeout: 3000, interval: 50 });
     expect(sent[1]).toMatchObject({ to: 'sophia@acme.com' });
     expect(sent[1]!.text).toContain('Hi there,');
     expect((await user.agent.get(`/api/upwork/mail/drafts/${draft.id}`).expect(200)).body).toMatchObject({ status: 'sent', queue: { sent: 2 } });

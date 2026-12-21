@@ -144,6 +144,27 @@ describe('the quick find', () => {
     expect((await viewOf(old)).client).toMatchObject({ names: ['Jorge', 'Carlos'] });
   });
 
+  it('the Client card corrected by hand (12-21): "iPhone" is no company; typed facts stay and are searched with', async () => {
+    const description = 'I need one app for iPhone and Android, reusing the screens we have. Sign up by phone with OTP and Google sign in, please.';
+    const jobId = await save(user, { title: 'Mobile app developer', description, clientName: 'Oakbridge', clientCity: 'Dubai', clientCountry: 'United Arab Emirates' });
+    let seen = await viewOf(jobId);
+    expect(seen.client.company).toBeNull();
+    const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId, userId: user.id } });
+    seen = (
+      await user.agent
+        .put(`/api/upwork/jobs/${link.id}/client`)
+        .send({ name: 'Shahid', company: 'Oakbridge Developments', website: 'oakbridgedubai.com', city: 'Dubai', country: 'United Arab Emirates' })
+        .expect(200)
+    ).body;
+    expect(seen.client).toMatchObject({ name: 'Shahid', names: ['Shahid'], company: 'Oakbridge Developments', website: 'oakbridgedubai.com' });
+    const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(row.clientKey).toBe('d:oakbridgedubai.com');
+    expect((await prisma.upworkClient.findUniqueOrThrow({ where: { id: row.clientId! } })).company).toBe('Oakbridge Developments');
+    // betaU saves it again: what was typed stays.
+    await save(user, { upworkId: row.upworkId, url: row.url, title: 'Mobile app developer', description, clientName: 'Oakbridge', clientCompany: 'iPhone' });
+    expect((await viewOf(jobId)).client).toMatchObject({ name: 'Shahid', company: 'Oakbridge Developments', website: 'oakbridgedubai.com' });
+  });
+
   it('asks Gemini at the light level with the user’s key (the default), and keeps what it found', async () => {
     await giveGeminiKey();
     const jobId = await save(user);

@@ -119,6 +119,7 @@ type LinkRow = Prisma.UpworkJobUserGetPayload<{
   include: {
     job: true;
     user: { select: { id: true; email: true; profile: { select: { firstName: true; lastName: true } } } };
+    proposalSteps: { select: { step: true } };
   };
 }>;
 type JobRow = LinkRow['job'];
@@ -265,6 +266,8 @@ function jobView(link: LinkRow, full: boolean) {
     /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
     reach: { ...reach, person: english(reach.person) },
     status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'flagged' | 'skipped',
+    /** The Proposal tab's cards 2, 3 and 4 all have text (2026-12-21): shown as "Ready to bid", never stored as a status. */
+    readyToBid: READY_STEPS.every((step) => link.proposalSteps.some((one) => one.step === step)),
     notes: link.notes,
     source: link.source,
     /** Read by this user since (null: unread): the list shows it faded. */
@@ -304,9 +307,16 @@ async function learnJobsEnglish(
   );
 }
 
+/** The Proposal tab's cards 2, 3 and 4: all three with text = "Ready to bid" (shown only, not a status). */
+const READY_STEPS = [2, 3, 4];
+/** Only which of cards 2–4 have text (not the texts): for `readyToBid`. Kept out of `as const` (Prisma's arrays are not read-only). */
+const readyWhere: Prisma.UpworkProposalStepWhereInput = { step: { in: READY_STEPS }, NOT: [{ text: null }, { text: '' }] };
+const readySteps = { where: readyWhere, select: { step: true } } as const;
+
 const include = {
   job: true,
   user: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
+  proposalSteps: readySteps,
 } as const;
 
 /**

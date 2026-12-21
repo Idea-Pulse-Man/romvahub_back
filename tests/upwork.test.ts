@@ -454,6 +454,19 @@ describe('one job, shared by the users who saved it', () => {
     expect(unmarked.body.importantAt).toBeNull();
   });
 
+  it('shows Ready to bid once proposal cards 2, 3 and 4 all have text, without changing the status', async () => {
+    const a = await upworkUser();
+    const id = (await a.agent.post('/api/upwork/jobs').send({ jobs: [job('53')] }).expect(200)).body.jobs[0].id as string;
+    await prisma.upworkProposalStep.createMany({ data: [2, 3].map((step) => ({ jobUserId: id, step, text: 'Hi' })) });
+    await prisma.upworkProposalStep.create({ data: { jobUserId: id, step: 4, text: '' } });
+    expect((await a.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.readyToBid).toBe(false);
+
+    await prisma.upworkProposalStep.updateMany({ where: { jobUserId: id, step: 4 }, data: { text: 'Hi' } });
+    const list = (await a.agent.get('/api/upwork/jobs').expect(200)).body.items[0];
+    expect(list.readyToBid).toBe(true);
+    expect(list.status).toBe('new');
+  });
+
   it('shows a contact found by one user to the other users of the job, and to nobody else', async () => {
     const a = await upworkUser();
     const b = await upworkUser();

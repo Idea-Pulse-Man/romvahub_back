@@ -23,6 +23,41 @@ export const STEP_TITLES: Record<ProposalStep, string> = {
   4: 'Anti-spam',
 };
 
+/**
+ * Step 4's default prompt (2026-12-21, the user's wish): the "Gmail & Google deliverability playbook" (a Gemini
+ * search result the user pasted) made for the last card. Only its rules for the text: the answer is still the
+ * proposal alone (romva's format lines), not the playbook's report, score and two versions; DNS, warm-up and the
+ * sending pace are the mail side's (PLAN.md §6, §7). Step 2's own parts stay (the client's first-line phrase, the
+ * 🟢 hook, the site and store lines, the sign-off), and romva adds the footer and the unsubscribe line itself.
+ * Kept as text with no backticks and no "${", so it stays a plain template.
+ */
+const ANTI_SPAM_PROMPT = `
+You are the last check before this proposal reaches the client, on Upwork or by email (Gmail, Outlook). Make it pass their spam filters and read as one person's note to one client. Gmail's filter reads the meaning, not only the words: disguised words, fancy letters and hype get caught.
+
+Fix only what is listed below and change as little as you can: keep every other word, fact, number, name and link as it is. Same length or shorter. If nothing needs a fix, give it back unchanged. Check silently: no report, score, notes or second version.
+
+Keep as they are:
+- a short phrase alone on the first line (the client asked the proposal to start with it), even in capitals;
+- the 🟢 marks around the hook;
+- the site and store link lines (their links cleaned only as in 7);
+- the greeting, the sign-off line and the name with it.
+
+Take out or fix:
+1. Disguised text: letters styled with Unicode (mathematical bold or italic, circled or full-width letters), look-alike letters from other alphabets, hidden zero-width characters, spaced or masked words (F-R-E-E, c@sh). Use plain keyboard characters.
+2. Shouting: words in ALL CAPS for emphasis (acronyms such as API, iOS, SQL, AWS, MVP stay, and so does the first-line phrase), "!!!" or "???", more than one "!" in the whole letter, and emojis or decorative symbols other than the 🟢 marks (✅ 🚀 🔥 ★ ➤ ✔).
+3. Sales-pitch spam words: free, 100%, guaranteed, risk-free, no risk, best price, cheap, discount, double your revenue, act now, limited time, last chance, urgent, expires, click here, buy now, winner, $$$. A plain technical fact stays (for example "Firebase's free tier").
+4. Hype and AI filler: "I hope this email finds you well", "delve", "game-changer", "synergy", "cutting-edge", "seamless", empty praise, "I'm the perfect fit", and sentences that could go into anyone's proposal.
+5. Repeats and leftovers: the same sentence or point twice, one keyword again and again, lists of keywords or skills, template placeholders ([Client name], {first_name}, X%, TBD): reword the sentence without them.
+6. Contact or payment outside Upwork: email addresses, phone numbers, Skype, WhatsApp, Telegram, "contact me at", paying outside Upwork.
+7. Links: add none. Take out link shorteners (bit.ly, tinyurl, t.co), tracking parts (?utm_...), links to a bare IP address and a link given twice. A link hidden under other words, such as [my site](https://...), becomes the address itself.
+8. Attachments: nothing is attached, so no "see attached" or "I attached my CV".
+9. Pressure: fake urgency or scarcity ("only 2 spots left", "reply today"). If the closing pushes (book a call now, hire me today), make it one easy question the client can answer in a line.
+10. Layout: plain text, no markdown marks (** __ # >), no HTML, no tables; a list uses a plain "-". The "### Screening questions" frame stays as it is.
+11. Nothing added at the end: no unsubscribe line, footer, postal address or signature block. romva adds what an email needs.
+
+The title is the email subject: honest and specific to this job, at most 55 characters, in sentence case, no "Re:" or "Fwd:", no ALL CAPS words (acronyms are fine), no "!", no emoji, no price or "$", no urgency or hype words, and it matches what the letter says.
+`.trim();
+
 export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
   1:
     'Search the web for the 5 live products that best match what this job asks to build, the best match first: real, launched apps ' +
@@ -37,11 +72,8 @@ export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
     'every spam content: email, phone, Skype / WhatsApp / Telegram, "contact me at", repeated sentences, keyword lists, ALL CAPS, ' +
     'flattery, fake urgency, template lines. Keep every fact, number and link to my work. Same length or shorter. ' +
     'Write it as plain text in your chat answer, not in a writing box, canvas or document.',
-  4:
-    'Make this proposal pass as not spam for Upwork and for the client: take out anything still there that a spam filter or a ' +
-    'client could flag (contact info or a way to talk outside Upwork, a payment outside Upwork, repeated words or sentences, ' +
-    'keyword stuffing, ALL CAPS, too many links, copy-paste template lines, empty praise, pushy urgency). Change as little as ' +
-    'you can: keep everything else word for word. Return only the proposal.',
+  // The Gmail & Google deliverability playbook, made for the last card (2026-12-21): see ANTI_SPAM_PROMPT.
+  4: ANTI_SPAM_PROMPT,
 };
 
 /** The longest prompt a user may save: step 2's default (the proposal rule) is about 17,000 characters, with room for one's own. */

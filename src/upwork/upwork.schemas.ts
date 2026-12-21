@@ -429,6 +429,8 @@ export const BidderSchema = z.object({
   country: z.string().max(60).nullable(),
   /** The bidder's postal address (the email footer's; left out: the job keeps the one it has). */
   address: z.string().max(300).nullish(),
+  /** The hourly rate (2026-12-21; step 2 writes it in the proposal; left out: the job keeps the one it has). */
+  rate: z.string().max(40).nullish(),
 });
 export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(80) });
 

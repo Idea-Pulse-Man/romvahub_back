@@ -243,6 +243,10 @@ function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSetti
 
 const hash = (value: unknown) => createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12);
 
+/** The AI makes the job's HTML and it is not made yet, or is old (Run all + Apply by HTML email makes it, 2026-12-21). */
+const NO_HTML = 'Make the HTML first (HTML Style → Generate), or let romva make it.';
+const OLD_HTML = 'The AI’s HTML is out of date: generate it again, or let romva make it.';
+
 /** Who makes the job's HTML: romva (free), or the AI: layout only, website design (in the style), free design. */
 export type HtmlBy = 'romva' | 'ai' | 'website' | 'free';
 const byOf = (value: string | null | undefined): HtmlBy => (value === 'ai' || value === 'website' || value === 'free' ? value : 'romva');
@@ -586,8 +590,8 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     if (editOutOfDate) problems.push('Your edit is on an older letter: keep it, or make the email again.');
   } else if (aiMade(by)) {
     if (running) problems.push('The AI is making the HTML.');
-    else if (!row?.text) problems.push('Make the HTML first (HTML Style → Generate), or let romva make it.');
-    else if (outOfDate) problems.push('The AI’s HTML is out of date: generate it again, or let romva make it.');
+    else if (!row?.text) problems.push(NO_HTML);
+    else if (outOfDate) problems.push(OLD_HTML);
   }
   // Name, country and address may be empty (user, 2026-12-19): the footer just leaves those lines out.
   if (mine && !mailboxes.length) problems.push('Add a mailbox to send from.');
@@ -696,9 +700,15 @@ export async function generateHtml(
   given: StepInput & { mode?: Exclude<HtmlBy, 'romva'> | null; designs?: number | null },
 ): Promise<EmailView & Pick<ProposalStarted, 'task' | 'done'>> {
   const link = await ownLink(actor, id);
+  const started = await startHtml(link, given, false);
+  return { ...(await emailView(await ownLink(actor, id), actor.id)), task: started.task, done: started.done };
+}
+
+/** Starts the AI's HTML (step 5) for `generateHtml`, or (`auto`) for Run all + Apply by HTML email. */
+async function startHtml(link: ProposalLink, given: StepInput & { mode?: Exclude<HtmlBy, 'romva'> | null; designs?: number | null }, auto: boolean) {
   const now = byOf(link.proposalHtmlBy);
   const mode: Exclude<HtmlBy, 'romva'> = given.mode ?? (now === 'romva' ? 'ai' : now);
-  const [proposal, settings] = await Promise.all([proposalView(link, actor.id), mailSettings(link.userId)]);
+  const [proposal, settings] = await Promise.all([proposalView(link, link.userId), mailSettings(link.userId)]);
   const design = await designOf({ ...link, proposalHtmlBy: mode }, proposal, settings, null);
   const parts = design.parts;
   if (!parts) throw new BadRequestError('Write the proposal first (step 2 or later).');
@@ -722,12 +732,12 @@ export async function generateHtml(
         ? websiteQuestion(design.prompt.text, withoutFooter(fillStyle(style.html, parts)), data)
         : htmlQuestion(design.prompt.text, { styleHtml: style.html, ...data });
   const { mode: _mode, designs: _designs, ...route } = given;
-  const started = await startHtmlRun(link, question, htmlInputs(mode, design.prompt.text, style.html, parts), route);
+  const started = await startHtmlRun(link, question, htmlInputs(mode, design.prompt.text, style.html, parts), route, auto);
   await prisma.upworkJobUser.update({
     where: { id: link.id },
     data: { proposalHtmlBy: mode === 'ai' ? 'ai' : mode, proposalDesign: null, proposalHtmlEdit: null, proposalHtmlEditHash: null },
   });
-  return { ...(await emailView(await ownLink(actor, id), actor.id)), task: started.task, done: started.done };
+  return started;
 }
 
 /**
@@ -1029,15 +1039,29 @@ export async function saveMailTo(actor: UpworkActor, id: string, to: string[]): 
  * "Run all + Apply by email" (2026-12-19): Run all ended, so the email goes out from the mailbox it was started
  * with, to who the page shows. No email for the job: nothing is sent, the proposal and its email are ready.
  * Never throws (Run all's chain calls it); why it did not send is kept on the job's mailbox ▾ (the mailbox's error).
+ *
+ * Run all + Apply by HTML email (2026-12-21): the AI makes the job's HTML and it is not made yet (or old): with
+ * `makeHtml`, the AI is asked first (betaU's window takes it by itself) and true is returned: the email goes when the
+ * HTML is done (proposal.service.ts afterHtml).
  */
-export async function applyAfterRunAll(jobUserId: string, mailboxId: string): Promise<void> {
+export async function applyAfterRunAll(jobUserId: string, mailboxId: string, { makeHtml = false }: { makeHtml?: boolean } = {}): Promise<boolean> {
   const owner = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { userId: true } });
-  if (!owner) return;
+  if (!owner) return false;
   const link = await findOwned({ id: owner.userId, upwork: 'user' }, jobUserId).catch(() => null);
-  if (!link) return;
+  if (!link) return false;
   const view = await emailView(link, link.userId, null).catch(() => null);
-  if (!view?.to.length) return;
+  if (!view?.to.length) return false;
+  if (makeHtml && view.problems.some((problem) => problem === NO_HTML || problem === OLD_HTML)) {
+    try {
+      await startHtml(link, {}, true);
+      return true;
+    } catch (error) {
+      logger.warn({ err: error, jobUserId }, 'Run all + Apply by HTML email: the HTML could not be started');
+      return false;
+    }
+  }
   await sendNow(link, mailboxId, null).catch((error: unknown) =>
     logger.warn({ err: error, jobUserId }, 'Run all + Apply by email: not sent'),
   );
+  return false;
 }

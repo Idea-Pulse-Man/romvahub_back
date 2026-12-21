@@ -252,7 +252,7 @@ export interface StepData {
   /** Step 2's "Client info:" (2026-12-17): the client's name and location (null: not known). */
   client?: { name: string | null; location: string | null } | null;
   /** Step 2's "Bidder:" (2026-12-18): who sends the proposal (no name: none chosen). */
-  bidder?: { name: string | null; country: string | null } | null;
+  bidder?: { name: string | null; country: string | null; rate?: string | null } | null;
   /** Steps 3 and 4: the text to work on (step 2's result, step 3's result), and its title. */
   before?: string | null;
   beforeSubject?: string | null;
@@ -354,6 +354,9 @@ export function stepTwoData(data: Pick<StepData, 'job' | 'client' | 'reference' 
   const lines = [`JD: ${cut(data.job.description, 12_000)}`, '', `Client info: ${name}, ${location}`];
   const bidder = data.bidder?.name?.trim();
   if (bidder) lines.push('', `Bidder: ${[bidder, data.bidder?.country?.trim()].filter(Boolean).join(', ')}`);
+  // The bidder's hourly rate (2026-12-21, Run all's pop-up): the proposal states it.
+  const rate = bidder ? data.bidder?.rate?.trim() : '';
+  if (rate) lines.push('', `Hourly rate: ${rate}`);
   const value = String(data.reference ?? '').trim();
   if (value) lines.push('', `Past project:${value.includes('\n') ? '\n' : ' '}${cut(value, 6000)}`);
   return lines.join('\n');
@@ -371,6 +374,8 @@ export const CLIENT_FORMAT =
 export const BIDDER_FORMAT =
   'You are the freelancer after "Bidder:" and write as them. Another freelancer named in the JD (for example one the client ' +
   'invited) is someone else: never write or sign as them.';
+/** Step 2 (2026-12-21): the bidder's hourly rate, when one is given. */
+export const RATE_FORMAT = 'State the rate after "Hourly rate:" once in the proposal, as it is written there. Never another rate.';
 export const NO_BIDDER_FORMAT =
   'A freelancer named in the JD (for example one the client invited) is someone else, not you: never write or sign as them, and ' +
   'put no name under the sign-off.';
@@ -563,6 +568,7 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
   const format: string[] = [];
   if (step === 1) format.push(REFERENCE_FORMAT);
   if (step === 2) format.push(CLIENT_FORMAT, data.bidder?.name?.trim() ? BIDDER_FORMAT : NO_BIDDER_FORMAT);
+  if (step === 2 && data.bidder?.name?.trim() && data.bidder.rate?.trim()) format.push(RATE_FORMAT);
   if (step >= 2) format.push(PROPOSAL_ONLY, step >= 3 && data.beforeSubject ? KEEP_TITLE : TITLE_FORMAT);
   if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
   format.push(ANSWER_FORMAT);

@@ -352,8 +352,8 @@ interface Ctx {
   referenceAll: boolean;
   /** Step 2's "Client info" (2026-12-17). */
   client: { name: string | null; location: string | null };
-  /** Step 2's "Bidder" (2026-12-18): the job's bidder, who signs the proposal. */
-  bidder: { name: string | null; country: string | null };
+  /** Step 2's "Bidder" (2026-12-18): the job's bidder, who signs the proposal; and (2026-12-21) their hourly rate. */
+  bidder: { name: string | null; country: string | null; rate: string | null };
 }
 
 /**
@@ -373,7 +373,7 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
     settingsOf(link.userId),
     prisma.upworkJobUser.findUnique({
       where: { id: link.id },
-      select: { proposalUseLinks: true, proposalPrompts: true, proposalBidderName: true, proposalBidderCountry: true },
+      select: { proposalUseLinks: true, proposalPrompts: true, proposalBidderName: true, proposalBidderCountry: true, proposalBidderRate: true },
     }),
     prisma.upworkProposalStep.findUnique({
       where: { jobUserId_step: { jobUserId: link.id, step: 1 } },
@@ -395,7 +395,11 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
     reference: value || null,
     referenceAll,
     client: clientOf(link.job),
-    bidder: { name: own?.proposalBidderName ?? null, country: own?.proposalBidderCountry ?? null },
+    bidder: {
+      name: own?.proposalBidderName ?? null,
+      country: own?.proposalBidderCountry ?? null,
+      rate: own?.proposalBidderName ? (own.proposalBidderRate ?? null) : null,
+    },
   };
 }
 
@@ -415,7 +419,8 @@ function currentInputs(step: ProposalStep, ctx: Ctx): Inputs {
         job,
         reference: hashOf(ctx.reference),
         client: hashOf([ctx.client.name, ctx.client.location]),
-        bidder: hashOf([ctx.bidder.name, ctx.bidder.country]),
+        // The rate (2026-12-21) only when there is one: a step 2 made before it stays up to date.
+        bidder: hashOf(ctx.bidder.rate ? [ctx.bidder.name, ctx.bidder.country, ctx.bidder.rate] : [ctx.bidder.name, ctx.bidder.country]),
       };
     default:
       // Steps 3 and 4 (2026-12-10): their prompt and the step before's result (its version), nothing else.
@@ -482,6 +487,8 @@ export interface Bidder {
   country: string | null;
   /** The postal address in the email footer (2026-12-19). */
   address: string | null;
+  /** The hourly rate (2026-12-21, as typed: "$35/hr"): step 2 writes it in the proposal. */
+  rate: string | null;
 }
 
 export interface ProposalView {
@@ -494,6 +501,8 @@ export interface ProposalView {
   applyAfter: boolean;
   /** Run all ended and its email is being sent now (2026-12-20). */
   applying: boolean;
+  /** Run all ended and the AI makes the HTML email before it goes (Run all + Apply by HTML email, 2026-12-21). */
+  makingHtml: boolean;
   /** "Use value" on card 1: step 2 gets step 1's `valueLinks` (off: nothing from step 1). */
   useLinks: boolean;
   steps: StepView[];
@@ -614,7 +623,16 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   if (await expireStale(link, rows)) rows = await stepRows(link.id);
   const fresh = await prisma.upworkJobUser.findUniqueOrThrow({
     where: { id: link.id },
-    select: { proposalNote: true, proposalRunAll: true, proposalApplyAfter: true, userId: true, proposalBidderName: true, proposalBidderCountry: true, proposalBidderAddress: true },
+    select: {
+      proposalNote: true,
+      proposalRunAll: true,
+      proposalApplyAfter: true,
+      userId: true,
+      proposalBidderName: true,
+      proposalBidderCountry: true,
+      proposalBidderAddress: true,
+      proposalBidderRate: true,
+    },
   });
   const ctx = await contextOf({ id: link.id, userId: fresh.userId, job: link.job });
   const mine = fresh.userId === actorId;
@@ -661,13 +679,14 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     runAll: fresh.proposalRunAll || Boolean(fresh.proposalApplyAfter),
     applyAfter: Boolean(fresh.proposalApplyAfter),
     applying: !fresh.proposalRunAll && Boolean(fresh.proposalApplyAfter),
+    makingHtml: !fresh.proposalRunAll && Boolean(fresh.proposalApplyAfter) && rows.some((row) => row.step === HTML_STEP && RUNNING.includes(row.status)),
     useLinks: ctx.useLinks,
     steps,
     final: parts?.letter ?? null,
     finalStep: last?.step ?? null,
     finalSubject: last?.subject ?? null,
     bidder: fresh.proposalBidderName
-      ? { name: fresh.proposalBidderName, country: fresh.proposalBidderCountry, address: fresh.proposalBidderAddress }
+      ? { name: fresh.proposalBidderName, country: fresh.proposalBidderCountry, address: fresh.proposalBidderAddress, rate: fresh.proposalBidderRate }
       : null,
     bidders,
     finalAnswers: parts?.answers ?? [],
@@ -716,7 +735,8 @@ export function biddersOf(value: unknown): Bidder[] {
     if (!name) return [];
     const country = typeof row['country'] === 'string' && row['country'].trim() ? row['country'].trim() : null;
     const address = typeof row['address'] === 'string' && row['address'].trim() ? row['address'].trim() : null;
-    return [{ name, country, address }];
+    const rate = typeof row['rate'] === 'string' && row['rate'].trim() ? row['rate'].trim() : null;
+    return [{ name, country, address, rate }];
   });
 }
 
@@ -725,29 +745,37 @@ const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 /**
  * The bidder on this job's Proposal tab: kept on the job, and put first in the
  * user's list (the profile's last one; a used name brings its country and address back).
- * No name: the job has no bidder. `address` left out: the job keeps the one it has.
+ * No name: the job has no bidder. `address` or `rate` left out: the job keeps the one it has.
  */
 export async function saveBidder(
   actor: UpworkActor,
   id: string,
-  input: { name: string | null; country: string | null; address?: string | null },
+  input: { name: string | null; country: string | null; address?: string | null; rate?: string | null },
 ): Promise<ProposalView> {
   const link = await ownLink(actor, id);
   const name = input.name?.trim().slice(0, 80) || null;
   const country = name ? input.country?.trim().slice(0, 60) || null : null;
   const typed = input.address === undefined ? link.proposalBidderAddress : input.address;
   const address = name ? typed?.trim().slice(0, 300) || null : null;
+  const rate = name ? rateOf(input.rate === undefined ? link.proposalBidderRate : input.rate) : null;
   await prisma.upworkJobUser.update({
     where: { id: link.id },
-    data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address },
+    data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address, proposalBidderRate: rate },
   });
   if (name) {
     const before = biddersOf((await settingsOf(link.userId))?.proposalBidders).filter((bidder) => !sameName(bidder.name, name));
-    const list = [{ name, country, address }, ...before].slice(0, BIDDERS_MAX);
+    const list = [{ name, country, address, rate }, ...before].slice(0, BIDDERS_MAX);
     const data = { proposalBidders: list as unknown as Prisma.InputJsonArray };
     await prisma.upworkUserSettings.upsert({ where: { userId: link.userId }, create: { userId: link.userId, ...data }, update: data });
   }
   return view(link, actor.id);
+}
+
+/** An hourly rate as typed: "35" or "35.5" → "$35/hr"; anything else as it is ("€30/hour"); empty: none. */
+export function rateOf(value: string | null | undefined): string | null {
+  const text = value?.replace(/\s+/g, ' ').trim().slice(0, 40) ?? '';
+  if (!text) return null;
+  return /^\$?\d+(?:[.,]\d{1,2})?$/.test(text) ? `$${text.replace(/^\$/, '')}/hr` : text;
 }
 
 /** Takes a name out of the user's list (the × in the bidder ▾); a job that has it keeps it. */
@@ -934,6 +962,7 @@ async function runOnKey(link: LinkRow, step: number, route: Route & { key: NonNu
     }
     const saved = await endStep(link.id, step, runId, { text, site, via: 'api', model: api.model });
     if (saved && step <= 4) await continueRunAll(link.id, { wait: true });
+    if (saved && step === HTML_STEP) await afterHtml(link.id);
   } catch (error) {
     // The key that failed last was noted by `onRouteKeys`.
     const keyFailed = error instanceof AiKeyError;
@@ -1033,14 +1062,8 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
     // keeps looking and shows it sent (2026-12-20).
     const { count } = await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, proposalRunAll: true }, data: { proposalRunAll: false } });
     if (!count) return;
-    // "Run all + Apply by email" (2026-12-19): the email goes out now.
-    if (link.proposalApplyAfter) {
-      try {
-        await (await import('./proposal-mail.js')).applyAfterRunAll(jobUserId, link.proposalApplyAfter);
-      } finally {
-        await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, proposalRunAll: false }, data: { proposalApplyAfter: null } });
-      }
-    }
+    // "Run all + Apply by email" (2026-12-19): the email goes out now (the AI's HTML first, 2026-12-21).
+    if (link.proposalApplyAfter) await applyNow(jobUserId, link.proposalApplyAfter);
     return;
   }
   try {
@@ -1055,6 +1078,27 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
     if (!row) await prisma.upworkProposalStep.create({ data: { jobUserId, step: next, status: 'failed', message } }).catch(() => undefined);
     else await prisma.upworkProposalStep.updateMany({ where: { id: row.id, status: { notIn: RUNNING } }, data: { status: 'failed', message } });
   }
+}
+
+/**
+ * Run all's email: sent now. With the AI making the HTML (Run all + Apply by HTML email, 2026-12-21) and no HTML
+ * made yet, or an old one: the AI makes it first, and "Apply after" is kept until it is done (`afterHtml`).
+ * `htmlDone`: the HTML was just made, so it is never asked for again (sent, or not with why).
+ */
+async function applyNow(jobUserId: string, mailboxId: string, htmlDone = false): Promise<void> {
+  let waiting = false;
+  try {
+    waiting = await (await import('./proposal-mail.js')).applyAfterRunAll(jobUserId, mailboxId, { makeHtml: !htmlDone });
+  } finally {
+    if (!waiting) await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, proposalRunAll: false }, data: { proposalApplyAfter: null } });
+  }
+}
+
+/** The HTML email (step 5) was made: Run all's email that waited for it goes now. */
+async function afterHtml(jobUserId: string): Promise<void> {
+  const link = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { proposalRunAll: true, proposalApplyAfter: true } });
+  if (!link?.proposalApplyAfter || link.proposalRunAll) return;
+  await applyNow(jobUserId, link.proposalApplyAfter, true);
 }
 
 /** On start: an email Run all was sending when the server stopped is no longer waited for. */
@@ -1095,9 +1139,8 @@ export async function runAll(actor: UpworkActor, id: string, reference = true, a
   }
   const next = nextToRun(rows, await contextOf(link));
   if (!next && applyFrom) {
-    // Nothing to run: the email goes out now.
-    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalApplyAfter: null } });
-    await (await import('./proposal-mail.js')).applyAfterRunAll(link.id, applyFrom);
+    // Nothing to run: the email goes out now (the AI's HTML first, 2026-12-21).
+    await applyNow(link.id, applyFrom);
     return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
   }
   if (!next) throw new BadRequestError('Every step is done and up to date.');
@@ -1244,9 +1287,16 @@ export async function htmlRowOf(link: LinkRow): Promise<StepRow | null> {
 /**
  * Starts the HTML email's run (step 5, 2026-12-17) in betaU's window (a `proposal` task with step 5) or on a key,
  * with the question and what it is made from (`inputs`: another value later means "Out of date"), both from
- * `proposal-mail.ts`. Its AI is the "Proposal · HTML email" method.
+ * `proposal-mail.ts`. Its AI is the "Proposal · HTML email" method. `auto` (Run all + Apply by HTML email,
+ * 2026-12-21): no page hands the window's task to betaU, betaU takes it by itself.
  */
-export async function startHtmlRun(link: LinkRow, question: string, inputs: Record<string, string>, given: StepInput): Promise<{ task: ProposalStarted['task']; done: Promise<void> }> {
+export async function startHtmlRun(
+  link: LinkRow,
+  question: string,
+  inputs: Record<string, string>,
+  given: StepInput,
+  auto = false,
+): Promise<{ task: ProposalStarted['task']; done: Promise<void> }> {
   const row = await prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId: link.id, step: HTML_STEP } } });
   if (row && RUNNING.includes(row.status)) throw new ConflictError('The HTML email is being made. Wait for it, or press Stop on the Proposal tab.');
   const route = await routeFor(link.userId, 'proposalHtml', { site: given.site, via: given.via, keyId: given.keyId });
@@ -1273,7 +1323,7 @@ export async function startHtmlRun(link: LinkRow, question: string, inputs: Reco
   }
   if (route.via === 'tab') {
     await prisma.upworkAiTask.create({
-      data: { id: runId, userId: link.userId, jobId: link.jobId, kind: 'proposal', step: HTML_STEP, site: route.site, level: route.level, auto: false, question },
+      data: { id: runId, userId: link.userId, jobId: link.jobId, kind: 'proposal', step: HTML_STEP, site: route.site, level: route.level, auto, question },
     });
     return { task: { id: runId, site: route.site }, done: Promise.resolve() };
   }
@@ -1311,6 +1361,9 @@ export async function proposalTaskAnswer(task: TaskRow, answer: string, model: s
     await reportWorks(task.userId, task.site);
     if (at.step <= 4) {
       await continueRunAll(at.jobUserId, { wait: false }).catch((error: unknown) => logger.error({ err: error, jobUserId: at.jobUserId }, 'Run all could not go on'));
+    }
+    if (at.step === HTML_STEP) {
+      await afterHtml(at.jobUserId).catch((error: unknown) => logger.error({ err: error, jobUserId: at.jobUserId }, 'Run all’s email could not go'));
     }
   }
   return { text };

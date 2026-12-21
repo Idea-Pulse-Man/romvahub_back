@@ -32,6 +32,7 @@ export async function rereadJobs(limit = BATCH): Promise<number> {
       clientCompany: true,
       clientHistory: true,
       clientReviewText: true,
+      freelancerReviewText: true,
       rulesVersion: true,
       rulesFacts: true,
     },
@@ -43,6 +44,7 @@ export async function rereadJobs(limit = BATCH): Promise<number> {
       // What the job has is kept as it is; the rules read the company from the description.
       history: row.clientHistory,
       reviewsText: row.clientReviewText,
+      freelancerReviews: row.freelancerReviewText,
     });
     const { data } = newerRules(row, read);
     const written = await prisma.upworkJob.update({

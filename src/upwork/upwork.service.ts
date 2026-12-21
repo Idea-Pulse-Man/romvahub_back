@@ -141,7 +141,7 @@ export function clientPeople(row: { clientName: string | null; clientNames: stri
  * have it too.
  */
 export function clientCompany(
-  row: { description: string; clientCompany: string | null; clientWebsite?: string | null; title?: string | null },
+  row: { description: string; clientCompany: string | null; clientWebsite?: string | null; title?: string | null; clientHistory?: string | null },
   found: { company: string | null; website: string | null; sure: boolean; mode: string } | null,
 ) {
   const typed = found?.mode === 'manual' ? found : null;
@@ -149,7 +149,8 @@ export function clientCompany(
   const own = realCompany(row.clientCompany, row.title);
   // Typed on the Client card: that website ("" = none, not the one found).
   const cleared = row.clientWebsite === '';
-  const site = domainOf(row.clientWebsite) || (cleared ? null : ownWebsite(row.description, own, row.title));
+  // 12-21: the client's own past job titles name their site too ("Website updates - theresortscollection.com").
+  const site = domainOf(row.clientWebsite) || (cleared ? null : ownWebsite(row.description, own, row.title, row.clientHistory));
   return {
     company:
       typed?.company || own || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,

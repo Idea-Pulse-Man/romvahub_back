@@ -6,6 +6,7 @@ import { providers, type SearchLevel, type Turn } from '../src/ai/web-search/ind
 import { web } from '../src/upwork/contact-sources.js';
 import { findWithoutAi, quickFind } from '../src/upwork/linkedin.service.js';
 import { missedFacts } from '../src/upwork/study.js';
+import { RULES_VERSION } from '../src/upwork/client-rules.js';
 import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
 import { EMPTY_CONTACT, linkedinUrl, samePhone, withAll } from '../src/upwork/contact-text.js';
 import { linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, questionData } from '../src/upwork/questions.js';
@@ -420,7 +421,11 @@ describe('the quick find', () => {
     it('betaU’s quick find found nobody: no second search by itself; Find people clicked asks with the kept reviews', async () => {
       await user.agent.put('/api/upwork/me').send({ preferredAi: 'chatgpt' }).expect(200);
       // Reviews that name nobody: romva's rules read no one either (PLAN.md §3 B).
-      const quiet = { ...context, reviews: context.reviews.replace('Working with Anna was great.', 'Great work.') };
+      const quiet = {
+        ...context,
+        reviews: context.reviews.replace('Working with Anna was great.', 'Great work.'),
+        freelancerReviews: context.freelancerReviews.replace('Working with Anna was great.', 'Great work.'),
+      };
       const sent = rich({ context: quiet, quickFind: { site: 'gemini', answer: JSON.stringify({ client_name: null, people: [] }) } });
       const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
       const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
@@ -516,7 +521,7 @@ describe('the study log', () => {
     expect(first.headers['content-disposition']).toMatch(/attachment; filename="betaU-study-\d{4}-\d\d-\d\d\.json"/);
     expect(first.body).toMatchObject({ kind: 'betaU study log', count: 1 });
     // romva's rules read the company ("Apps Built With AI builds apps", PLAN.md §3 B): only the name is missed.
-    expect(first.body.cases[0]).toMatchObject({ betaUVersion: '1.4.0', rulesVersion: 1, foundBy: 'Gemini', missed: ['name'] });
+    expect(first.body.cases[0]).toMatchObject({ betaUVersion: '1.4.0', rulesVersion: RULES_VERSION, foundBy: 'Gemini', missed: ['name'] });
     expect(first.body.cases[0].parts.map((part: { fact: string }) => part.fact)).toEqual(['name']);
     expect(first.body.cases[0]).not.toHaveProperty('description');
     expect((await admin.agent.get('/api/upwork/study/download').expect(200)).body.count).toBe(0);

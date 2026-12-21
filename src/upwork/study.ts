@@ -92,6 +92,7 @@ type StudyJob = Pick<JobRow, 'title' | 'description' | 'clientName' | 'clientCom
   clientAbout?: string | null;
   clientReviewText?: string | null;
   freelancerReviewText?: string | null;
+  clientHistory?: string | null;
 };
 
 /** Which basic facts the rules missed though the job's text has them, each with its part. Empty: nothing to learn. */
@@ -110,7 +111,7 @@ export function missedFacts(job: StudyJob, answer: PeopleAnswer): { missed: stri
   const rules: StudyRules = {
     clientName: job.clientName,
     clientCompany: job.clientCompany,
-    website: ownWebsite(job.description, job.clientCompany, job.title),
+    website: ownWebsite(job.description, job.clientCompany, job.title, [job.clientHistory, job.freelancerReviewText].filter(Boolean).join('\n\n')),
   };
   const missed: string[] = [];
   const parts: StudyPart[] = [];

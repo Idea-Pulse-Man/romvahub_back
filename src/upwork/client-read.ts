@@ -20,6 +20,7 @@ export function readInput(job: UpworkJobInput): ClientRead {
     history: job.context?.history,
     historyItems: job.context?.historyItems,
     reviewsText: job.context?.reviews,
+    freelancerReviews: job.context?.freelancerReviews,
     names,
   });
 }

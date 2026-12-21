@@ -148,7 +148,11 @@ describe('Apply and the AI’s HTML', () => {
     const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
     await noGap(box.id);
     expect(box.warmup).toMatchObject({ day: 1, limit: 10, sent: 0 });
+    // Off by default (2026-12-21): the style picked is the style sent.
     let email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/style`).send({ style: 'web-landing' }).expect(200)).body;
+    expect(email.inboxFirst).toMatchObject({ on: false, designed: true, html: null });
+    await user.agent.put('/api/upwork/me/mail').send({ firstPlain: true }).expect(200);
+    email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/style`).send({ style: 'web-landing' }).expect(200)).body;
     expect(email.inboxFirst).toMatchObject({ on: true, designed: true });
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200);
     expect(sent[0]!.html).toBe(email.inboxFirst.html);

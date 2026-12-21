@@ -85,7 +85,7 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
     defaultStyle: row?.mailStyleDefault || DEFAULT_STYLE,
     lastMailboxId: row?.lastMailboxId ?? null,
     dailyLimit: row?.mailDailyLimit ?? 50,
-    firstPlain: row?.mailFirstPlain ?? true,
+    firstPlain: row?.mailFirstPlain ?? false,
     workHours: row?.mailWorkHours ?? true,
   };
 }

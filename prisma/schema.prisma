@@ -1028,8 +1028,8 @@ model UpworkUserSettings {
   mailStyleDefault    String?
   /// Compose (PLAN.md §4 phase 2): emails a mailbox sends a day at most.
   mailDailyLimit      Int          @default(50)
-  /// Inbox first (PLAN.md §6): Apply sends a website-look email as a plain letter.
-  mailFirstPlain      Boolean      @default(true)
+  /// Inbox first (PLAN.md §6): Apply sends a website-look email as a plain letter. Off since 2026-12-21: the style picked is the style sent.
+  mailFirstPlain      Boolean      @default(false)
   /// Compose sends in the reader's working hours (8–17, Monday to Friday, PLAN.md §6).
   mailWorkHours       Boolean      @default(true)
   lastMailboxId       String?      @db.Uuid

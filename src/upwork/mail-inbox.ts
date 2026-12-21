@@ -98,6 +98,64 @@ export async function checkWarmup(box: { id: string; address: string; warmupFrom
   );
 }
 
+// ------------------------------------------------------------------ the gap between two emails (PLAN.md §7)
+
+export interface SendGap {
+  sendGapMinutes: number;
+  sendGapRandom: boolean;
+}
+
+const MINUTE = 60_000;
+
+/** The gap before the next email, in ms: the mailbox's minutes, ±1 minute at random when it says so (0: none). */
+export function gapMs(box: SendGap, random: () => number = Math.random): number {
+  const base = Math.max(0, box.sendGapMinutes) * MINUTE;
+  if (!base || !box.sendGapRandom) return base;
+  return Math.max(30_000, Math.round(base - MINUTE + random() * 2 * MINUTE));
+}
+
+/** The shortest gap the mailbox allows (the gap, or the gap less 1 minute when random). */
+export function gapFloorMs(box: SendGap): number {
+  const base = Math.max(0, box.sendGapMinutes) * MINUTE;
+  return box.sendGapRandom && base ? Math.max(30_000, base - MINUTE) : base;
+}
+
+/** When the mailbox's last email went (any kind), or null. */
+export async function lastSentAt(mailboxId: string): Promise<Date | null> {
+  const row = await prisma.upworkMailSent.findFirst({ where: { mailboxId }, orderBy: { sentAt: 'desc' }, select: { sentAt: true } });
+  return row?.sentAt ?? null;
+}
+
+/**
+ * When the mailbox's next email may go: the newest email sent or waiting, plus the gap; `now` when that time has
+ * passed (or the mailbox has no gap and nothing waits).
+ */
+export async function nextSlot(box: SendGap & { id: string }, now = new Date()): Promise<Date> {
+  const [sent, waiting] = await Promise.all([
+    lastSentAt(box.id),
+    prisma.upworkMailQueue.findFirst({ where: { mailboxId: box.id, status: { in: ['waiting', 'sending'] } }, orderBy: { sendAfter: 'desc' }, select: { sendAfter: true } }),
+  ]);
+  const newest = Math.max(sent?.getTime() ?? 0, waiting?.sendAfter.getTime() ?? 0);
+  if (!newest) return now;
+  // Something waits with no gap: right after it, so the order stays.
+  const slot = newest + (gapMs(box) || (waiting ? 1_000 : 0));
+  return new Date(Math.max(now.getTime(), slot));
+}
+
+/** One send at a time per mailbox (Apply's own send and the queue's), so two never slip past the gap together. */
+const turns = new Map<string, Promise<unknown>>();
+
+export function inMailboxTurn<T>(mailboxId: string, work: () => Promise<T>): Promise<T> {
+  const before = turns.get(mailboxId) ?? Promise.resolve();
+  const mine = before.catch(() => undefined).then(work);
+  const settled = mine.catch(() => undefined);
+  turns.set(mailboxId, settled);
+  void settled.then(() => {
+    if (turns.get(mailboxId) === settled) turns.delete(mailboxId);
+  });
+  return mine;
+}
+
 // ------------------------------------------------------------------ working hours
 
 /** A country's main time zone (Upwork's country names). Not listed: no wait. */

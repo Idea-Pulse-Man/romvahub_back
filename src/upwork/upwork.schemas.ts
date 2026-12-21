@@ -455,6 +455,9 @@ export const UpworkMailSettingsSchema = z.object({
 });
 /** A mailbox's warm-up on or off (PLAN.md §6). */
 export const WarmupSchema = z.object({ on: z.boolean() });
+
+/** PLAN.md §7: the gap between two emails of a mailbox (minutes, 0 = none) and ±1 minute at random. */
+export const SendGapSchema = z.object({ minutes: z.number().int().min(0).max(120).optional(), random: z.boolean().optional() });
 export const NoMoreEmailSchema = z.object({ email: z.string().trim().min(3).max(200) });
 export const MailStyleSchema = z.object({ name: z.string().trim().max(80), html: z.string().min(1).max(STYLE_MAX) });
 export const MailStyleChangeSchema = z.object({ name: z.string().trim().max(80).optional(), html: z.string().min(1).max(STYLE_MAX).optional() });

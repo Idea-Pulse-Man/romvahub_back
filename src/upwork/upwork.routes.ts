@@ -33,6 +33,7 @@ import {
   AddBrowserMailboxSchema,
   MailboxParamsSchema,
   WarmupSchema,
+  SendGapSchema,
   MailTaskParamsSchema,
   MailTaskFailedSchema,
   OutlookConnectSchema,
@@ -569,6 +570,12 @@ upworkRouter.post('/jobs/:id/proposal/apply', validate({ params: UpworkJobIdPara
   res.json(await proposalMail.applyByEmail(actor(req), valid.params.id, valid.body));
 });
 
+/** PLAN.md §7: the job's emails waiting for their mailbox's gap (and failed ones there) are dropped. */
+upworkRouter.delete('/jobs/:id/proposal/queue', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await proposalMail.cancelQueued(actor(req), valid.params.id));
+});
+
 upworkRouter.post(
   '/jobs/:id/proposal/:step/generate',
   validate({ params: ProposalStepParamsSchema, body: GenerateStepSchema }),
@@ -693,6 +700,12 @@ upworkRouter.put('/me/mailboxes/:mailboxId/default', validate({ params: MailboxP
 upworkRouter.put('/me/mailboxes/:mailboxId/warmup', validate({ params: MailboxParamsSchema, body: WarmupSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof WarmupSchema>, z.infer<typeof MailboxParamsSchema>>;
   res.json({ mailboxes: await mailboxes.setWarmup(actor(req).id, valid.params.mailboxId, valid.body.on) });
+});
+
+/** The gap between two emails of this mailbox (PLAN.md §7). */
+upworkRouter.put('/me/mailboxes/:mailboxId/gap', validate({ params: MailboxParamsSchema, body: SendGapSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof SendGapSchema>, z.infer<typeof MailboxParamsSchema>>;
+  res.json({ mailboxes: await mailboxes.setSendGap(actor(req).id, valid.params.mailboxId, valid.body) });
 });
 
 /** The mailbox's domain: SPF, DKIM, DMARC, MX (PLAN.md §6). */

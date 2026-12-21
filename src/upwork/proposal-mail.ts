@@ -44,7 +44,7 @@ import { DESIGN_SPLIT, hasEmail } from './proposal-text.js';
 import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, type MailboxView } from './upwork-mailboxes.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
-import { checkWarmup, threadOf } from './mail-inbox.js';
+import { checkWarmup, inMailboxTurn, nextSlot, threadOf } from './mail-inbox.js';
 import type { RouteInput } from './methods.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
 
@@ -310,6 +310,22 @@ export interface EmailView {
    * page hands a `waiting` one to betaU, and watches it until it is sent or failed.
    */
   mailTask: MailTaskView | null;
+  /**
+   * PLAN.md §7: the job's emails waiting for their mailbox's gap (`waiting`, `sending`), or that failed there
+   * (`failed`, with why). A sent one leaves the list.
+   */
+  queued: QueuedMail[];
+}
+
+export interface QueuedMail {
+  id: string;
+  kind: SentKind;
+  status: 'waiting' | 'sending' | 'failed';
+  /** When it goes (waiting), or went wrong. */
+  at: string;
+  from: string;
+  to: string;
+  message: string | null;
 }
 
 const RUNNING = ['waiting', 'working'];
@@ -341,7 +357,7 @@ type SentRow = Awaited<ReturnType<typeof prisma.upworkMailSent.findMany>>[number
 
 const reSubject = (subject: string) => (/^re:/i.test(subject.trim()) ? subject.trim() : `Re: ${subject.trim()}`);
 
-function followUpOf(link: ProposalLink, sentRows: SentRow[], mailboxes: MailboxView[], blocked: string[], mailTask: MailTaskView | null): FollowUpView | null {
+function followUpOf(link: ProposalLink, sentRows: SentRow[], mailboxes: MailboxView[], blocked: string[], mailTask: MailTaskView | null, queued: QueuedMail[]): FollowUpView | null {
   const bid = sentRows.find((row) => row.kind !== 'followup');
   if (!bid) return null;
   const box = mailboxes.find((one) => one.id === bid.mailboxId) ?? null;
@@ -355,7 +371,9 @@ function followUpOf(link: ProposalLink, sentRows: SentRow[], mailboxes: MailboxV
       ? 'Everyone the proposal went to is marked “No more emails”.'
       : mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')
         ? `betaU is sending an email from ${browserName(mailTask.provider)} in your browser.`
-        : null;
+        : queued.some((one) => one.kind === 'followup' && one.status !== 'failed')
+          ? 'A follow-up is queued: it goes when the mailbox’s gap has passed.'
+          : null;
   return {
     threaded: box ? box.kind !== 'browser' : false,
     withDesign: bid.heldDesign,
@@ -404,14 +422,24 @@ function styleDesigned(style: StyleView): boolean {
 async function emailView(link: ProposalLink, actorId: string, from: string | null = null, toGiven: string[] | null = null): Promise<EmailView> {
   const mine = link.userId === actorId;
   await expireMailTasks(link.userId);
-  const [proposal, settings, row, sentRows, mailTask] = await Promise.all([
+  const [proposal, settings, row, sentRows, mailTask, queueRows] = await Promise.all([
     proposalView(link, actorId),
     mailSettings(link.userId),
     htmlRowOf(link),
     prisma.upworkMailSent.findMany({ where: { jobUserId: link.id }, orderBy: { sentAt: 'desc' }, take: 10 }),
     latestMailTask(link.id),
+    prisma.upworkMailQueue.findMany({ where: { jobUserId: link.id, status: { not: 'sent' } }, orderBy: { sendAfter: 'asc' }, take: 10 }),
   ]);
   const mailboxes = mine ? await listMailboxes(link.userId) : [];
+  const queued: QueuedMail[] = queueRows.map((one) => ({
+    id: one.id,
+    kind: one.kind === 'followup' ? 'followup' : 'proposal',
+    status: one.status === 'failed' ? 'failed' : one.status === 'sending' ? 'sending' : 'waiting',
+    at: one.sendAfter.toISOString(),
+    from: mailboxes.find((box) => box.id === one.mailboxId)?.address ?? '',
+    to: one.toEmail,
+    message: one.message,
+  }));
   const sender = from ?? (mailboxes.find((box) => box.id === settings.lastMailboxId) ?? mailboxes[0])?.address ?? null;
   const { by, style, brand, prompt, choice, cards, pending, parts } = await designOf(link, proposal, settings, sender);
   const savedHash = row?.inputs && typeof row.inputs === 'object' && !Array.isArray(row.inputs) ? (row.inputs as Record<string, unknown>)['html'] : null;
@@ -473,6 +501,8 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   if (mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')) {
     problems.push(`betaU is sending this email from ${browserName(mailTask.provider)} in your browser.`);
   }
+  // PLAN.md §7: one waiting for its mailbox's gap (a second click would send it twice).
+  if (queued.some((one) => one.kind === 'proposal' && one.status !== 'failed')) problems.push('Queued: it goes when the mailbox’s gap has passed.');
 
   const known = shown
     ? [shown.letter, shown.subject, shown.bidder, shown.bidderCountry, shown.client, shown.clientLocation, brand.name, brand.website, ...cards.flatMap((card) => [card.title, card.caption, card.description])]
@@ -524,8 +554,9 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
       bidderName: sent.bidderName,
       bidderCountry: sent.bidderCountry,
     })),
-    followUp: mine ? followUpOf(link, sentRows, mailboxes, settings.noMoreEmails, mailTask) : null,
+    followUp: mine ? followUpOf(link, sentRows, mailboxes, settings.noMoreEmails, mailTask, queued) : null,
     mailTask,
+    queued,
   };
 }
 
@@ -726,8 +757,53 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
     await startMailTask({ userId: link.userId, jobUserId: link.id, mailbox: box, to: now.to.join(','), subject: now.subject, html, text: now.text, heldDesign });
     return;
   }
-  const sent = await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject: now.subject, html, text: now.text, unsubscribe: true });
-  await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: now.subject, messageId: sent.messageId, threadId: sent.threadId, heldDesign });
+  const subject = now.subject;
+  const text = now.text;
+  await sendOrQueue(link, box, 'proposal', { to, subject, html, text, fromName: link.proposalBidderName, heldDesign }, async () => {
+    const sent = await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text, unsubscribe: true });
+    await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject, messageId: sent.messageId, threadId: sent.threadId, heldDesign });
+  });
+}
+
+/**
+ * PLAN.md §7: sends now when the mailbox's gap has passed and nothing waits; else the email waits in the queue
+ * with its time, and the server sends it then (mail-compose.ts sendDue).
+ */
+async function sendOrQueue(
+  link: ProposalLink,
+  box: { id: string; sendGapMinutes: number; sendGapRandom: boolean },
+  kind: SentKind,
+  mail: { to: string; subject: string; html: string; text: string; fromName: string | null; heldDesign?: boolean },
+  sendNowWork: () => Promise<void>,
+): Promise<void> {
+  await inMailboxTurn(box.id, async () => {
+    // An earlier one of this kind that failed in the queue: this click replaces it.
+    await prisma.upworkMailQueue.deleteMany({ where: { jobUserId: link.id, kind, status: 'failed' } });
+    const slot = await nextSlot(box);
+    if (slot.getTime() <= Date.now() + 1_000) return sendNowWork();
+    await prisma.upworkMailQueue.create({
+      data: {
+        userId: link.userId,
+        jobUserId: link.id,
+        kind,
+        mailboxId: box.id,
+        toEmail: mail.to,
+        fromName: mail.fromName,
+        subject: mail.subject,
+        html: mail.html,
+        text: mail.text,
+        heldDesign: mail.heldDesign ?? false,
+        sendAfter: slot,
+      },
+    });
+  });
+}
+
+/** PLAN.md §7: the job's emails waiting in the queue (and failed ones there) are dropped. */
+export async function cancelQueued(actor: UpworkActor, id: string): Promise<EmailView> {
+  const link = await ownLink(actor, id);
+  await prisma.upworkMailQueue.deleteMany({ where: { jobUserId: link.id, status: { in: ['waiting', 'failed'] } } });
+  return emailView(await ownLink(actor, id), actor.id);
 }
 
 /** The follow-up's text, as typed (or as the AI wrote it); empty: none. */
@@ -806,10 +882,13 @@ export async function sendFollowUp(actor: UpworkActor, id: string, text: string 
     await startMailTask({ userId: fresh.userId, jobUserId: fresh.id, mailbox: box, to: follow.to.join(','), subject: follow.subject, html, text: plain, kind: 'followup' });
   } else {
     const to = follow.to.join(', ');
-    // A real reply (PLAN.md §6): In-Reply-To/References to the emails before, Gmail's thread.
-    const reply = await threadOf(fresh.id, follow.to);
-    const sent = await sendFrom(fresh.userId, box.id, { fromName: follow.bidderName, to, subject: follow.subject, html, text: plain, unsubscribe: true, reply });
-    await recordSent(fresh.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: follow.subject, messageId: sent.messageId, threadId: sent.threadId, kind: 'followup' });
+    // PLAN.md §7: waits for the mailbox's gap; its reply headers are read when it goes.
+    await sendOrQueue(fresh, box, 'followup', { to, subject: follow.subject, html, text: plain, fromName: follow.bidderName }, async () => {
+      // A real reply (PLAN.md §6): In-Reply-To/References to the emails before, Gmail's thread.
+      const reply = await threadOf(fresh.id, follow.to);
+      const sent = await sendFrom(fresh.userId, box.id, { fromName: follow.bidderName, to, subject: follow.subject, html, text: plain, unsubscribe: true, reply });
+      await recordSent(fresh.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject: follow.subject, messageId: sent.messageId, threadId: sent.threadId, kind: 'followup' });
+    });
   }
   return emailView(await ownLink(actor, id), actor.id);
 }

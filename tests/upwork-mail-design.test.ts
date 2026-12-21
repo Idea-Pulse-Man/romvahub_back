@@ -162,8 +162,10 @@ describe('free design, hand edit, brands and Compose', () => {
     await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 3000, interval: 30 });
     expect(sent[0]).toMatchObject({ to: 'danny@acme.com', subject: 'Quick hello' });
     expect(sent[0]!.html).toContain('Hi Danny,');
-    // The second waits 60–90 s; at its time it goes, with "there" for no name.
+    // The second waits for the mailbox's gap (PLAN.md §7: 5 min); at its time it goes, with "there" for no name.
     await sendDue(new Date(Date.now() + 100_000));
+    expect(sent).toHaveLength(1);
+    await sendDue(new Date(Date.now() + 6 * 60_000));
     expect(sent[1]).toMatchObject({ to: 'sophia@acme.com' });
     expect(sent[1]!.text).toContain('Hi there,');
     expect((await user.agent.get(`/api/upwork/mail/drafts/${draft.id}`).expect(200)).body).toMatchObject({ status: 'sent', queue: { sent: 2 } });
@@ -172,7 +174,7 @@ describe('free design, hand edit, brands and Compose', () => {
     await user.agent.put('/api/upwork/me/mail').send({ dailyLimit: 2 }).expect(200);
     const next = (await user.agent.post('/api/upwork/mail/drafts').send({ to: [{ email: 'ali@acme.com' }], subject: 'Hi', text: 'Hi {{name}},\n\nHello.', styleKey: 'us-cold' }).expect(200)).body;
     await user.agent.post(`/api/upwork/mail/drafts/${next.id}/send`).send({ mailboxId: box.id }).expect(200);
-    await sendDue(new Date());
+    await sendDue(new Date(Date.now() + 12 * 60_000));
     expect(sent).toHaveLength(2);
     await vi.waitFor(async () => expect((await user.agent.get(`/api/upwork/mail/drafts/${next.id}`).expect(200)).body.queue.items[0].message).toMatch(/Daily limit \(2\)/), { timeout: 3000, interval: 50 });
   });

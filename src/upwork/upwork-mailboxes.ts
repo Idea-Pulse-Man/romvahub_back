@@ -61,7 +61,14 @@ export interface MailboxView {
   smtpHost: string | null;
   /** Warm-up (PLAN.md §6): day, today's limit, sent in the last 24 hours; null: off. */
   warmup: { day: number; limit: number; done: boolean; sent: number } | null;
+  /** PLAN.md §7: the gap between two emails of this mailbox (minutes; 0: none), ±1 minute at random. */
+  gap: { minutes: number; random: boolean };
+  /** PLAN.md §7: emails waiting for the gap, and when the next one goes. */
+  queue: { waiting: number; next: string | null };
 }
+
+/** The gaps the user picks from (minutes; 0: none). */
+export const SEND_GAPS = [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60] as const;
 
 export interface OutgoingMail {
   from: { name: string | null; address: string };
@@ -160,6 +167,8 @@ const viewOf = (row: MailboxRow): MailboxView => ({
   lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
   smtpHost: row.kind === 'smtp' ? row.smtpHost : null,
   warmup: null,
+  gap: { minutes: row.sendGapMinutes, random: row.sendGapRandom },
+  queue: { waiting: 0, next: null },
 });
 
 const EMAIL = /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;]+$/;
@@ -168,15 +177,33 @@ export const isEmail = (value: string) => EMAIL.test(value.trim());
 /** The user's mailboxes, the ★ one first, then the newest. */
 export async function listMailboxes(userId: string): Promise<MailboxView[]> {
   const rows = await prisma.upworkMailbox.findMany({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] });
-  const warming = rows.filter((row) => row.warmupFrom);
-  if (!warming.length) return rows.map(viewOf);
-  const limit = (await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { mailDailyLimit: true } }))?.mailDailyLimit ?? 50;
+  if (!rows.length) return [];
+  const [settings, waiting] = await Promise.all([
+    rows.some((row) => row.warmupFrom) ? prisma.upworkUserSettings.findUnique({ where: { userId }, select: { mailDailyLimit: true } }) : null,
+    prisma.upworkMailQueue.groupBy({ by: ['mailboxId'], where: { userId, status: { in: ['waiting', 'sending'] } }, _count: { _all: true }, _min: { sendAfter: true } }),
+  ]);
+  const limit = settings?.mailDailyLimit ?? 50;
   return Promise.all(
     rows.map(async (row) => {
       const warm = warmupOf(row.warmupFrom, limit);
-      return { ...viewOf(row), warmup: warm ? { ...warm, sent: (await sentLastDay(row.id)).length } : null };
+      const queue = waiting.find((one) => one.mailboxId === row.id);
+      return {
+        ...viewOf(row),
+        warmup: warm ? { ...warm, sent: (await sentLastDay(row.id)).length } : null,
+        queue: { waiting: queue?._count._all ?? 0, next: queue?._min.sendAfter?.toISOString() ?? null },
+      };
     }),
   );
+}
+
+/** The gap between two emails of one mailbox (PLAN.md §7): minutes (0: none) and ±1 minute at random. */
+export async function setSendGap(userId: string, id: string, input: { minutes?: number | null; random?: boolean | null }): Promise<MailboxView[]> {
+  const row = await ownMailbox(userId, id);
+  const data: { sendGapMinutes?: number; sendGapRandom?: boolean } = {};
+  if (typeof input.minutes === 'number') data.sendGapMinutes = Math.max(0, Math.min(120, Math.round(input.minutes)));
+  if (typeof input.random === 'boolean') data.sendGapRandom = input.random;
+  await prisma.upworkMailbox.update({ where: { id: row.id }, data });
+  return listMailboxes(userId);
 }
 
 /** Warm-up on (from today) or off for one mailbox (PLAN.md §6). */

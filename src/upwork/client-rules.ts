@@ -9,7 +9,7 @@
  * `RULES_VERSION` goes up when the rules change: romva then reads old jobs again with them
  * (`client-reread.ts`), and the study log says which version missed a fact.
  */
-import { historyTitles, realCompany, TOOL_NAMES } from './contact-text.js';
+import { historyTitles, plainWords, realCompany, TOOL_NAMES } from './contact-text.js';
 
 export const RULES_VERSION = 2;
 
@@ -199,7 +199,7 @@ const NOT_COMPANY = new Set(
   godaddy etsy ebay walmart patreon kajabi teachable clickfunnels mailchimp klaviyo ahrefs semrush showit framer thinkific kartra gumroad
   bigcommerce magento squarespace weebly duda hostinger bluehost zoho odoo netsuite oracle sap monday clickup asana jira confluence pipedrive
   keap activecampaign convertkit beehiiv substack salla learnworlds skool cometchat retell vapi lovable replit flutterflow retool sanity
-  contentful strapi ${[...TOOL_NAMES].join(' ')} weglot printful printify recurpay shipstation drupal joomla autocad ringcentral unifi ibm hedera ethereum solana bitcoin binance ecommerce e-commerce`.split(/\s+/),
+  contentful strapi ${[...TOOL_NAMES].join(' ')} weglot printful printify recurpay shipstation drupal joomla autocad ringcentral unifi ibm mckinsey deloitte dhl fedex ups nfl nba fiba pubg fortnite minecraft hedera ethereum solana bitcoin binance ecommerce e-commerce`.split(/\s+/),
 );
 /** Words that open or close a phrase about people or kinds of things, not one company's name ("for Small Business Owners"). */
 const GENERIC_FIRST = new Set(
@@ -530,12 +530,30 @@ const TITLE_GENERIC = new Set(
   accounting tax research translation transcription voice voiceover 3d`.split(/\s+/),
 );
 
+/** Ordinary words people write in capitals in a title ("MUST SPEAK SPANISH", "HIRING"). */
+const SHOUTED = new Set(
+  `about access administration agent application applications apply architecture available background benefits budget build building buyer
+  chat change check competencies complete concept confidentiality consultant conversion create criteria damage deadline deliverables
+  design details developer document documentation doing easy editor editing engagement english exclusive expert facade facts first fixed
+  forms french funnel garage german glass hardware hiring hourly house immediate immediately important improve incident include included
+  initial interview items italian learn level looking maintenance marble matters message monitoring month monthly native needed notifications
+  number online optional other overview owner ownership packaging permanent phase please position private programme project proof proposed
+  quick quickly ready repairs reply reporting required requirements respond responsibilities review routing sales second senior simple
+  skills spanish speak speaker spoken start structure supplier supply support system systems technology these third through timing tools
+  trades training trial updated urgent urgently vision wanted website weekly where which works world write writer writing year`.split(/\s+/),
+);
+/**
+ * A single word of a title or a review written like a name: "LaundryOS", or 5 capitals and more ("SMEDTEC").
+ * Shorter capitals are a term nearly every time ("CCTV", "SMS", "VAT": 12-22, 277 phrases of real posts tried).
+ */
+const nameLike = (word: string) => (/\p{Ll}/u.test(word) ? branded(word) : /^[\p{Lu}\d]{5,}$/u.test(word) && !SHOUTED.has(word.toLowerCase()));
+
 /** A name out of a past job's title or a review that surely is a company: a legal form, a company word, or a brand. */
 function surelyCompany(name: string, sure: 'strong' | 'team'): boolean {
   const list = words(name);
   if (!companyOk(name, 'loose') && !(sure === 'team' && list.length === 1 && companyOk(name, 'strict'))) return false;
-  if (TITLE_GENERIC.has(list.at(-1)!) || TITLE_GENERIC.has(list[0]!)) return false;
-  if (LEGAL_END.test(name) || (list.length >= 2 && ENDS_LIKE_COMPANY.test(name)) || (list.length === 1 && branded(name))) return true;
+  if (TITLE_GENERIC.has(list.at(-1)!) || TITLE_GENERIC.has(list[0]!) || plainWords(name)) return false;
+  if (LEGAL_END.test(name) || (list.length >= 2 && ENDS_LIKE_COMPANY.test(name)) || (list.length === 1 && nameLike(name))) return true;
   return sure === 'team';
 }
 
@@ -561,7 +579,7 @@ function companyInTitles(titles: string[]): string | null {
     // "PimplePlan Social Media Growth", "SMEDTEC Med Dev Blog", "LisoVenture.com Website…": a brand opens it.
     // (A plain word that opens several titles is a topic as often: "Cannabis copywriter", "Recruiting Filipino users".)
     const start = title.match(opening);
-    if (start && branded(start[1]!) && !ASKS_A_WORKER.test(title.slice(start[0].length).split(/:|\s[-–—|]\s/)[0]!)) add(start[1]!, 'strong');
+    if (start && nameLike(start[1]!) && !ASKS_A_WORKER.test(title.slice(start[0].length).split(/:|\s[-–—|]\s/)[0]!)) add(start[1]!, 'strong');
   }
   return [...found].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }

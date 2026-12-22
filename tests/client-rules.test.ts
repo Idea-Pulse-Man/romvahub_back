@@ -110,10 +110,11 @@ describe('client rules: the study log of 12-21', () => {
     expect(companyFromHistory(history)).toBe('OnIndus');
     expect(companyFromHistory(history.replace('Design for OnIndus', 'Logo design'))).toBe('SDR Labs');
     // 12-22: a kind of work, and the tool a title works with, are not the client.
-    for (const title of ['Senior PHP / Laravel Developer for Backend Development', 'ManyChat Expert', 'Instagram funnel - ManyChat', 'QwertyDesk Integration Engineer']) {
+    for (const title of ['Senior PHP / Laravel Developer for Backend Development', 'ManyChat Expert', 'Instagram funnel - ManyChat', 'QwertyDesk Integration Engineer', 'Installer for CCTV', 'HIRING a designer', 'Buyer for Paid Media', 'Help for XQZ']) {
       expect(companyFromHistory(`${title}\nNov 2026`), title).toBeNull();
     }
     expect(companyFromHistory('PimplePlan Social Media Growth\nNov 2026')).toBe('PimplePlan');
+    expect(companyFromHistory('SMEDTEC Med Dev Blog\nNov 2026')).toBe('SMEDTEC');
     expect(companyFromHistory('SquadAgent MVP: AI workflow platform\nNov 2026')).toBe('SquadAgent');
     expect(namesFromReviews(['RJ is a great client with clear instructions.', 'Thanks for everything Jimmy, great boss.'])).toEqual(['RJ', 'Jimmy']);
     expect(namesFromReviews(['Webi Innovation was a great client to work with.', 'It was a pleasure working with Bare International.'])).toEqual([]);

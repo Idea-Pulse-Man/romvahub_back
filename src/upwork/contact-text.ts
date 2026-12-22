@@ -137,10 +137,10 @@ const NOT_A_COMPANY =
   /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?|iphone|ipad|ios|android|macos|mac|windows|linux|web|mobile|desktop)$/i;
 /** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company, "LLM" as rational.is's). */
 const SHORT_FORM =
-  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp|uiux|sre|ats|aso|aem|ceo|cto|cfo|coo|cmo)$/i;
+  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp|uiux|aeo|aov|apd|arpu|bom|cac|capex|opex|cctv|cdn|cissp|cpa|cpc|cpm|crud|dhcp|dmca|ebs|ec2|ehr|emr|eks|esg|f2p|fcm|fmcg|ftp|ga4|gtm|gfx|vfx|ghl|grc|hoa|hsa|hvac|isms|iso|jwt|ltv|mep|mlm|mls|moba|moq|msp|mvc|mvvm|obj|okrs?|ooh|orm|otp|p2p|p&l|pdpl|pkce|pmp|pos|ppe|ppo|pwa|qbo|rbac|rest|rfq|rpa|rpg|rtl|rtk|scada|sdr|bdr|sip|sku|sms|mms|soc ?2|ssr|stl|swot|tms|wms|usb|utm|uae|vat|gst|voip|wcag|wifi|wi-fi|sre|ats|aso|aem|ceo|cto|cfo|coo|cmo)$/i;
 /** Fields and technologies written like a brand, nobody's company (12-22: "DevOps"). */
 const TECH_WORD =
-  /^(?:(?:dev|devsec|sec|ml|llm|ai|fin|rev|data|git|sys|no)ops|(?:fin|ed|prop|health|med|insur|legal|mar|ad|ag|bio|clean|hr)tech|(?:java|type|coffee|app)script|(?:my|no|postgre|t-|pl\/)sql|postgres|graphql|mongodb|dynamodb|mariadb|sqlite|redis|kubernetes|fastapi|laravel|django|node\.?js|next\.?js|react\.?js|vue\.?js|three\.?js|langchain|langgraph|pytorch|tensorflow|opencv|webgl|webrtc|websockets?|oauth|json-?ld|restful|power ?bi|powerpoint|sharepoint|autocad|sketchup|solidworks|appsheet|github|gitlab|chatgpt|e-?learning|e-?books?|e-?commerce|phd|mba|paas|iaas)$/i;
+  /^(?:(?:dev|devsec|sec|ml|llm|ai|fin|rev|data|git|sys|no)ops|(?:fin|ed|prop|health|med|insur|legal|mar|ad|ag|bio|clean|hr)tech|(?:java|type|coffee|app)script|(?:my|no|postgre|t-|pl\/)sql|postgres|graphql|mongodb|dynamodb|mariadb|sqlite|redis|kubernetes|fastapi|laravel|django|node\.?js|next\.?js|react\.?js|vue\.?js|three\.?js|langchain|langgraph|pytorch|tensorflow|opencv|webgl|webrtc|websockets?|oauth|json-?ld|restful|power ?bi|powerpoint|sharepoint|cloudfront|cloudformation|crewai|digitalocean|filemaker|flashlist|jetbrains|onesignal|posthog|powershell|roblox|servicenow|swiftui|syncfusion|tanstack|testflight|youtubers?|terraform|openapi|tailwind(?: ?css)?|jquery|nestjs|vite|numpy|scikit-?learn|labview|matlab|plc|zbrush|cinema ?4d|indesign|lightroom|autocad|sketchup|solidworks|appsheet|github|gitlab|chatgpt|e-?learning|e-?books?|e-?commerce|phd|mba|paas|iaas)$/i;
 /** Tools and sites a post works with, never the client (12-22: "ManyChat"): as `squash` writes them. Only names no small company shares. */
 export const TOOL_NAMES = new Set(
   `manychat chatfuel botpress voiceflow dialogflow landbot tidio zendesk freshdesk freshworks gorgias helpscout livechat tawkto callrail
@@ -152,7 +152,8 @@ export const TOOL_NAMES = new Set(
   lemlist heyreach elevenlabs heygen synthesia midjourney stablediffusion comfyui runwayml capcut davinciresolve aftereffects premierepro
   coreldraw archicad unrealengine quickbooks freshbooks netsuite servicetitan housecallpro buildertrend bamboohr docusign pandadoc calendly
   typeform jotform surveymonkey metamask doordash ubereats airbnb tripadvisor trustpilot linktree onlyfans pinterest snapchat soundcloud
-  tiktok youtube whatsapp linkedin cloudflare godaddy`.split(/\s+/),
+  tiktok youtube whatsapp linkedin cloudflare godaddy lookerstudio googlemerchantcenter merchantcenter gorilladesk veracore shipwise
+  securitybridge`.split(/\s+/),
 );
 /** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
 const COMPANY_SIZE =
@@ -162,14 +163,15 @@ const HEADCOUNT = /^\d[\d,]*(?:\s*[-–]\s*\d[\d,]*)?\+?\s*(?:people|persons?|em
 /** What a piece of work is, as the last word of "Backend Development", "Trading Software", "Web Design Services". */
 const WORK = new Set(
   `development design marketing engineering programming testing software photography videography production editing management
-  security analytics learning media advertising automation integration research writing translation support services agency team devops
+  security analytics learning media advertising localization proofreading transcription accounting bookkeeping recruiting automation integration research writing translation support services agency team devops
   engineer engineers developer developers designer designers`.split(/\s+/),
 );
 /** What the work is about. A name with any other word in it ("Dovetail", "Webi", "LLC") stays a company's. */
 const WORK_FIELD = new Set(
   `backend frontend fullstack back front end full stack web website mobile app apps application software game games desktop platform
   product api cloud data database ai ml machine deep digital online social media content brand branding graphic visual ui ux logo print
-  packaging interior exterior architectural industrial mechanical electrical video audio music photo motion 3d 2d email seo search
+  packaging white label paid marketplace prototype creative healthcare it information native cross game story smart contract landing page
+  pages interior exterior architectural industrial mechanical electrical video audio music photo motion 3d 2d email seo search
   affiliate influencer performance growth marketing sales business lead customer technical custom ecommerce commerce e shopify
   wordpress laravel php python react node javascript java ios android embedded firmware blockchain crypto trading fashion travel food
   devops aws azure gcp senior junior lead
@@ -180,6 +182,19 @@ const kindOfWork = (name: string) => {
   const list = name.toLowerCase().split(/[\s/&-]+/).filter(Boolean);
   return WORK.has(list.at(-1) ?? '') && list.every((word) => WORK.has(word) || WORK_FIELD.has(word));
 };
+/** Trades and endings that may close a company's name, but not one with nothing else in it ("Healthcare IT Solutions"). */
+const TRADE = new Set(
+  `solutions systems technology technologies health medical scientific financial finance legal insurance education construction energy
+  fitness wellness beauty films events networks office logistics manufacturing recreation art studio studios direction all in one powered
+  weekly daily monthly segmented information cleaning landscaping plumbing roofing need new`.split(/\s+/),
+);
+/** Only everyday words of work and trade, no word of its own: too little to be a company when read out of a past job's title. */
+export const plainWords = (name: string): boolean =>
+  name
+    .toLowerCase()
+    .split(/[\s/&-]+/)
+    .filter(Boolean)
+    .every((word) => WORK.has(word) || WORK_FIELD.has(word) || TRADE.has(word) || LEGAL_FORM.test(word));
 /** Words of a task, not of a company's name ("Compact Wearable Product Prototype"). */
 const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|engineer|freelancer|expert|redesign|fix|help|build|setup)\b/i;
 
@@ -194,7 +209,8 @@ export function realCompany(company: string | null | undefined, title?: string |
   const bare = name.replace(/[.!]+$/, '');
   if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || TECH_WORD.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
   const key = squashCompany(name);
-  if (key.length < 2 || TOOL_NAMES.has(key)) return null;
+  // "Pty Ltd", "LLC": a legal form alone.
+  if (key.length < 2 || TOOL_NAMES.has(key) || bare.split(/\s+/).every((word) => LEGAL_FORM.test(word))) return null;
   if (title) {
     if (squash(title) === key) return null;
     const parts = title.split(/\s+[—–-]\s+|\s*[:|()]\s*/).map(squash);

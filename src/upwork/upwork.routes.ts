@@ -1,6 +1,8 @@
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { requireArea, requireAuth } from '../auth/require-auth.js';
+import { requireArea, requireAuth, requireSuperAdmin } from '../auth/require-auth.js';
 import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../http/errors.js';
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import {
@@ -94,6 +96,8 @@ import {
   ClientInfoSchema,
   UpworkTokenIdParamsSchema,
   WatchBeatSchema,
+  BetaULogsSchema,
+  BetaULogFileQuerySchema,
   type CreateUpworkTokenInput,
   type DeleteUpworkJobsInput,
   type FindAllContactsInput,
@@ -110,6 +114,8 @@ import {
   type UpworkJobInput,
   type UpworkDashboardQuery,
   type WatchBeatInput,
+  type BetaULogsInput,
+  type BetaULogFileQuery,
 } from './upwork.schemas.js';
 import * as upwork from './upwork.service.js';
 import * as tokens from './upwork-tokens.js';
@@ -121,6 +127,7 @@ import { askedAbout, noteAsked, quickFindQuestion, quickFindRun, startQuickFindR
 import { tokenLimits } from './token-limits.js';
 import multer from 'multer';
 import * as builds from './betau-builds.js';
+import { logFile, logUsers, saveLogs } from './betau-logs.js';
 import { knowsNobody, knownOnlyByCountry, withRules } from './client-read.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
@@ -218,6 +225,8 @@ import { requirePage } from '../auth/pages.js';
  *   GET    /users          (Upwork Admin) the users to filter by
  *   GET    /token          with an Upwork token (betaU): whose it is, until when it works, the newest betaU on romva
  *   GET    /betau          the newest betaU on romva; GET /betau/download: it, as this user's own copy (a zip)
+ *   POST   /betau-logs     (betaU 3.1.0+) { install, entries } lines of its log, kept 30 days
+ *   GET    /betau-logs     (Super Admin) who has lines; GET /betau-logs/download?user=&days=: them, as a text file
  *   POST   /betau          (Upwork Admin) a betaU .zip (multipart `zip`): only its own files are kept
  *   GET    /tokens         (Upwork Admin) every Upwork token
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
@@ -1166,6 +1175,26 @@ upworkRouter.post('/betau', requireArea('upwork', 'admin'), betaUUpload.single('
   const file = (req as typeof req & { file?: Express.Multer.File }).file;
   if (!file) throw new BadRequestError('Choose the betaU .zip file.');
   res.status(201).json(await builds.uploadBuild(actor(req).id, file.buffer));
+});
+
+// ------------------------------------------------------------------ betaU's logs (2026-12-22; read by the Super Admin only)
+
+upworkRouter.post('/betau-logs', validate({ body: BetaULogsSchema }), async (req, res) => {
+  const body = (req as ValidatedRequest<BetaULogsInput>).valid.body;
+  if (!req.user?.upworkTokenId) throw new BadRequestError('Only betaU (with an Upwork token) sends its log.');
+  res.json({ saved: await saveLogs({ id: req.user.id, tokenId: req.user.upworkTokenId }, betaUVersion(req), body) });
+});
+
+upworkRouter.get('/betau-logs', requireSuperAdmin, async (_req, res) => {
+  res.json(await logUsers());
+});
+
+/** `user` left out: every user; `days` 1–30 (7). Written a piece at a time: a month can be large. */
+upworkRouter.get('/betau-logs/download', requireSuperAdmin, validate({ query: BetaULogFileQuerySchema }), async (req, res) => {
+  const { user, days } = (req as ValidatedRequest<unknown, unknown, BetaULogFileQuery>).valid.query;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.setHeader('content-disposition', `attachment; filename="betaU-logs-${new Date().toISOString().slice(0, 10)}.txt"`);
+  await pipeline(Readable.from(logFile({ ...(user ? { userId: user } : {}), days })), res);
 });
 
 upworkRouter.get('/tokens', requireArea('upwork', 'admin'), async (_req, res) => {

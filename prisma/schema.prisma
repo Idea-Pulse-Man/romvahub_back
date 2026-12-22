@@ -200,6 +200,8 @@ model User {
   upworkMailQueue       UpworkMailQueue[]
   /// Every search this user ran and the credits it cost (the admin's Activity page, `upwork/activity.ts`).
   upworkActivity        UpworkActivity[]
+  /// The lines of this user's betaU logs, kept 30 days (`upwork/betau-logs.ts`).
+  upworkBetauLogs       UpworkBetauLog[]
 
   @@map("users")
 }
@@ -952,6 +954,31 @@ model UpworkActivity {
   @@index([userId, jobId])
   @@index([createdAt])
   @@map("upwork_activity")
+}
+
+/// A line of betaU's own log (betaU 3.1.0+, 2026-12-22), kept 30 days; only the Super Admin downloads them.
+model UpworkBetauLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The token it came with (no relation).
+  tokenId   String?  @db.Uuid
+  /// The browser (betaU makes an id once) and the line's number there: a batch sent twice is kept once.
+  install   String   @db.Uuid
+  n         Int
+  version   String?
+  /// When it happened, by that computer's clock.
+  at        DateTime
+  /// info, ai, saved, error or mail.
+  kind      String
+  text      String
+  url       String?
+  createdAt DateTime @default(now())
+
+  @@unique([install, n])
+  @@index([userId, at])
+  @@index([createdAt])
+  @@map("upwork_betau_logs")
 }
 
 /// How often an Upwork method ran on an API key in a month (My profile → Keys: "used by"),

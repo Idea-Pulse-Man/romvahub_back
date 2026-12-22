@@ -11,6 +11,7 @@ import { startTelegramBot } from './telegram/link.js';
 import { startUpworkTrash } from './upwork/trash.js';
 import { startClientReread } from './upwork/client-reread.js';
 import { startWatchCheck } from './upwork/watch.js';
+import { startBetaULogCleanup } from './upwork/betau-logs.js';
 import { startUpworkAlerts } from './telegram/upwork-alerts.js';
 import { startQuickFind } from './upwork/linkedin.service.js';
 import { startClientRelink } from './upwork/clients.js';
@@ -43,6 +44,8 @@ const server = app.listen(env.PORT, () => {
   startUpworkTrash();
   // betaU watches with no word for 15 minutes: "betaU stopped" (Telegram).
   startWatchCheck();
+  // betaU's log lines older than 30 days are deleted.
+  startBetaULogCleanup();
   // Every minute: "new jobs" from the betaU watches, one line every 5 minutes at most.
   startUpworkAlerts();
   // Each job a user saves: the people known without AI, then a quick (light) AI search.

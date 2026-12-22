@@ -323,6 +323,30 @@ export const WatchBeatSchema = z.object({
   byUser: z.boolean().optional(),
 });
 
+/** betaU 3.1.0+: lines of its log (long ones are cut when saved, never refused). */
+export const BetaULogsSchema = z.object({
+  install: z.uuid(),
+  entries: z
+    .array(
+      z.object({
+        n: z.number().int().min(1).max(2_147_483_647),
+        // 2020 to 2100: a time PostgreSQL and a Date can hold.
+        at: z.number().int().min(1_577_836_800_000).max(4_102_444_800_000),
+        kind: z.string(),
+        text: z.string(),
+        url: z.string().nullish(),
+      }),
+    )
+    .min(1)
+    .max(300),
+});
+
+/** The Super Admin's download of betaU logs. */
+export const BetaULogFileQuerySchema = z.object({
+  user: z.uuid().optional(),
+  days: z.coerce.number().int().min(1).max(30).default(7),
+});
+
 /** Upwork → My profile. */
 export const MyUpworkSchema = z.object({
   preferredAi: z.enum(AI_SITE_VALUES).nullable().optional(),
@@ -632,6 +656,8 @@ export type PersonContactInput = z.infer<typeof PersonContactSchema>;
 export type PersonCardInput = z.infer<typeof PersonCardSchema>;
 export type FindCardContactInput = z.infer<typeof FindCardContactSchema>;
 export type WatchBeatInput = z.infer<typeof WatchBeatSchema>;
+export type BetaULogsInput = z.infer<typeof BetaULogsSchema>;
+export type BetaULogFileQuery = z.infer<typeof BetaULogFileQuerySchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;
 export type SaveKeyInput = z.infer<typeof SaveKeySchema>;
 export type SaveContactInput = z.infer<typeof SaveContactSchema>;

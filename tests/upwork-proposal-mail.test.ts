@@ -99,6 +99,9 @@ describe('Apply and the AI’s HTML', () => {
     const { mailboxes } = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'murena', address: 'Alex@murena.io', password: 'my pass word' }).expect(200)).body;
     expect(login).toEqual({ host: 'mail.ecloud.global', port: 587, secure: false, user: 'alex@murena.io', pass: 'my pass word' });
     expect(mailboxes).toMatchObject([{ kind: 'smtp', provider: 'murena', address: 'alex@murena.io' }]);
+    mailSenders.smtpCheck = async () => Promise.reject(Object.assign(new Error('535'), { code: 'EAUTH' }));
+    const refused = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'murena', address: 'Alex@murena.io', password: 'abcde-fghij' }).expect(400)).body;
+    expect(JSON.stringify(refused)).toContain('the address or the password was refused. Use the main password');
     expect(imapHostOf({ provider: 'murena', smtpHost: 'mail.ecloud.global' })).toBe('mail.ecloud.global');
     expect(['murena.io', 'e.email', 'gmail.com', 'acme.email'].map((host) => FREE_MAIL.test(host))).toEqual([true, true, true, false]);
   });

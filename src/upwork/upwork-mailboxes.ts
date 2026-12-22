@@ -341,7 +341,8 @@ const HINTS: Record<string, string> = {
   yahoo: 'Yahoo: Account security → Generate app password.',
   icloud: 'iCloud: appleid.apple.com → Sign-In and Security → App-Specific Passwords.',
   zoho: 'Zoho: an app-specific password when 2-factor sign-in is on.',
-  murena: 'Murena: your full address (you@murena.io or you@e.email) and your Murena password. With two-factor sign-in on, try an app password from murena.io → Settings → Security.',
+  // Murena's mail server takes the account's main password only, with two-factor sign-in on too (2026-12-22).
+  murena: 'Use the main password you sign in to murena.io with, also when two-factor sign-in is on. Murena’s mail does not take its app passwords.',
   other: 'Check the server, the port and the password.',
 };
 
@@ -372,7 +373,7 @@ export async function addSmtpMailbox(
   try {
     await mailSenders.smtpCheck({ host, port, secure, user: address, pass });
   } catch (error) {
-    throw new BadRequestError(`${PROVIDER_NAMES[input.provider] ?? 'The server'}: ${smtpReason(error)}. ${HINTS[input.provider] ?? ''}`.trim());
+    throw new BadRequestError(`${PROVIDER_NAMES[input.provider] ?? 'The server'}: ${input.provider === 'murena' ? smtpReason(error).replace('app password', 'password') : smtpReason(error)}. ${HINTS[input.provider] ?? ''}`.trim());
   }
   const any = await prisma.upworkMailbox.count({ where: { userId } });
   const data = { provider: input.provider, smtpHost: host, smtpPort: port, smtpSecure: secure, secret: encryptSecret(pass), lastError: null };

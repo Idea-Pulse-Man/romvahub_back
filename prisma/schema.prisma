@@ -207,7 +207,7 @@ model User {
 }
 
 /// A mailbox an Upwork user sends proposals from (2026-12-17, PLAN.md §1 part D): an app password (SMTP:
-/// Gmail, Yahoo, iCloud, Zoho or another server) or Outlook (the Microsoft sign-in, Mail.Send). The
+/// Gmail, Yahoo, iCloud, Zoho, Murena or another server) or Outlook (the Microsoft sign-in, Mail.Send). The
 /// password or refresh token is encrypted (`crypto/secret-box.ts`).
 model UpworkMailbox {
   id               String           @id @default(uuid()) @db.Uuid
@@ -216,7 +216,7 @@ model UpworkMailbox {
   /// `smtp` (an app password), `outlook` (Microsoft Graph) or `browser` (betaU sends from the mail signed in in the
   /// browser, phase 3: no secret).
   kind             String
-  /// gmail, yahoo, icloud, zoho, other (smtp); outlook; or, for `browser`, gmail, outlook (outlook.live.com) or
+  /// gmail, yahoo, icloud, zoho, murena, other (smtp); outlook; or, for `browser`, gmail, outlook (outlook.live.com) or
   /// office (Outlook for work or school, outlook.office.com).
   provider         String
   address          String

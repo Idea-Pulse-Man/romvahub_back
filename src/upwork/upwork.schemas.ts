@@ -461,7 +461,7 @@ export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(8
 // Proposal emails (PLAN.md §1 phase 2, 2026-12-17).
 /** An app-password mailbox: a known service, or another server (host, port, TLS). */
 export const AddMailboxSchema = z.object({
-  provider: z.enum(['gmail', 'yahoo', 'icloud', 'zoho', 'other']),
+  provider: z.enum(['gmail', 'yahoo', 'icloud', 'zoho', 'murena', 'other']),
   address: z.string().trim().min(3).max(200),
   password: z.string().min(1).max(300),
   host: z.string().trim().max(200).nullish(),

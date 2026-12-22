@@ -2,7 +2,7 @@
  * The mailboxes an Upwork user sends proposal emails from (PLAN.md §1 part D, 2026-12-17), on My profile → Mail
  * or from the Proposal tab's Apply ▾:
  *
- *   - **App password** (SMTP): Gmail, Yahoo, iCloud, Zoho, or another server (host and port). The login is
+ *   - **App password** (SMTP): Gmail, Yahoo, iCloud, Zoho, Murena, or another server (host and port). The login is
  *     checked before the mailbox is saved, so a wrong password shows at once, not at Apply.
  *   - **Outlook**: the Microsoft sign-in romva already has for the Profiles' Outlook (the same app and redirect),
  *     with the Mail.Send permission. Graph sends the email under the account's own name.
@@ -33,15 +33,18 @@ export const SMTP_PROVIDERS = {
   yahoo: { name: 'Yahoo', host: 'smtp.mail.yahoo.com', port: 465, secure: true },
   icloud: { name: 'iCloud', host: 'smtp.mail.me.com', port: 587, secure: false },
   zoho: { name: 'Zoho', host: 'smtp.zoho.com', port: 465, secure: true },
+  // 2026-12-22: @murena.io and @e.email; the full address signs in, 587 with STARTTLS (465 does not answer).
+  murena: { name: 'Murena', host: 'mail.ecloud.global', port: 587, secure: false },
 } as const;
 export type SmtpProvider = keyof typeof SMTP_PROVIDERS | 'other';
-export const SMTP_PROVIDER_VALUES = ['gmail', 'yahoo', 'icloud', 'zoho', 'other'] as const;
+export const SMTP_PROVIDER_VALUES = ['gmail', 'yahoo', 'icloud', 'zoho', 'murena', 'other'] as const;
 
 const PROVIDER_NAMES: Record<string, string> = {
   gmail: 'Gmail',
   yahoo: 'Yahoo',
   icloud: 'iCloud',
   zoho: 'Zoho',
+  murena: 'Murena',
   other: 'Your mail server',
   outlook: 'Outlook',
   office: 'Outlook (work or school)',
@@ -338,6 +341,7 @@ const HINTS: Record<string, string> = {
   yahoo: 'Yahoo: Account security → Generate app password.',
   icloud: 'iCloud: appleid.apple.com → Sign-In and Security → App-Specific Passwords.',
   zoho: 'Zoho: an app-specific password when 2-factor sign-in is on.',
+  murena: 'Murena: your full address (you@murena.io or you@e.email) and your Murena password. With two-factor sign-in on, try an app password from murena.io → Settings → Security.',
   other: 'Check the server, the port and the password.',
 };
 

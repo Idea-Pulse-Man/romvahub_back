@@ -19,6 +19,7 @@ const IMAP_HOSTS: Record<string, string> = {
   yahoo: 'imap.mail.yahoo.com',
   icloud: 'imap.mail.me.com',
   zoho: 'imap.zoho.com',
+  murena: 'mail.ecloud.global',
 };
 
 /** The IMAP server of an app-password mailbox: the service's own, else its SMTP host's "imap." twin. */

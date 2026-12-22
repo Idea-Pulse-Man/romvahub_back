@@ -288,7 +288,7 @@ export function namedLike(domain: string | null | undefined, company: string | n
 
 /** Mail anyone can open: an email there is the person's own, not a company's. */
 export const FREE_MAIL =
-  /^(?:gmail|googlemail|yahoo|ymail|rocketmail|outlook|hotmail|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|yandex|zoho|qq|163|126|web|t-online|orange|free|libero|seznam|wp|o2|btinternet|comcast|verizon|att|sbcglobal)\./i;
+  /^(?:gmail|googlemail|yahoo|ymail|rocketmail|outlook|hotmail|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|yandex|zoho|qq|163|126|web|t-online|orange|free|libero|seznam|wp|o2|btinternet|comcast|verizon|att|sbcglobal)\.|^(?:murena\.io|e\.email)$/i;
 
 /** What tells whose company an email is at: the person's company (and the job's), their websites, their name, the page it was found on. */
 export interface EmailContext {

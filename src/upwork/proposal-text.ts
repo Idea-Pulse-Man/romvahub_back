@@ -97,9 +97,12 @@ export const DEFAULT_WEBSITE_PROMPT =
   'table cell with the hero background picture given, as background="…" and background-image, the brand\'s dark color ' +
   'behind it; the logo or the sender\'s name, the title, the greeting and the first paragraph in white over it), then ' +
   'the rest of the letter split into sections with short headings (work done before, how it would be built, the plan ' +
-  'or milestones as a numbered timeline, the next step as a colored band), white and soft backgrounds by turns, cards for the works given ' +
+  'or milestones, the timeline, price and availability, the next step as a colored band; only those the letter has). ' +
+  'Never leave a long block of text: "how it would be built" is small cards, two a row, one per topic with a short ' +
+  'title; each milestone or step is its own numbered card with its price and time as chips; the timeline, the price, ' +
+  'the running costs and the availability are cards with the figure big over its sentence. Use white and soft backgrounds by turns, cards for the works given ' +
   '(picture, name, caption, one line, a "View" button), and one clear call-to-action button (the booking link when ' +
-  'there is one, else a reply). Keep every sentence of the letter, in the same order and with the same words; you may ' +
+  'there is one, else a reply). Keep every sentence of the letter with the same words, in the same order inside a section; you may ' +
   'add only headings (at most 6 words each), button labels and the cards\' short lines. Never invent experience, ' +
   'numbers, clients, skills or links: use only the letter, the works and the links given, with their captions as ' +
   'given. Use only the pictures given (their https links). Use the brand\'s colors, font and button shape. Make it ' +

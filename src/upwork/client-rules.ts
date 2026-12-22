@@ -9,7 +9,7 @@
  * `RULES_VERSION` goes up when the rules change: romva then reads old jobs again with them
  * (`client-reread.ts`), and the study log says which version missed a fact.
  */
-import { historyTitles, realCompany } from './contact-text.js';
+import { historyTitles, realCompany, TOOL_NAMES } from './contact-text.js';
 
 export const RULES_VERSION = 2;
 
@@ -199,7 +199,7 @@ const NOT_COMPANY = new Set(
   godaddy etsy ebay walmart patreon kajabi teachable clickfunnels mailchimp klaviyo ahrefs semrush showit framer thinkific kartra gumroad
   bigcommerce magento squarespace weebly duda hostinger bluehost zoho odoo netsuite oracle sap monday clickup asana jira confluence pipedrive
   keap activecampaign convertkit beehiiv substack salla learnworlds skool cometchat retell vapi lovable replit flutterflow retool sanity
-  contentful strapi weglot printful printify recurpay shipstation drupal joomla autocad ringcentral unifi ibm hedera ethereum solana bitcoin binance ecommerce e-commerce`.split(/\s+/),
+  contentful strapi ${[...TOOL_NAMES].join(' ')} weglot printful printify recurpay shipstation drupal joomla autocad ringcentral unifi ibm hedera ethereum solana bitcoin binance ecommerce e-commerce`.split(/\s+/),
 );
 /** Words that open or close a phrase about people or kinds of things, not one company's name ("for Small Business Owners"). */
 const GENERIC_FIRST = new Set(
@@ -539,6 +539,10 @@ function surelyCompany(name: string, sure: 'strong' | 'team'): boolean {
   return sure === 'team';
 }
 
+/** "ManyChat Expert", "RingCentral Integration Engineer" (12-22): the word that opens a title asking for a worker or a set-up is the tool (not "SquadAgent MVP: AI workflow platform"). */
+const ASKS_A_WORKER =
+  /\b(?:experts?|specialists?|engineers?|developers?|programmers?|consultants?|administrators?|admin|architects?|drafters?|freelancers?|technicians?|builders?|pros?|trainers?|integrations?|automations?|migrations?|set-?up|configuration|customi[sz]ation|chat ?bots?|bots?|flows?|workflows?|plugins?|templates?)\b/i;
+
 /** The client's company as their own past jobs' titles write it: "Design for OnIndus", "Sales Expert For Bifco Inc.", "– Ultimate Body Press". */
 function companyInTitles(titles: string[]): string | null {
   const found = new Map<string, number>();
@@ -557,7 +561,7 @@ function companyInTitles(titles: string[]): string | null {
     // "PimplePlan Social Media Growth", "SMEDTEC Med Dev Blog", "LisoVenture.com Website…": a brand opens it.
     // (A plain word that opens several titles is a topic as often: "Cannabis copywriter", "Recruiting Filipino users".)
     const start = title.match(opening);
-    if (start && branded(start[1]!)) add(start[1]!, 'strong');
+    if (start && branded(start[1]!) && !ASKS_A_WORKER.test(title.slice(start[0].length).split(/:|\s[-–—|]\s/)[0]!)) add(start[1]!, 'strong');
   }
   return [...found].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }

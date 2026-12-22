@@ -141,6 +141,19 @@ const SHORT_FORM =
 /** Fields and technologies written like a brand, nobody's company (12-22: "DevOps"). */
 const TECH_WORD =
   /^(?:(?:dev|devsec|sec|ml|llm|ai|fin|rev|data|git|sys|no)ops|(?:fin|ed|prop|health|med|insur|legal|mar|ad|ag|bio|clean|hr)tech|(?:java|type|coffee|app)script|(?:my|no|postgre|t-|pl\/)sql|postgres|graphql|mongodb|dynamodb|mariadb|sqlite|redis|kubernetes|fastapi|laravel|django|node\.?js|next\.?js|react\.?js|vue\.?js|three\.?js|langchain|langgraph|pytorch|tensorflow|opencv|webgl|webrtc|websockets?|oauth|json-?ld|restful|power ?bi|powerpoint|sharepoint|autocad|sketchup|solidworks|appsheet|github|gitlab|chatgpt|e-?learning|e-?books?|e-?commerce|phd|mba|paas|iaas)$/i;
+/** Tools and sites a post works with, never the client (12-22: "ManyChat"): as `squash` writes them. Only names no small company shares. */
+export const TOOL_NAMES = new Set(
+  `manychat chatfuel botpress voiceflow dialogflow landbot tidio zendesk freshdesk freshworks gorgias helpscout livechat tawkto callrail
+  ringcentral aircall dialpad twilio vonage sendgrid mailgun mailchimp mailerlite omnisend getresponse sendinblue brevo constantcontact
+  leadpages unbounce instapage systemeio samcart thrivecart surecart memberpress learndash buddyboss learnpress lifterlms tutorlms
+  wpbakery beaverbuilder crocoblock jetengine wordpress woocommerce elementor clickfunnels gohighlevel hubspot klaviyo activecampaign
+  convertkit rankmath surferseo screamingfrog semrush ahrefs similarweb googleads googleanalytics googletagmanager googlesheets bigquery
+  powerapps powerautomate glideapps flutterflow outsystems uipath integromat zapier pabbly phantombuster zoominfo salesloft smartlead
+  lemlist heyreach elevenlabs heygen synthesia midjourney stablediffusion comfyui runwayml capcut davinciresolve aftereffects premierepro
+  coreldraw archicad unrealengine quickbooks freshbooks netsuite servicetitan housecallpro buildertrend bamboohr docusign pandadoc calendly
+  typeform jotform surveymonkey metamask doordash ubereats airbnb tripadvisor trustpilot linktree onlyfans pinterest snapchat soundcloud
+  tiktok youtube whatsapp linkedin cloudflare godaddy`.split(/\s+/),
+);
 /** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
 const COMPANY_SIZE =
   /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
@@ -181,7 +194,7 @@ export function realCompany(company: string | null | undefined, title?: string |
   const bare = name.replace(/[.!]+$/, '');
   if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || TECH_WORD.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
   const key = squashCompany(name);
-  if (key.length < 2) return null;
+  if (key.length < 2 || TOOL_NAMES.has(key)) return null;
   if (title) {
     if (squash(title) === key) return null;
     const parts = title.split(/\s+[—–-]\s+|\s*[:|()]\s*/).map(squash);

@@ -138,6 +138,9 @@ const NOT_A_COMPANY =
 /** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company, "LLM" as rational.is's). */
 const SHORT_FORM =
   /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp|uiux|sre|ats|aso|aem|ceo|cto|cfo|coo|cmo)$/i;
+/** Fields and technologies written like a brand, nobody's company (12-22: "DevOps"). */
+const TECH_WORD =
+  /^(?:(?:dev|devsec|sec|ml|llm|ai|fin|rev|data|git|sys|no)ops|(?:fin|ed|prop|health|med|insur|legal|mar|ad|ag|bio|clean|hr)tech|(?:java|type|coffee|app)script|(?:my|no|postgre|t-|pl\/)sql|postgres|graphql|mongodb|dynamodb|mariadb|sqlite|redis|kubernetes|fastapi|laravel|django|node\.?js|next\.?js|react\.?js|vue\.?js|three\.?js|langchain|langgraph|pytorch|tensorflow|opencv|webgl|webrtc|websockets?|oauth|json-?ld|restful|power ?bi|powerpoint|sharepoint|autocad|sketchup|solidworks|appsheet|github|gitlab|chatgpt|e-?learning|e-?books?|e-?commerce|phd|mba|paas|iaas)$/i;
 /** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
 const COMPANY_SIZE =
   /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
@@ -146,7 +149,8 @@ const HEADCOUNT = /^\d[\d,]*(?:\s*[-–]\s*\d[\d,]*)?\+?\s*(?:people|persons?|em
 /** What a piece of work is, as the last word of "Backend Development", "Trading Software", "Web Design Services". */
 const WORK = new Set(
   `development design marketing engineering programming testing software photography videography production editing management
-  security analytics learning media advertising automation integration research writing translation support services agency team`.split(/\s+/),
+  security analytics learning media advertising automation integration research writing translation support services agency team devops
+  engineer engineers developer developers designer designers`.split(/\s+/),
 );
 /** What the work is about. A name with any other word in it ("Dovetail", "Webi", "LLC") stays a company's. */
 const WORK_FIELD = new Set(
@@ -155,6 +159,7 @@ const WORK_FIELD = new Set(
   packaging interior exterior architectural industrial mechanical electrical video audio music photo motion 3d 2d email seo search
   affiliate influencer performance growth marketing sales business lead customer technical custom ecommerce commerce e shopify
   wordpress laravel php python react node javascript java ios android embedded firmware blockchain crypto trading fashion travel food
+  devops aws azure gcp senior junior lead
   real estate wedding event portrait cyber network system project community and`.split(/\s+/),
 );
 /** "Backend Development" (12-22, out of a past job "… Laravel Developer for Backend Development"): only words of work, nobody's name. */
@@ -174,7 +179,7 @@ const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
   const bare = name.replace(/[.!]+$/, '');
-  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
+  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || TECH_WORD.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
   const key = squashCompany(name);
   if (key.length < 2) return null;
   if (title) {

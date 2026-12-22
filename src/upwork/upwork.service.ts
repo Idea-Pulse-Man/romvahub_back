@@ -255,7 +255,7 @@ function jobView(link: LinkRow, full: boolean) {
       avgHourly: row.clientAvgHourly,
       hours: row.clientHours,
       industry: row.clientIndustry,
-      companySize: row.clientCompanySize,
+      companySize: row.clientCompanySize?.replace(/^1 people$/, '1 person') ?? null,
     },
     /** Find contact info for the job's poster, CEO or founder: where it stands, and what was found. */
     contact: { ...contact, info: contactInEnglish(contact.info) },

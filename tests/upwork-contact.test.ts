@@ -50,6 +50,9 @@ describe('reading the description', () => {
     // Nor a short form (12-22: "CAD", then "LLM" with the website rational.is).
     for (const word of ['CAD', 'LLM', 'LLMs', 'AI', 'AI/ML', 'RAG']) expect(realCompany(word)).toBeNull();
     expect(realCompany('LLM Labs')).toBe('LLM Labs');
+    // Nor a kind of work (12-22: "Backend Development", from a past job's title).
+    for (const work of ['Backend Development', 'Full-Stack Development', 'Trading Software', 'Web Design Services']) expect(realCompany(work)).toBeNull();
+    for (const name of ['Dovetail Development', 'Backend Development LLC', 'Bright Digital Marketing']) expect(realCompany(name)).toBe(name);
     expect(realCompany('2 People Media')).toBe('2 People Media');
     expect(realCompany('Small Batch Coffee')).toBe('Small Batch Coffee');
     expect(realCompany('Large Media Group LLC')).toBe('Large Media Group LLC');

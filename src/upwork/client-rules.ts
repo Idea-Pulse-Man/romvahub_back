@@ -199,7 +199,7 @@ const NOT_COMPANY = new Set(
   godaddy etsy ebay walmart patreon kajabi teachable clickfunnels mailchimp klaviyo ahrefs semrush showit framer thinkific kartra gumroad
   bigcommerce magento squarespace weebly duda hostinger bluehost zoho odoo netsuite oracle sap monday clickup asana jira confluence pipedrive
   keap activecampaign convertkit beehiiv substack salla learnworlds skool cometchat retell vapi lovable replit flutterflow retool sanity
-  contentful strapi weglot printful printify recurpay shipstation drupal joomla hedera ethereum solana bitcoin binance ecommerce e-commerce`.split(/\s+/),
+  contentful strapi weglot printful printify recurpay shipstation drupal joomla autocad ringcentral unifi ibm hedera ethereum solana bitcoin binance ecommerce e-commerce`.split(/\s+/),
 );
 /** Words that open or close a phrase about people or kinds of things, not one company's name ("for Small Business Owners"). */
 const GENERIC_FIRST = new Set(

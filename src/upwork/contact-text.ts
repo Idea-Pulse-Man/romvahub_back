@@ -137,25 +137,44 @@ const NOT_A_COMPANY =
   /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?|iphone|ipad|ios|android|macos|mac|windows|linux|web|mobile|desktop)$/i;
 /** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company, "LLM" as rational.is's). */
 const SHORT_FORM =
-  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp)$/i;
+  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp|uiux|sre|ats|aso|aem|ceo|cto|cfo|coo|cmo)$/i;
 /** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
 const COMPANY_SIZE =
   /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
 /** A head count, not a name: "2 people" (betaU's Upwork API watch writes a size so), "2-9 people", "10-99 employees", "1,000+ people". */
 const HEADCOUNT = /^\d[\d,]*(?:\s*[-–]\s*\d[\d,]*)?\+?\s*(?:people|persons?|employees|staff|members)$/i;
+/** What a piece of work is, as the last word of "Backend Development", "Trading Software", "Web Design Services". */
+const WORK = new Set(
+  `development design marketing engineering programming testing software photography videography production editing management
+  security analytics learning media advertising automation integration research writing translation support services agency team`.split(/\s+/),
+);
+/** What the work is about. A name with any other word in it ("Dovetail", "Webi", "LLC") stays a company's. */
+const WORK_FIELD = new Set(
+  `backend frontend fullstack back front end full stack web website mobile app apps application software game games desktop platform
+  product api cloud data database ai ml machine deep digital online social media content brand branding graphic visual ui ux logo print
+  packaging interior exterior architectural industrial mechanical electrical video audio music photo motion 3d 2d email seo search
+  affiliate influencer performance growth marketing sales business lead customer technical custom ecommerce commerce e shopify
+  wordpress laravel php python react node javascript java ios android embedded firmware blockchain crypto trading fashion travel food
+  real estate wedding event portrait cyber network system project community and`.split(/\s+/),
+);
+/** "Backend Development" (12-22, out of a past job "… Laravel Developer for Backend Development"): only words of work, nobody's name. */
+const kindOfWork = (name: string) => {
+  const list = name.toLowerCase().split(/[\s/&-]+/).filter(Boolean);
+  return WORK.has(list.at(-1) ?? '') && list.every((word) => WORK.has(word) || WORK_FIELD.has(word));
+};
 /** Words of a task, not of a company's name ("Compact Wearable Product Prototype"). */
 const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|engineer|freelancer|expert|redesign|fix|help|build|setup)\b/i;
 
 /**
  * The client's company, or null when it is none: Upwork's "Individual", a
- * placeholder, the job's title, or a part of the title that reads as a task
+ * placeholder, a kind of work, the job's title, or a part of the title that reads as a task
  * ("Consumer Electronics Engineer Needed — Compact Wearable Product Prototype").
  * A betaU rule or an AI may take those for a company.
  */
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
   const bare = name.replace(/[.!]+$/, '');
-  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare)) return null;
+  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
   const key = squashCompany(name);
   if (key.length < 2) return null;
   if (title) {

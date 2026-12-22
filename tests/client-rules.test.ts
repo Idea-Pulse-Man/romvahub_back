@@ -109,6 +109,7 @@ describe('client rules: the study log of 12-21', () => {
     const history = `Client's recent history\nDesign for OnIndus\nJun 2026\nNo feedback given\nTo freelancer: Hardik G.\nAds help\nJan 2024 - Apr 2024\nGreat experience working with Ariel and SDR Labs!!\nTo freelancer: Osama R.`;
     expect(companyFromHistory(history)).toBe('OnIndus');
     expect(companyFromHistory(history.replace('Design for OnIndus', 'Logo design'))).toBe('SDR Labs');
+    expect(companyFromHistory('Senior PHP / Laravel Developer for Backend Development\nNov 2026')).toBeNull();
     expect(namesFromReviews(['RJ is a great client with clear instructions.', 'Thanks for everything Jimmy, great boss.'])).toEqual(['RJ', 'Jimmy']);
     expect(namesFromReviews(['Webi Innovation was a great client to work with.', 'It was a pleasure working with Bare International.'])).toEqual([]);
     expect(namesFromDescription("I'm Fawaz. I make motion-design explainer videos.")).toEqual(['Fawaz']);

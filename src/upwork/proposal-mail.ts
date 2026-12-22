@@ -41,7 +41,7 @@ import { addedWords, cleanEmailHtml, emailChecks, styleFromEmail, withoutFooter,
 import { colorsIn, recolor } from './mail-colors.js';
 import { freeQuestion, lookOf, pictureChoice, websiteQuestion, workCards, type PictureChoice } from './mail-design.js';
 import { DESIGN_SPLIT, hasEmail } from './proposal-text.js';
-import { browserName, isEmail, listMailboxes, ownMailbox, sendFrom, shownMailboxId, type MailboxView } from './upwork-mailboxes.js';
+import { browserSender, isEmail, listMailboxes, ownMailbox, sendFrom, shownMailboxId, type MailboxView } from './upwork-mailboxes.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
 import { checkWarmup, inMailboxTurn, nextSlot, threadOf, zoneOf } from './mail-inbox.js';
@@ -454,7 +454,7 @@ function followUpOf(
     : !to.length
       ? 'Everyone the proposal went to is marked “No more emails” or “Address not found”.'
       : mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')
-        ? `betaU is sending an email from ${browserName(mailTask.provider)} in your browser.`
+        ? browserSender(mailTask.provider, mailTask.from, mailboxes).replace('this email', 'an email')
         : queued.some((one) => one.kind === 'followup' && one.status !== 'failed')
           ? 'A follow-up is queued: it goes when the mailbox’s gap has passed.'
           : null;
@@ -599,7 +599,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   if (!to.length) problems.push(emails.length ? 'Every email of this job is marked “No more emails” or “Address not found”.' : 'No email found for this job: Find contact info first.');
   // Phase 3: one email at a time from the browser (a second click would send it twice).
   if (mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')) {
-    problems.push(`betaU is sending this email from ${browserName(mailTask.provider)} in your browser.`);
+    problems.push(browserSender(mailTask.provider, mailTask.from, mailboxes));
   }
   // PLAN.md §7: one waiting for its mailbox's gap (a second click would send it twice).
   if (queued.some((one) => one.kind === 'proposal' && one.status !== 'failed')) problems.push('Queued: it goes when the mailbox’s gap has passed.');

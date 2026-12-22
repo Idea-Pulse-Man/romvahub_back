@@ -615,3 +615,14 @@ export async function testMailbox(userId: string, id: string): Promise<{ mailbox
 
 /** The name of a browser mailbox's site ("Gmail"), for messages. */
 export const browserName = (provider: string) => BROWSER_NAMES[provider as BrowserProvider] ?? provider;
+
+/**
+ * Who sends a browser email, for messages: betaM when the From is connected in a betaM browser (or Yahoo/AOL, which only
+ * betaM sends), else betaU. "in Office PC" when one betaM browser has it, else "in your browser".
+ */
+export function browserSender(provider: string, from: string, mailboxes: MailboxView[]): string {
+  const connected = mailboxes.find((box) => box.kind === 'browser' && box.address === from.toLowerCase())?.connected ?? [];
+  const betam = connected.length > 0 || provider === 'yahoo' || provider === 'aol';
+  const where = connected.length === 1 && connected[0]!.name ? `in ${connected[0]!.name}` : 'in your browser';
+  return `${betam ? 'betaM' : 'betaU'} is sending this email from ${browserName(provider)} ${where}.`;
+}

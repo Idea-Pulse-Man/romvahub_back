@@ -298,7 +298,8 @@ describe('Apply and the AI’s HTML', () => {
     const box = boxes[0];
     await user.agent.put(`/api/upwork/me/mailboxes/${box.id}/gap`).send({ random: false }).expect(200);
 
-    await user.agent.post(`/api/upwork/jobs/${first}/proposal/apply`).send({ mailboxId: box.id }).expect(200);
+    const applied = (await user.agent.post(`/api/upwork/jobs/${first}/proposal/apply`).send({ mailboxId: box.id }).expect(200)).body;
+    expect(applied.problems).toContain('betaM is sending this email from Yahoo Mail in Chrome · Home.');
     const next = (browser: string) => user.agent.get('/api/upwork/betam/next').query({ browser }).expect(200);
     expect((await next('browser-work-2')).body.task).toBeNull();
     const task = (await next('browser-home-1')).body.task;

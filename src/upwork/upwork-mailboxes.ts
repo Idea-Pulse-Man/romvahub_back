@@ -335,6 +335,12 @@ function smtpReason(error: unknown): string {
   return text.slice(0, 200);
 }
 
+/** Murena's or an own server's exact answer to a refused login (2026-12-22): "refused" alone hid why. */
+function serverWords(provider: SmtpProvider, error: unknown): string {
+  const said = (error as { response?: string })?.response?.replace(/\s+/g, ' ').trim();
+  return said && (provider === 'murena' || provider === 'other') ? ` (the server said: “${said.slice(0, 160)}”)` : '';
+}
+
 const HINTS: Record<string, string> = {
   gmail:
     'Gmail needs 2-Step Verification on, then an app password from myaccount.google.com/apppasswords (16 letters, not your Gmail password). Or choose “Gmail (sign in with Google)”.',
@@ -373,7 +379,7 @@ export async function addSmtpMailbox(
   try {
     await mailSenders.smtpCheck({ host, port, secure, user: address, pass });
   } catch (error) {
-    throw new BadRequestError(`${PROVIDER_NAMES[input.provider] ?? 'The server'}: ${input.provider === 'murena' ? smtpReason(error).replace('app password', 'password') : smtpReason(error)}. ${HINTS[input.provider] ?? ''}`.trim());
+    throw new BadRequestError(`${PROVIDER_NAMES[input.provider] ?? 'The server'}: ${input.provider === 'murena' ? smtpReason(error).replace('app password', 'password') : smtpReason(error)}${serverWords(input.provider, error)}. ${HINTS[input.provider] ?? ''}`.trim());
   }
   const any = await prisma.upworkMailbox.count({ where: { userId } });
   const data = { provider: input.provider, smtpHost: host, smtpPort: port, smtpSecure: secure, secret: encryptSecret(pass), lastError: null };

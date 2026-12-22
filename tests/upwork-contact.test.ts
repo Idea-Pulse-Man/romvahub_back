@@ -47,6 +47,9 @@ describe('reading the description', () => {
     for (const size of ['2 people', '2-9 people', '10 - 99 employees', '1,000+ people', '1 person']) {
       expect(realCompany(size)).toBeNull();
     }
+    // Nor a short form (12-22: "CAD", then "LLM" with the website rational.is).
+    for (const word of ['CAD', 'LLM', 'LLMs', 'AI', 'AI/ML', 'RAG']) expect(realCompany(word)).toBeNull();
+    expect(realCompany('LLM Labs')).toBe('LLM Labs');
     expect(realCompany('2 People Media')).toBe('2 People Media');
     expect(realCompany('Small Batch Coffee')).toBe('Small Batch Coffee');
     expect(realCompany('Large Media Group LLC')).toBe('Large Media Group LLC');

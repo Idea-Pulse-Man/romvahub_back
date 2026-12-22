@@ -197,7 +197,7 @@ function columnsHtml(cards: Array<{ html: string; size: number }>): string {
     const off = Math.abs(total - 2 * left);
     if (off < best) [best, at] = [off, i];
   }
-  const column = (some: typeof cards) => `<div style="display:inline-block;vertical-align:top;width:100%;max-width:274px;font-size:14px;">${some.map((one) => one.html).join('')}</div>`;
+  const column = (some: typeof cards) => `<div class="rv-col" style="display:inline-block;vertical-align:top;width:100%;max-width:274px;font-size:14px;">${some.map((one) => one.html).join('')}</div>`;
   return `<div style="font-size:0;">${column(cards.slice(0, at))}${column(cards.slice(at))}</div>`;
 }
 
@@ -324,6 +324,18 @@ function termsHtml(cards: TermsCard[], brand: BrandLook, back: string): string {
   return out.join('');
 }
 
+/** The terms' cards; two paragraphs about the same ("30 hours a week" and "I can start on Monday") are one card. */
+function termsCards(paragraphs: string[]): TermsCard[] {
+  const cards: TermsCard[] = [];
+  for (const card of paragraphs.map((one) => termsCard(one)).filter((one): one is TermsCard => Boolean(one))) {
+    const same = cards.find((one) => one.title === card.title);
+    if (!same) cards.push(card);
+    else if (same.rows.length === 1 && card.rows.length === 1 && !card.rows[0]!.values.length) same.rows[0]!.text += `\n\n${card.rows[0]!.text}`;
+    else same.rows.push(...card.rows);
+  }
+  return cards;
+}
+
 /** "Timeline and price", "Price", "Rate and availability": what the cards are about. */
 function termsHeading(cards: TermsCard[]): string {
   const about = new Set(cards.flatMap((card) => card.about));
@@ -372,7 +384,7 @@ export function sectionsHtml(parts: EmailParts, brand: BrandLook, options: { box
     const last = i === sections.length - 1;
     const band = section.kind === 'next';
     const steps = section.kind === 'plan' ? stepsOf(section.paragraphs) : [];
-    const terms = section.kind === 'terms' ? section.paragraphs.map((one) => termsCard(one)!) : [];
+    const terms = section.kind === 'terms' ? termsCards(section.paragraphs) : [];
     const heading =
       section.kind === 'terms'
         ? termsHeading(terms)

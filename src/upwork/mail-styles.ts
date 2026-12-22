@@ -32,7 +32,8 @@ export interface BuiltinStyle {
   group?: 'letter' | 'website';
 }
 
-const HEAD = '<!doctype html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{title}}</title></head>';
+// .rv-col: the cards' columns (mail-website.ts) take the phone's whole width; an app that drops it shows them 274px wide.
+const HEAD = '<!doctype html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{title}}</title><style>@media only screen and (max-width:600px){.rv-col{max-width:100% !important}}</style></head>';
 
 export const BUILTIN_STYLES: BuiltinStyle[] = [
   {

@@ -20,7 +20,7 @@ import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
-import { clientRetyped, linkJob, noteNobody } from './clients.js';
+import { clientRetyped, companyReread, linkJob, noteNobody } from './clients.js';
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
 import { RULES_VERSION } from './client-rules.js';
 import { afterWatchSave } from './page-check.js';
@@ -436,6 +436,7 @@ async function upsertJob(input: UpworkJobInput, betaUVersion: string | null) {
   if (questions && !questions.length && row.screeningQuestions === null) {
     row = await prisma.upworkJob.update({ where: { id: row.id }, data: { screeningQuestions: [] } });
   }
+  if (had && rules.data.clientCompany) await companyReread(row, had.clientCompany);
   // Its client (`clients.ts`): what was found for another job of theirs comes onto this one, and the client keeps this job's facts.
   return linkJob(row);
 }

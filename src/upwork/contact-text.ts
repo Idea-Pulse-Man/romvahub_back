@@ -135,6 +135,9 @@ export const squashCompany = (text: string | null | undefined) =>
 /** Upwork's "Individual", what people write for "no company", and a platform a rule read as one ("an app for iPhone and Android", 12-21). */
 const NOT_A_COMPANY =
   /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?|iphone|ipad|ios|android|macos|mac|windows|linux|web|mobile|desktop)$/i;
+/** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company). */
+const SHORT_FORM =
+  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc)$/i;
 /** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
 const COMPANY_SIZE =
   /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
@@ -152,7 +155,7 @@ const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
   const bare = name.replace(/[.!]+$/, '');
-  if (!name || NOT_A_COMPANY.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare)) return null;
+  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare)) return null;
   const key = squashCompany(name);
   if (key.length < 2) return null;
   if (title) {

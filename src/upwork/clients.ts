@@ -16,6 +16,8 @@
  *   nobody found: a watch skips the job) — no AI is asked about this client again by itself.
  *   A watch's job skipped for "found nothing" is noted here too (`noteNobody`).
  * - "Search again" clicked on romva still searches; what it finds replaces the client's.
+ * - One company per client (2026-12-22, the user: "same client not spread"): the one known stays, a new job's
+ *   text read otherwise ("CAD") takes it (`settleCompany`); one typed on a Client card goes to all their jobs.
  */
 import { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
@@ -77,6 +79,8 @@ export function conflicts(client: Pick<ClientRow, 'city' | 'memberSince' | 'comp
   const differ = (a: string | null | undefined, b: string | null | undefined) => Boolean(squash(a) && squash(b) && squash(a) !== squash(b));
   if (differ(client.city, job.clientCity)) return true;
   if (differ(client.memberSince, job.clientMemberSince)) return true;
+  // The same place and join month: a company read otherwise from another post's text is no other client.
+  if (squash(client.city) && squash(client.memberSince) && squash(job.clientCity) && squash(job.clientMemberSince)) return false;
   const company = realCompany(job.clientCompany, job.title);
   return Boolean(company && client.company && squashCompany(company) !== squashCompany(client.company));
 }
@@ -173,13 +177,13 @@ const has = (value: string | null | undefined): value is string => typeof value 
 
 type ClientData = Prisma.UpworkClientUncheckedCreateInput;
 
-/** The job's facts onto the client: the newest said wins, an empty one never erases. */
-function factsOf(job: JobRow): Partial<ClientData> {
+/** The job's facts onto the client: the newest said wins (the company: the first known stays), an empty one never erases. */
+function factsOf(job: JobRow, client: ClientRow | null): Partial<ClientData> {
   const data: Partial<ClientData> = {};
   if (has(job.clientName)) data.name = job.clientName;
   if (job.clientNames.length > 0) data.names = job.clientNames;
   const company = realCompany(job.clientCompany, job.title);
-  if (company) data.company = company;
+  if (company && !realCompany(client?.company)) data.company = company;
   if (has(job.clientCity)) data.city = job.clientCity;
   if (has(job.clientCountry)) data.country = job.clientCountry;
   if (has(job.clientMemberSince)) data.memberSince = job.clientMemberSince;
@@ -240,7 +244,7 @@ export async function rememberClient(jobId: string): Promise<void> {
     }
 
     const finds = findsOf(job, client);
-    const data: Partial<ClientData> = { ...factsOf(job), ...finds };
+    const data: Partial<ClientData> = { ...factsOf(job, client), ...finds };
     const newKeys = keys.filter((k) => !client?.keys.includes(k));
     if (newKeys.length > 0) data.keys = [...(client?.keys ?? []), ...newKeys];
     if (job.clientUpworkId && !client?.upworkId) data.upworkId = job.clientUpworkId;
@@ -271,8 +275,87 @@ export async function rememberClient(jobId: string): Promise<void> {
     // nobody while the client has people: this job and the client's other open ones get them.
     const ownFailed = failedEmpty(job) && peopleOpen(job, client);
     if (linked || merged || finds.people !== undefined || finds.contact !== undefined || ownFailed) await shareWithJobs(client);
+    const own = realCompany(job.clientCompany, job.title);
+    if (linked || merged || data.company !== undefined || squashCompany(own) !== squashCompany(client.company)) await settleCompany(client, job.id);
   } catch {
     // Kept for next time: the next save or search of this client remembers it.
+  }
+}
+
+type CompanyJob = Pick<JobRow, 'id' | 'title' | 'clientCompany' | 'rulesFacts'>;
+
+/** The job's company is only what the text rules read in its own post, not typed, found by an AI or taken from the client. */
+function readByRules(job: CompanyJob): boolean {
+  const read = (job.rulesFacts as { clientCompany?: string | null } | null)?.clientCompany;
+  return Boolean(read) && read === job.clientCompany;
+}
+
+/**
+ * One company for all the client's jobs (2026-12-22: two posts of one client, "Automatic Gates" and "CAD").
+ * The one a user typed or an AI found wins over one read from a post's text; among those read, the one known
+ * before `jobId`. Jobs with none, or one only read from their text, get it; one a user emptied ("Individual") stays.
+ */
+async function settleCompany(client: ClientRow, jobId: string): Promise<void> {
+  const jobs = await prisma.upworkJob.findMany({
+    where: { clientId: client.id },
+    select: { id: true, title: true, clientCompany: true, rulesFacts: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  const of = (job: CompanyJob) => realCompany(job.clientCompany, job.title);
+  const named = jobs.filter((job) => of(job));
+  const sure = named.filter((job) => !readByRules(job));
+  const best =
+    sure.find((job) => squashCompany(of(job)) === squashCompany(client.company)) ?? sure[0] ?? named.find((job) => job.id !== jobId);
+  const company = (best ? of(best) : null) ?? realCompany(client.company);
+  if (!company) return;
+  if (company !== client.company) await prisma.upworkClient.update({ where: { id: client.id }, data: { company } });
+  for (const job of jobs) {
+    if (job.clientCompany === company || job.clientCompany === 'Individual' || !realCompany(company, job.title)) continue;
+    if (of(job) && !readByRules(job)) continue;
+    // Only while it is as it was read: one typed meanwhile wins.
+    await prisma.upworkJob.updateMany({ where: { id: job.id, clientCompany: job.clientCompany }, data: { clientCompany: company } });
+  }
+}
+
+/**
+ * Newer rules read another company on a job than the one older rules wrote (`was`): when the client has that
+ * old one, the client and their jobs that have it take the new one, so a rule's fix is not undone.
+ */
+export async function companyReread(row: Pick<JobRow, 'clientId' | 'clientCompany'>, was: string | null): Promise<void> {
+  if (!row.clientId || !was || !row.clientCompany || row.clientCompany === was) return;
+  const { count } = await prisma.upworkClient.updateMany({ where: { id: row.clientId, company: was }, data: { company: row.clientCompany } });
+  if (count) await prisma.upworkJob.updateMany({ where: { clientId: row.clientId, clientCompany: was }, data: { clientCompany: row.clientCompany } });
+}
+
+/**
+ * What the user typed on one job's Client card, onto the client's other jobs (2026-12-22): the company and
+ * website on all of them, the name, city and country where they had the same wrong one or none.
+ */
+async function shareTyped(before: JobRow, job: JobRow, clientId: string): Promise<void> {
+  const others = await prisma.upworkJob.findMany({ where: { clientId, id: { not: job.id } } });
+  for (const other of others) {
+    const data: JobFill = {};
+    if (job.clientCompany !== before.clientCompany && other.clientCompany !== job.clientCompany) data.clientCompany = job.clientCompany;
+    if (job.clientWebsite !== before.clientWebsite && other.clientWebsite !== job.clientWebsite) data.clientWebsite = job.clientWebsite;
+    for (const field of ['clientCity', 'clientCountry'] as const) {
+      if (job[field] !== before[field] && other[field] !== job[field] && (!other[field] || other[field] === before[field])) data[field] = job[field];
+    }
+    if (job.clientName !== before.clientName && other.clientName !== job.clientName && (!other.clientName || other.clientName === before.clientName)) {
+      data.clientName = job.clientName;
+      data.clientNames = job.clientNames;
+    }
+    // A contact typed by hand shows its own company and website first: they follow.
+    const contact = other.contact as Record<string, unknown> | null;
+    if (contact?.mode === 'manual' && (data.clientCompany !== undefined || data.clientWebsite !== undefined)) {
+      data.contact = {
+        ...contact,
+        ...(data.clientCompany !== undefined ? { company: realCompany(job.clientCompany, job.title) } : {}),
+        ...(data.clientWebsite !== undefined ? { website: job.clientWebsite || null } : {}),
+      } as Prisma.InputJsonObject;
+    }
+    if (Object.keys(data).length === 0) continue;
+    data.clientKey = clientKey({ ...other, ...(data as Partial<JobRow>) });
+    await prisma.upworkJob.update({ where: { id: other.id }, data });
   }
 }
 
@@ -280,6 +363,7 @@ export async function rememberClient(jobId: string): Promise<void> {
  * The user corrected the client on a job's Client card (2026-12-21, "not iPhone… user can edit this"): the
  * job's key and its client record take what was typed (an emptied company is emptied there too), and the
  * client loses the keys the wrong facts made, so another client's job with them is not taken for this one.
+ * The client's other jobs take what was typed too (`shareTyped`).
  * `before`: the job as it was. Never throws.
  */
 export async function clientRetyped(before: JobRow, jobId: string): Promise<void> {
@@ -303,6 +387,7 @@ export async function clientRetyped(before: JobRow, jobId: string): Promise<void
           keys: client.keys.filter((k) => !gone.has(k)),
         },
       });
+      await shareTyped(before, job, client.id);
     }
   } catch (err) {
     logger.warn({ err, jobId }, 'Upwork: the client typed in was not put on the client record');

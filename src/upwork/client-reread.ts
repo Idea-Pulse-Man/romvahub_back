@@ -10,7 +10,7 @@ import { prisma } from '../prisma.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { newerRules } from './client-read.js';
 import { readClient, RULES_VERSION } from './client-rules.js';
-import { linkJob } from './clients.js';
+import { companyReread, linkJob } from './clients.js';
 
 const BATCH = 25;
 const EVERY_MS = 10_000;
@@ -51,7 +51,9 @@ export async function rereadJobs(limit = BATCH): Promise<number> {
       where: { id: row.id },
       data: { ...data, rulesVersion: RULES_VERSION, rulesFacts: read as unknown as Prisma.InputJsonObject },
     });
-    if (Object.keys(data).length > 0) await linkJob(written).catch(() => undefined);
+    if (Object.keys(data).length === 0) continue;
+    if (data.clientCompany) await companyReread(written, row.clientCompany).catch(() => undefined);
+    await linkJob(written).catch(() => undefined);
   }
   return rows.length;
 }

@@ -234,6 +234,8 @@ type Sure = 'strict' | 'loose' | 'heading' | 'start';
 
 /** A name a rule found that is no company: a tool, a common word, a kind of people. */
 function companyOk(name: string, sure: Sure): boolean {
+  // "CAD", "Individual": the next rule is tried.
+  if (!realCompany(name)) return false;
   const list = words(name);
   // "The Tech Tribe", "The Sales Coaching Institute": "The" opens a name of three words or more.
   const first = list[0] === 'the' && list.length >= 3 ? list[1]! : list[0]!;

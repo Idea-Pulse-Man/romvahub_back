@@ -67,6 +67,8 @@ export interface MailboxView {
   warmup: { day: number; limit: number; done: boolean; sent: number } | null;
   /** PLAN.md §7: the gap between two emails of this mailbox (minutes; 0: none), ±1 minute at random. */
   gap: { minutes: number; random: boolean };
+  /** The auto follow-up of the proposals sent from this mailbox (2026-12-21). */
+  autoFollow: boolean;
   /** PLAN.md §7: emails waiting for the gap, and when the next one goes. */
   queue: { waiting: number; next: string | null };
   /** PLAN.md §9: an app-password mailbox's Inbox, read by the server (IMAP): when, and why not (null: not yet). */
@@ -174,6 +176,7 @@ const viewOf = (row: MailboxRow): MailboxView => ({
   smtpHost: row.kind === 'smtp' ? row.smtpHost : null,
   warmup: null,
   gap: { minutes: row.sendGapMinutes, random: row.sendGapRandom },
+  autoFollow: row.autoFollow,
   queue: { waiting: 0, next: null },
 });
 
@@ -255,6 +258,29 @@ export async function setSendGap(userId: string, id: string, input: { minutes?: 
   if (typeof input.minutes === 'number') data.sendGapMinutes = Math.max(0, Math.min(120, Math.round(input.minutes)));
   if (typeof input.random === 'boolean') data.sendGapRandom = input.random;
   await prisma.upworkMailbox.update({ where: { id: row.id }, data });
+  return listMailboxes(userId);
+}
+
+/** Why a job has no auto follow-up: its proposal went from a mailbox with it off. */
+export const mailboxOffNote = (address: string) => `off for ${address} (My profile → Mail).`;
+
+/**
+ * The auto follow-up of one mailbox's proposals on or off (2026-12-21). Off also stops those planned already for a
+ * proposal last sent from it; on is for proposals sent from now on.
+ */
+export async function setMailboxAutoFollow(userId: string, id: string, on: boolean): Promise<MailboxView[]> {
+  const row = await ownMailbox(userId, id);
+  await prisma.upworkMailbox.update({ where: { id: row.id }, data: { autoFollow: on } });
+  if (!on) {
+    const planned = await prisma.upworkJobUser.findMany({
+      where: { userId, autoFollowState: 'waiting' },
+      select: { id: true, mailSent: { where: { kind: { not: 'followup' } }, orderBy: { sentAt: 'desc' }, take: 1, select: { mailboxId: true } } },
+    });
+    await prisma.upworkJobUser.updateMany({
+      where: { id: { in: planned.filter((one) => one.mailSent[0]?.mailboxId === row.id).map((one) => one.id) }, autoFollowState: 'waiting' },
+      data: { autoFollowState: 'stopped', autoFollowNote: mailboxOffNote(row.address) },
+    });
+  }
   return listMailboxes(userId);
 }
 

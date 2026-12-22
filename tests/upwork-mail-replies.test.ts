@@ -66,6 +66,34 @@ describe('PLAN.md §9', () => {
       expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes).toHaveLength(2);
     });
 
+    it('the auto follow-up is off per mailbox and per job; the job’s own choice wins', async () => {
+      const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+      expect(box.autoFollow).toBe(true);
+      await user.agent.put(`/api/upwork/me/mailboxes/${box.id}/gap`).send({ minutes: 0 }).expect(200);
+      const ready = async (n: number) => {
+        const job = { upworkId: `~04${n}${Date.now()}`, url: `https://www.upwork.com/jobs/~04${n}${Date.now()}`, title: `Dashboard ${n}`, description: 'A React dashboard.', clientName: 'Chad', clientCountry: 'United States' };
+        const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job] }).expect(200)).body.jobs[0].id as string;
+        await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Chad Brown', email: `chad${n}@acme.com` }).expect(200);
+        await user.agent.put(`/api/upwork/jobs/${id}/proposal/2`).send({ text: 'Hi Chad,\n\nI can build it.\n\nBest Regards', subject: 'Your dashboard' }).expect(200);
+        await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland' }).expect(200);
+        await user.agent.put(`/api/upwork/jobs/${id}/proposal/email/to`).send({ to: [`chad${n}@acme.com`] }).expect(200);
+        return id;
+      };
+      const choose = async (id: string, on: boolean) => (await user.agent.put(`/api/upwork/jobs/${id}/proposal/auto-follow`).send({ on }).expect(200)).body.autoFollow.state;
+      const apply = async (id: string) => (await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200)).body.autoFollow.state;
+      const [off, planned, byBox, forced] = [await ready(1), await ready(2), await ready(3), await ready(4)];
+      expect(await choose(off, false)).toBe('off');
+      expect(await apply(off)).toBe('off');
+      expect(await apply(planned)).toBe('waiting');
+      // The mailbox off: the planned one stops, and the next proposal gets none unless its job says on.
+      expect((await user.agent.put(`/api/upwork/me/mailboxes/${box.id}/auto-follow`).send({ on: false }).expect(200)).body.mailboxes[0].autoFollow).toBe(false);
+      expect((await user.agent.get(`/api/upwork/jobs/${planned}/proposal/email`).expect(200)).body.autoFollow.state).toBe('stopped');
+      expect(await apply(byBox)).toBe('stopped');
+      expect(await choose(forced, true)).toBe('on');
+      expect(await apply(forced)).toBe('waiting');
+      expect(await choose(forced, false)).toBe('off');
+    });
+
     it('a bounce moves the auto follow-up to the person’s other email; an unsubscribe stops the whole person; a reply turns the job Reply', async () => {
       const job = { upworkId: `~03${Date.now()}`, url: `https://www.upwork.com/jobs/~03${Date.now()}`, title: 'Dashboard', description: 'A React dashboard.', clientName: 'Chad', clientCountry: 'United States' };
       const id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job] }).expect(200)).body.jobs[0].id as string;

@@ -11,13 +11,13 @@
  * thread, through the gap queue or betaM). One does not go when the client replied (the job is Reply), a follow-up
  * went already, or nobody is left to email (all "No more emails" / "Address not found").
  */
-import { BadRequestError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { getMailAi } from './mail-ai.js';
 import { nextWorkTime, zoneOf } from './mail-inbox.js';
 import { stopAutoFollow } from './mail-replies.js';
 import { followUpSend, getEmail, mailSettings, startFollowUpAi, type EmailView } from './proposal-mail.js';
+import { mailboxOffNote } from './upwork-mailboxes.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
 import { ownLink } from './proposal.service.js';
 
@@ -49,11 +49,23 @@ async function writeText(userId: string, jobUserId: string): Promise<void> {
 export async function planAutoFollow(jobUserId: string, sentAt = new Date()): Promise<void> {
   const link = await prisma.upworkJobUser.findUnique({
     where: { id: jobUserId },
-    select: { id: true, userId: true, proposalFollowUp: true, autoFollowAiId: true, job: { select: { clientCountry: true } } },
+    select: { id: true, userId: true, proposalFollowUp: true, autoFollowAiId: true, autoFollowState: true, job: { select: { clientCountry: true } } },
   });
-  if (!link) return;
+  // The job's own choice wins ("each mail, each job", 2026-12-21), then the mailbox's, then My profile's.
+  if (!link || link.autoFollowState === 'off') return;
   const settings = await mailSettings(link.userId);
-  if (!settings.autoFollow) return;
+  if (link.autoFollowState !== 'on') {
+    if (!settings.autoFollow) return;
+    const bid = await prisma.upworkMailSent.findFirst({
+      where: { jobUserId: link.id, kind: { not: 'followup' } },
+      orderBy: { sentAt: 'desc' },
+      select: { mailbox: { select: { address: true, autoFollow: true } } },
+    });
+    if (bid?.mailbox && !bid.mailbox.autoFollow) {
+      await prisma.upworkJobUser.update({ where: { id: link.id }, data: { autoFollowState: 'stopped', autoFollowNote: mailboxOffNote(bid.mailbox.address) } });
+      return;
+    }
+  }
   await prisma.upworkJobUser.update({
     where: { id: link.id },
     data: { autoFollowAt: followTime(sentAt, settings.autoFollowDays, link.job.clientCountry), autoFollowState: 'waiting', autoFollowNote: null },
@@ -61,15 +73,21 @@ export async function planAutoFollow(jobUserId: string, sentAt = new Date()): Pr
   if (!link.proposalFollowUp?.trim() && !link.autoFollowAiId) await writeText(link.userId, link.id);
 }
 
-/** Cancel (on: false) or plan again (on: true) one job's auto follow-up, from its Mail tab. */
+/**
+ * One job's auto follow-up off (on: false; also for a proposal sent again) or on. Before the proposal went it is
+ * only the choice; after it, on plans the follow-up.
+ */
 export async function setAutoFollow(actor: UpworkActor, id: string, on: boolean): Promise<EmailView> {
   const link = await ownLink(actor, id);
   if (!on) {
-    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { autoFollowState: 'stopped', autoFollowNote: 'Cancelled by you.' } });
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { autoFollowState: 'off', autoFollowNote: null } });
     return getEmail(actor, id);
   }
   const bid = await prisma.upworkMailSent.findFirst({ where: { jobUserId: link.id, kind: { not: 'followup' } }, orderBy: { sentAt: 'desc' }, select: { sentAt: true } });
-  if (!bid) throw new BadRequestError('Send the proposal first: a follow-up comes after it.');
+  if (!bid) {
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { autoFollowState: 'on', autoFollowNote: null } });
+    return getEmail(actor, id);
+  }
   const settings = await mailSettings(link.userId);
   const planned = followTime(bid.sentAt, settings.autoFollowDays, link.job.clientCountry);
   // Its time has passed already: the next working hour from now (a few minutes on, so it can be cancelled).

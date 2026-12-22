@@ -207,7 +207,7 @@ import { requirePage } from '../auth/pages.js';
  *   POST   /betam/mailboxes       (betaM) adds a browser mailbox { provider, address }
  *   POST   /betam/inbox           (betaM, PLAN.md §9) Inbox emails from people romva emailed, and bounces
  *   GET    /mail-marks            bounced / unsubscribed / replied, per address   DELETE /mail-marks/:markId
- *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up cancelled or planned again
+ *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up off or on (also before the proposal goes)
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
@@ -747,6 +747,12 @@ upworkRouter.put('/me/mailboxes/:mailboxId/default', validate({ params: MailboxP
 upworkRouter.put('/me/mailboxes/:mailboxId/warmup', validate({ params: MailboxParamsSchema, body: WarmupSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof WarmupSchema>, z.infer<typeof MailboxParamsSchema>>;
   res.json({ mailboxes: await mailboxes.setWarmup(actor(req).id, valid.params.mailboxId, valid.body.on) });
+});
+
+/** The auto follow-up of this mailbox's proposals on or off. */
+upworkRouter.put('/me/mailboxes/:mailboxId/auto-follow', validate({ params: MailboxParamsSchema, body: AutoFollowSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof AutoFollowSchema>, z.infer<typeof MailboxParamsSchema>>;
+  res.json({ mailboxes: await mailboxes.setMailboxAutoFollow(actor(req).id, valid.params.mailboxId, valid.body.on) });
 });
 
 /** The gap between two emails of this mailbox (PLAN.md §7). */

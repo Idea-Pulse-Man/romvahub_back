@@ -328,7 +328,7 @@ export interface EmailView {
   problems: string[];
   /** PLAN.md §9: the job's emails that bounced ("address not found"): never emailed again. */
   bounced: string[];
-  /** PLAN.md §9: the auto follow-up of this job (null: no proposal email yet, or not the user's own job). */
+  /** PLAN.md §9: the auto follow-up of this job (null: not the user's own job); before the proposal went, only on or off. */
   autoFollow: AutoFollowView | null;
   /** The emails found for the job (the chosen person's first), and those marked "No more emails". */
   emails: string[];
@@ -376,7 +376,8 @@ const RUNNING = ['waiting', 'working'];
  * writing its text. `on`: the My profile switch.
  */
 export interface AutoFollowView {
-  state: 'waiting' | 'sent' | 'stopped' | null;
+  /** `off` / `on`: the user's choice for this job (`on`: before the proposal went). */
+  state: 'waiting' | 'sent' | 'stopped' | 'off' | 'on' | null;
   at: string | null;
   zone: string | null;
   note: string | null;
@@ -473,7 +474,7 @@ function followUpOf(
 }
 
 function autoFollowOf(link: ProposalLink, settings: MailSettings): AutoFollowView {
-  const state = link.autoFollowState === 'waiting' || link.autoFollowState === 'sent' || link.autoFollowState === 'stopped' ? link.autoFollowState : null;
+  const state = (['waiting', 'sent', 'stopped', 'off', 'on'] as const).find((one) => one === link.autoFollowState) ?? null;
   return {
     state,
     at: link.autoFollowAt?.toISOString() ?? null,
@@ -642,7 +643,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     to,
     noMoreEmails: emails.filter((email) => settings.noMoreEmails.includes(email)),
     bounced: emails.filter((email) => bounced.includes(email)),
-    autoFollow: mine && sentRows.some((one) => one.kind !== 'followup') ? autoFollowOf(link, settings) : null,
+    autoFollow: mine ? autoFollowOf(link, settings) : null,
     mailboxes,
     lastMailboxId: await shownMailboxId(link.userId, settings.lastMailboxId),
     hasAddress: Boolean(link.proposalBidderAddress?.trim()),

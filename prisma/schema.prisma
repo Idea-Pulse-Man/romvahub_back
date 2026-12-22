@@ -238,6 +238,8 @@ model UpworkMailbox {
   sendGapMinutes   Int              @default(5)
   /// The gap ±1 minute, at random.
   sendGapRandom    Boolean          @default(true)
+  /// The auto follow-up of proposals sent from this mailbox (2026-12-21); false: none is planned.
+  autoFollow       Boolean          @default(true)
   /// PLAN.md §9: the server reads an app-password mailbox's Inbox by IMAP: the last UID read (in this UIDVALIDITY),
   /// when, and why it could not (null: it worked).
   inboxUid         Int?
@@ -803,7 +805,8 @@ model UpworkJobUser {
   proposalMailPictures  Json?
   /// The follow-up email being written (2026-12-20); cleared when it is sent.
   proposalFollowUp      String?
-  /// Auto follow-up (PLAN.md §9): when it goes (null: none planned), `waiting`, `sent` or `stopped`, why it stopped,
+  /// Auto follow-up (PLAN.md §9): when it goes (null: none planned), `waiting`, `sent` or `stopped`, or the user's
+  /// choice for this job: `off` (never planned) or `on` (planned even when the mailbox or profile is off); why it stopped,
   /// and the AI run writing its text (cleared when its text was taken).
   autoFollowAt          DateTime?
   autoFollowState       String?

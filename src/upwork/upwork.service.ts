@@ -13,22 +13,23 @@
  *   TRASH_DAYS later. The job itself goes with its last user. Nothing is
  *   archived, and Postgres reuses the space (Storage → "Compact Upwork jobs").
  */
-import { Prisma } from '../generated/prisma/client.js';
+import { Prisma, type UpworkJobStatus } from '../generated/prisma/client.js';
 import { NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
 import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
-import { linkJob, noteNobody } from './clients.js';
+import { clientRetyped, companyReread, linkJob, noteNobody } from './clients.js';
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
 import { RULES_VERSION } from './client-rules.js';
 import { afterWatchSave } from './page-check.js';
 import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { contactInEnglish, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
+import { contactInEnglish, jobWritten, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
+import { isRestricted, ownFinds, restrictJob } from './activity.js';
 import { questionsOf } from './proposal-text.js';
 import { reviewsToCopy } from './reviews.js';
 import { keepBeforeRemoving } from './saved-people.js';
@@ -39,6 +40,7 @@ import type {
   ListUpworkJobsQuery,
   PersonContactInput,
   SaveContactInput,
+  ClientInfoInput,
   SaveUpworkJobsInput,
   UpdateUpworkJobInput,
   UpworkDashboardQuery,
@@ -117,6 +119,7 @@ type LinkRow = Prisma.UpworkJobUserGetPayload<{
   include: {
     job: true;
     user: { select: { id: true; email: true; profile: { select: { firstName: true; lastName: true } } } };
+    proposalSteps: { select: { step: true } };
   };
 }>;
 type JobRow = LinkRow['job'];
@@ -139,17 +142,20 @@ export function clientPeople(row: { clientName: string | null; clientNames: stri
  * have it too.
  */
 export function clientCompany(
-  row: { description: string; clientCompany: string | null; title?: string | null },
+  row: { description: string; clientCompany: string | null; clientWebsite?: string | null; title?: string | null; clientHistory?: string | null },
   found: { company: string | null; website: string | null; sure: boolean; mode: string } | null,
 ) {
   const typed = found?.mode === 'manual' ? found : null;
   const sure = found?.sure ? found : null;
   const own = realCompany(row.clientCompany, row.title);
-  const site = ownWebsite(row.description, own, row.title);
+  // Typed on the Client card: that website ("" = none, not the one found).
+  const cleared = row.clientWebsite === '';
+  // 12-21: the client's own past job titles name their site too ("Website updates - theresortscollection.com").
+  const site = domainOf(row.clientWebsite) || (cleared ? null : ownWebsite(row.description, own, row.title, row.clientHistory));
   return {
     company:
       typed?.company || own || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
-    website: domainOf(typed?.website) || site || domainOf(sure?.website) || null,
+    website: domainOf(typed?.website) || site || (cleared ? null : domainOf(sure?.website)) || null,
   };
 }
 
@@ -259,7 +265,9 @@ function jobView(link: LinkRow, full: boolean) {
     people: people.map(personView),
     /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
     reach: { ...reach, person: english(reach.person) },
-    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'skipped',
+    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'flagged' | 'skipped',
+    /** The Proposal tab's cards 2, 3 and 4 all have text (2026-12-21): shown as "Ready to bid", never stored as a status. */
+    readyToBid: READY_STEPS.every((step) => link.proposalSteps.some((one) => one.step === step)),
     notes: link.notes,
     source: link.source,
     /** Read by this user since (null: unread): the list shows it faded. */
@@ -299,9 +307,16 @@ async function learnJobsEnglish(
   );
 }
 
+/** The Proposal tab's cards 2, 3 and 4: all three with text = "Ready to bid" (shown only, not a status). */
+const READY_STEPS = [2, 3, 4];
+/** Only which of cards 2–4 have text (not the texts): for `readyToBid`. Kept out of `as const` (Prisma's arrays are not read-only). */
+const readyWhere: Prisma.UpworkProposalStepWhereInput = { step: { in: READY_STEPS }, NOT: [{ text: null }, { text: '' }] };
+const readySteps = { where: readyWhere, select: { step: true } } as const;
+
 const include = {
   job: true,
   user: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
+  proposalSteps: readySteps,
 } as const;
 
 /**
@@ -421,6 +436,7 @@ async function upsertJob(input: UpworkJobInput, betaUVersion: string | null) {
   if (questions && !questions.length && row.screeningQuestions === null) {
     row = await prisma.upworkJob.update({ where: { id: row.id }, data: { screeningQuestions: [] } });
   }
+  if (had && rules.data.clientCompany) await companyReread(row, had.clientCompany);
   // Its client (`clients.ts`): what was found for another job of theirs comes onto this one, and the client keeps this job's facts.
   return linkJob(row);
 }
@@ -441,6 +457,7 @@ async function saveOne(actor: UpworkActor, job: UpworkJobInput, betaUVersion: st
     });
     return { id: existing.id, jobId: shared.id, created: false, restored: restore, trashed: Boolean(existing.deletedAt) && !restore };
   }
+  // The status is each user's own (2026-12-21): a job another user applied to comes in as New.
   const link = await prisma.upworkJobUser.create({
     data: { userId: actor.id, jobId: shared.id, source: job.source ?? null },
     select: { id: true },
@@ -600,9 +617,10 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       ? computedPage(where, sort, way, skip, query.pageSize)
       : prisma.upworkJobUser.findMany({ where, orderBy, include: listInclude, skip, take: query.pageSize }),
   ]);
-  await learnJobsEnglish(rows);
+  const seen = await asSeen(actor, rows);
+  await learnJobsEnglish(seen);
   return {
-    items: rows.map((row) => toJob(row, { full: false })),
+    items: seen.map((row) => toJob(row, { full: false })),
     total,
     trashCount,
     appliedCount,
@@ -695,7 +713,19 @@ async function computedPage(
 export async function findOwned(actor: UpworkActor, id: string) {
   const row = await prisma.upworkJobUser.findUnique({ where: { id }, include });
   if (!row || (!isAdmin(actor) && row.userId !== actor.id)) throw new NotFoundError('No such Upwork job.');
-  return row;
+  return (await asSeen(actor, [row]))[0]!;
+}
+
+/**
+ * A restricted user's own copies (2026-12-21, `activity.ts`): the shared job with only what their own searches
+ * found. For reading only: every write reads the job again by its id.
+ */
+async function asSeen<T extends { userId: string; job: Parameters<typeof restrictJob>[0] }>(actor: UpworkActor, rows: T[]): Promise<T[]> {
+  if (isAdmin(actor) || rows.length === 0 || !(await isRestricted(actor.id))) return rows;
+  const own = await ownFinds(actor.id, rows.map((row) => row.job.id));
+  return rows.map((row) =>
+    row.userId === actor.id ? { ...row, job: restrictJob(row.job, own.get(row.job.id), { people: peopleOf, contact: savedContact }) } : row,
+  );
 }
 
 export async function getJob(actor: UpworkActor, id: string) {
@@ -709,7 +739,8 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
   const row = await prisma.upworkJobUser.update({
     where: { id },
     data: {
-      ...(input.status ? { status: input.status.toUpperCase() as 'NEW' } : {}),
+      // Each user's own (2026-12-21, the user: "a bid is not same b bided"): another user's copy keeps its status.
+      ...(input.status ? { status: input.status.toUpperCase() as UpworkJobStatus } : {}),
       ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
       ...(input.read !== undefined ? { readAt: input.read ? new Date() : null } : {}),
       ...(input.important !== undefined ? { importantAt: input.important ? new Date() : null } : {}),
@@ -754,7 +785,7 @@ export async function findJobLinkedin(actor: UpworkActor, id: string, input: Fin
 
 export async function saveJobContact(actor: UpworkActor, id: string, input: SaveContactInput) {
   const link = await findOwned(actor, id);
-  await saveContact(link.jobId, input);
+  await saveContact(link.jobId, input, actor.id);
   return getJob(actor, id);
 }
 
@@ -777,6 +808,40 @@ export async function setClientPerson(actor: UpworkActor, id: string, name: stri
   return getJob(actor, id);
 }
 
+/**
+ * The Client card corrected by hand (2026-12-21, the user: company "iPhone" read from "an app for iPhone and
+ * Android"): name, company, website, city, country as typed; an empty one is emptied. Shared, like the job.
+ * A later save by betaU never writes over them (`FILLED_ONCE`): an emptied company is kept as "Individual"
+ * (no company) so it is not filled again. A contact typed by hand takes the new company and website too.
+ */
+export async function saveJobClient(actor: UpworkActor, id: string, input: ClientInfoInput) {
+  const link = await findOwned(actor, id);
+  const before = await prisma.upworkJob.findUniqueOrThrow({ where: { id: link.jobId } });
+  const shown = clientPeople(before, peopleOf(before.people)).name;
+  const data: Prisma.UpworkJobUpdateInput = {};
+  if ((input.name ?? '') !== (shown ?? '')) {
+    const others = clientNames(before).filter((one) => one.toLowerCase() !== (shown ?? '').toLowerCase() && one.toLowerCase() !== input.name?.toLowerCase());
+    const names = [...(input.name ? [input.name] : []), ...others].slice(0, 3);
+    data.clientName = names[0] ?? null;
+    data.clientNames = names;
+  }
+  const company = input.company ?? (realCompany(before.clientCompany, before.title) ? 'Individual' : before.clientCompany);
+  if (company !== before.clientCompany) data.clientCompany = company;
+  const website = input.website ? domainOf(input.website) : '';
+  if (website !== clientCompany(before, contactView(before).info).website) data.clientWebsite = website;
+  if (input.city !== before.clientCity) data.clientCity = input.city;
+  if (input.country !== before.clientCountry) data.clientCountry = input.country;
+  const typed = savedContact(before.contact);
+  if (typed?.mode === 'manual' && (typed.company !== input.company || domainOf(typed.website) !== domainOf(input.website))) {
+    data.contact = { ...typed, company: input.company, website: input.website } as unknown as Prisma.InputJsonObject;
+  }
+  if (Object.keys(data).length === 0) return getJob(actor, id);
+  await prisma.upworkJob.update({ where: { id: link.jobId }, data });
+  await clientRetyped(before, link.jobId);
+  await jobWritten(link.jobId);
+  return getJob(actor, id);
+}
+
 export async function removeJobPerson(actor: UpworkActor, id: string, personId: string) {
   const link = await findOwned(actor, id);
   await removePerson(link.jobId, personId);
@@ -785,7 +850,7 @@ export async function removeJobPerson(actor: UpworkActor, id: string, personId: 
 
 export async function saveJobPersonContact(actor: UpworkActor, id: string, personId: string, input: PersonContactInput) {
   const link = await findOwned(actor, id);
-  await savePersonContact(link.jobId, personId, input);
+  await savePersonContact(link.jobId, personId, input, actor.id);
   return getJob(actor, id);
 }
 
@@ -954,7 +1019,7 @@ export async function dashboard(actor: UpworkActor, query: UpworkDashboardQuery)
       WHERE ${scope} AND j."experienceLevel" IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 5`,
   ]);
   const named = (rows: Array<{ name: string; count: bigint }>) => rows.map((row) => ({ name: row.name, count: num(row.count) }));
-  const statusCounts = { new: 0, saved: 0, applied: 0, reply: 0, skipped: 0 };
+  const statusCounts = { new: 0, saved: 0, applied: 0, reply: 0, flagged: 0, skipped: 0 };
   for (const row of statuses) statusCounts[row.name as keyof typeof statusCounts] = num(row.count);
 
   let perUser: Array<{ id: string; email: string; name: string; total: number; last7: number; today: number }> | undefined;

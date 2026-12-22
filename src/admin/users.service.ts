@@ -34,7 +34,7 @@ import type { CreateUserInput, UpdateUserInput, UserAccountStatus } from './user
 import { buildLocationLabel } from '../auth/login-enrichment.js';
 import { accessOf, remoteColumns, upworkColumn, type Area, type AreaLevel } from '../auth/access.js';
 import { normalizeShares } from '../keys/key-access.js';
-import { pageArea, pagesOf, type PageKey } from '../auth/pages.js';
+import { effectivePages, pageArea, pagesOf, type PageKey } from '../auth/pages.js';
 
 /** One row in the admin's user list, and the shape the profile switcher reads. */
 export interface AdminUserSummary {
@@ -50,6 +50,8 @@ export interface AdminUserSummary {
   upwork: AreaLevel;
   /** Pages still being built that are turned on for this account (`auth/pages.ts`). */
   pages: PageKey[];
+  /** Upwork: sees only their own finds on shared jobs, and no live updates from other users (`upwork/activity.ts`). */
+  restricted: boolean;
   status: UserAccountStatus;
   createdAt: string;
   /** Most recent successful sign-in, if any. */
@@ -119,6 +121,7 @@ const summarySelect = {
   superAdmin: true,
   canControlKeys: true,
   pageAccess: true,
+  upworkRestricted: true,
   status: true,
   createdAt: true,
   profile: {
@@ -149,6 +152,7 @@ type SummaryRow = {
   superAdmin: boolean;
   canControlKeys: boolean;
   pageAccess: string[];
+  upworkRestricted: boolean;
   status: 'ACTIVE' | 'SUSPENDED';
   createdAt: Date;
   profile: {
@@ -191,7 +195,8 @@ async function toSummary(row: SummaryRow): Promise<AdminUserSummary> {
     superAdmin: row.superAdmin,
     canControlKeys: row.superAdmin || row.canControlKeys,
     ...accessOf(row),
-    pages: pagesOf(row),
+    pages: effectivePages(row),
+    restricted: row.upworkRestricted,
     status: toApiStatus(row.status),
     createdAt: row.createdAt.toISOString(),
     lastLoginAt: last?.createdAt.toISOString() ?? null,
@@ -402,6 +407,9 @@ export async function createUser(input: CreateUserInput, actor?: AdminActor): Pr
   return getUser(user.id);
 }
 
+/** Telegram's "restricted by admin" line to that user; set by `telegram/upwork-alerts.ts`. */
+export const userHooks: { restrictChanged?: (userId: string, restricted: boolean) => Promise<void> } = {};
+
 export async function updateUser(
   actorOrId: string | AdminActor,
   userId: string,
@@ -411,7 +419,7 @@ export async function updateUser(
   const actorId = actor.id;
   const existing = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, remoteAccess: true, upworkRole: true, status: true, superAdmin: true, canControlKeys: true, pageAccess: true },
+    select: { id: true, role: true, remoteAccess: true, upworkRole: true, status: true, superAdmin: true, canControlKeys: true, pageAccess: true, upworkRestricted: true },
   });
   if (!existing) throw new NotFoundError('No such account.');
   const current = { superAdmin: existing.superAdmin, ...accessOf(existing) };
@@ -421,8 +429,13 @@ export async function updateUser(
     if (existing.superAdmin) throw new BadRequestError('The Super Admin always controls users’ API keys.');
   }
   if (!canSee(actor, current)) throw new NotFoundError('No such account.');
+  if (input.restricted !== undefined) {
+    if (!actor.superAdmin && actor.upwork !== 'admin') throw new ForbiddenError('Only the Super Admin or an Upwork Admin can restrict a user.');
+    if (current.upwork !== 'user' || existing.superAdmin) throw new BadRequestError('Only an Upwork User can be restricted.');
+  }
 
-  // Page access: the Super Admin, or an admin of each changed page's area (their own account too).
+  // Page access: the Super Admin, or an admin of each changed page's area; set on that area's Users only
+  // (its admins always have the page).
   let pages: PageKey[] | undefined;
   if (input.pages !== undefined) {
     const before = pagesOf(existing);
@@ -432,6 +445,13 @@ export async function updateUser(
       const area = pageArea(key);
       if (!actor.superAdmin && actor[area] !== 'admin') {
         throw new ForbiddenError(`Only the Super Admin or a ${AREA_NAME[area]} Admin can turn this page on or off.`);
+      }
+      if (current[area] !== 'user') {
+        throw new BadRequestError(
+          current[area] === 'admin'
+            ? `A ${AREA_NAME[area]} Admin always has this page.`
+            : `This account has no ${AREA_NAME[area]} access.`,
+        );
       }
     }
     pages = after;
@@ -494,6 +514,9 @@ export async function updateUser(
       ...(changed.includes('upwork') ? { upworkRole: upworkColumn(wanted.upwork) } : {}),
       ...(input.canControlKeys !== undefined && !existing.superAdmin ? { canControlKeys: input.canControlKeys } : {}),
       ...(pages ? { pageAccess: pages } : {}),
+      ...(input.restricted !== undefined ? { upworkRestricted: input.restricted } : {}),
+      // No longer an Upwork User (an admin, or no Upwork access): not restricted any more.
+      ...(changed.includes('upwork') && wanted.upwork !== 'user' ? { upworkRestricted: false } : {}),
       // Not an admin of any area any more: the switch goes off with it.
       ...(wanted.remote !== 'admin' && wanted.upwork !== 'admin' ? { canControlKeys: false } : {}),
     },
@@ -501,6 +524,12 @@ export async function updateUser(
 
   // No longer an admin of an area: the keys this account shared with it go back to "Only me".
   if (changed.length > 0) await normalizeShares(userId);
+
+  // Restrict turned on or off: the user hears it on their Upwork Telegram (sent in the background).
+  const restrictedNow = changed.includes('upwork') && wanted.upwork !== 'user' ? false : (input.restricted ?? existing.upworkRestricted);
+  if (restrictedNow !== existing.upworkRestricted && userHooks.restrictChanged) {
+    void userHooks.restrictChanged(userId, restrictedNow).catch(() => undefined);
+  }
 
   // Password change, suspend or new access: end live sessions so a stolen/open
   // browser cannot keep using the account, and the access is read again at the

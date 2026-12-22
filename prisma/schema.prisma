@@ -89,6 +89,8 @@ enum UpworkJobStatus {
   APPLIED @map("applied")
   /// The client replied to the proposal (stays on the Applied tab).
   REPLY   @map("reply")
+  /// Marked by the user to look at again (2026-12-21); stays on the Jobs tab.
+  FLAGGED @map("flagged")
   SKIPPED @map("skipped")
 
   @@map("upwork_job_status")
@@ -116,62 +118,66 @@ enum UserAccountStatus {
 /// gives it some. Two business areas: Remote (`role` + `remoteAccess`) and
 /// Upwork (`upworkRole`); the Super Admin is Admin of both.
 model User {
-  id           String            @id @default(uuid()) @db.Uuid
-  email        String            @unique
-  passwordHash String
+  id             String            @id @default(uuid()) @db.Uuid
+  email          String            @unique
+  passwordHash   String
   /// The Remote (romva) area's level, when `remoteAccess` is on.
-  role         UserRole          @default(USER)
+  role           UserRole          @default(USER)
   /// Off: no Remote access at all (a new sign-up, or an Upwork-only account).
   /// An ADMIN always has it on.
-  remoteAccess Boolean           @default(true)
+  remoteAccess   Boolean           @default(true)
   /// The Upwork area's level. Set by the Super Admin (Admin) or an Upwork Admin (User).
-  upworkRole   AreaRole          @default(NONE)
-  status       UserAccountStatus @default(ACTIVE)
+  upworkRole     AreaRole          @default(NONE)
+  status         UserAccountStatus @default(ACTIVE)
   /// The Super Admin (support@romva.space): an admin who may also create and
   /// revoke Profile tokens for the extension and the agent.
-  superAdmin   Boolean           @default(false)
+  superAdmin     Boolean           @default(false)
   /// An area admin who may see, manage and use the API keys of the users of their
   /// area(s) (`keys/key-access.ts`). Off by default; only the Super Admin turns it on.
-  canControlKeys Boolean         @default(false)
+  canControlKeys Boolean           @default(false)
   /// Pages still being built that an admin turned on for this account (`auth/pages.ts`), e.g. `htmlStyle`
   /// (a job's HTML Style tab). Not listed: the page is hidden and its API refused. Default: none.
-  pageAccess   String[]          @default([])
+  pageAccess     String[]          @default([])
+  /// Upwork (2026-12-21): a restricted user sees only what their own searches found on a shared job (the people,
+  /// emails, phones and LinkedIns: `upwork/activity.ts`), and other users' changes do not light up their lists.
+  /// Other users still see what they find. Set by the Super Admin or an Upwork Admin on Upwork Users only.
+  upworkRestricted Boolean        @default(false)
   /// The AI romva's Resumes, cover letters and answers use for this user (Remote):
   /// openai, gemini, anthropic or deepseek. Null: the server's AI Settings.
-  remoteAi     String?
+  remoteAi       String?
   /// The model and effort this user's own AI key uses, per AI ({ openai: { model, effort }, ... });
   /// the default for every Profile without its own (Remote → Preferences → My API keys).
   /// Null or left out: the server's model when it is the same AI, else that AI's default; the AI's own effort.
   remoteAiModels Json?
   /// The authenticator app's secret (encrypted, see `crypto/secret-box.ts`).
   /// Required for the Super Admin: set up on the first sign-in, asked for on every one.
-  totpSecret    String?
-  totpEnabledAt DateTime?
+  totpSecret     String?
+  totpEnabledAt  DateTime?
   /// The last 30-second step a code was accepted for, so a code is never taken twice.
-  totpLastStep  Int?
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  totpLastStep   Int?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
 
   profileTokensCreated ProfileToken[]
   loginChallenges      LoginChallenge[]
 
   /// Legacy 1:1 Resume stub for `/api/profile`. Application Profiles are
   /// first-class rows (often with `userId` null) shared via `ProfileShare`.
-  profile       Profile?
-  profileShares ProfileShare[]
-  settings      Settings?
-  aiPrompts     UserAiPrompts?
-  bids          Bid[]
-  refreshTokens RefreshToken[]
-  loginHistory  LoginHistory[]
-  notificationsReceived Notification[] @relation("NotificationRecipient")
-  notificationsSent     Notification[] @relation("NotificationSender")
+  profile               Profile?
+  profileShares         ProfileShare[]
+  settings              Settings?
+  aiPrompts             UserAiPrompts?
+  bids                  Bid[]
+  refreshTokens         RefreshToken[]
+  loginHistory          LoginHistory[]
+  notificationsReceived Notification[]       @relation("NotificationRecipient")
+  notificationsSent     Notification[]       @relation("NotificationSender")
   /// The Upwork jobs this user saved (each job is shared: `UpworkJob`).
   upworkJobs            UpworkJobUser[]
   upworkPersonCards     UpworkPersonCard[]
   upworkSavedPeople     UpworkSavedPerson[]
-  upworkTokens          UpworkToken[] @relation("UpworkTokenUser")
-  upworkTokensCreated   UpworkToken[] @relation("UpworkTokenCreator")
+  upworkTokens          UpworkToken[]        @relation("UpworkTokenUser")
+  upworkTokensCreated   UpworkToken[]        @relation("UpworkTokenCreator")
   /// My profile (Upwork): the user's own keys, preferred AI, default service and Telegram.
   serviceKeys           UserServiceKey[]
   /// Which key this user uses for each service: their own, one an admin provides, or (an admin) a user's.
@@ -184,12 +190,16 @@ model User {
   upworkMailStyles      UpworkMailStyle[]
   /// Proposal emails betaU sends from the mail signed in in this user's browser (PLAN.md §1, phase 3).
   upworkMailTasks       UpworkMailTask[]
+  upworkBetamBrowsers   UpworkBetamBrowser[]
+  upworkMailMarks       UpworkMailMark[]
   /// PLAN.md §4 (2026-12-19): brand styles, pictures for emails, mail AI runs, Compose drafts and their queue.
   upworkBrandStyles     UpworkBrandStyle[]
   upworkMailImages      UpworkMailImage[]
   upworkMailAi          UpworkMailAi[]
   upworkMailDrafts      UpworkMailDraft[]
   upworkMailQueue       UpworkMailQueue[]
+  /// Every search this user ran and the credits it cost (the admin's Activity page, `upwork/activity.ts`).
+  upworkActivity        UpworkActivity[]
 
   @@map("users")
 }
@@ -198,33 +208,48 @@ model User {
 /// Gmail, Yahoo, iCloud, Zoho or another server) or Outlook (the Microsoft sign-in, Mail.Send). The
 /// password or refresh token is encrypted (`crypto/secret-box.ts`).
 model UpworkMailbox {
-  id         String    @id @default(uuid()) @db.Uuid
-  userId     String    @db.Uuid
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id               String           @id @default(uuid()) @db.Uuid
+  userId           String           @db.Uuid
+  user             User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// `smtp` (an app password), `outlook` (Microsoft Graph) or `browser` (betaU sends from the mail signed in in the
   /// browser, phase 3: no secret).
-  kind       String
+  kind             String
   /// gmail, yahoo, icloud, zoho, other (smtp); outlook; or, for `browser`, gmail, outlook (outlook.live.com) or
   /// office (Outlook for work or school, outlook.office.com).
-  provider   String
-  address    String
+  provider         String
+  address          String
   /// The name Microsoft gives the account (Outlook); emails go out under the bidder's name when there is one.
-  fromName   String?
-  smtpHost   String?
-  smtpPort   Int?
+  fromName         String?
+  smtpHost         String?
+  smtpPort         Int?
   /// TLS from the start (port 465); false: STARTTLS (port 587).
-  smtpSecure Boolean?
+  smtpSecure       Boolean?
   /// The app password (smtp) or the refresh token (outlook), encrypted; "" for `browser`.
-  secret     String
+  secret           String
   /// The ★ mailbox: used when this browser has none of its own and the profile none last used.
-  isDefault  Boolean   @default(false)
+  isDefault        Boolean          @default(false)
   /// Why the last send or test failed (null: it worked).
-  lastError  String?
-  lastUsedAt DateTime?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  sent       UpworkMailSent[]
-  tasks      UpworkMailTask[]
+  lastError        String?
+  lastUsedAt       DateTime?
+  /// Warm-up (PLAN.md §6): the day it started (10 emails a day, 5 more every second day up to the daily limit);
+  /// null: no warm-up (mailboxes added before 2026-12-20, or turned off).
+  warmupFrom       DateTime?
+  /// The gap between two emails of this mailbox (PLAN.md §7), in minutes; 0: no gap.
+  sendGapMinutes   Int              @default(5)
+  /// The gap ±1 minute, at random.
+  sendGapRandom    Boolean          @default(true)
+  /// The auto follow-up of proposals sent from this mailbox (2026-12-21); false: none is planned.
+  autoFollow       Boolean          @default(true)
+  /// PLAN.md §9: the server reads an app-password mailbox's Inbox by IMAP: the last UID read (in this UIDVALIDITY),
+  /// when, and why it could not (null: it worked).
+  inboxUid         Int?
+  inboxUidValidity String?
+  inboxCheckedAt   DateTime?
+  inboxError       String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  sent             UpworkMailSent[]
+  tasks            UpworkMailTask[]
 
   @@unique([userId, kind, address])
   @@index([userId])
@@ -247,24 +272,30 @@ model UpworkMailStyle {
 
 /// A proposal Apply emailed: from which mailbox, to whom, the subject and when.
 model UpworkMailSent {
-  id          String         @id @default(uuid()) @db.Uuid
+  id            String         @id @default(uuid()) @db.Uuid
   /// Null (PLAN.md §4 phase 2): sent from Compose, for no job.
-  jobUserId   String?         @db.Uuid
-  jobUser     UpworkJobUser?  @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  jobUserId     String?        @db.Uuid
+  jobUser       UpworkJobUser? @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
   /// Compose: the draft it was sent from.
-  draftId     String?         @db.Uuid
-  mailboxId   String?        @db.Uuid
-  mailbox     UpworkMailbox? @relation(fields: [mailboxId], references: [id], onDelete: SetNull)
-  fromAddress String
-  toAddress   String
-  subject     String
-  messageId   String?
+  draftId       String?        @db.Uuid
+  mailboxId     String?        @db.Uuid
+  mailbox       UpworkMailbox? @relation(fields: [mailboxId], references: [id], onDelete: SetNull)
+  fromAddress   String
+  toAddress     String
+  subject       String
+  /// The email's own Message-ID ("<uuid@domain>", PLAN.md §6): a follow-up answers it (In-Reply-To/References).
+  messageId     String?
+  /// Gmail's thread (a Google mailbox): a follow-up goes into it.
+  threadId      String?
+  /// Inbox first (PLAN.md §6): the proposal went as a plain letter while the job has a designed email; the
+  /// follow-up carries the designed one.
+  heldDesign    Boolean        @default(false)
   /// `proposal` (Apply) or `followup` (Follow up, 2026-12-20).
-  kind        String         @default("proposal")
+  kind          String         @default("proposal")
   /// Who bid, as the email went out (2026-12-20): a follow-up goes out as the same bidder, from the same mailbox.
   bidderName    String?
   bidderCountry String?
-  sentAt      DateTime       @default(now())
+  sentAt        DateTime       @default(now())
 
   @@index([jobUserId, sentAt(sort: Desc)])
   @@index([mailboxId, sentAt])
@@ -337,35 +368,35 @@ model UpworkMailAi {
 
 /// A Compose email (PLAN.md §4 phase 2): to anyone, not a proposal.
 model UpworkMailDraft {
-  id         String   @id @default(uuid()) @db.Uuid
-  userId     String   @db.Uuid
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @db.Uuid
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// [{ email, name }]
-  to         Json
+  to           Json
   /// intro | followup | thanks | other
-  purpose    String   @default("intro")
-  brief      String   @default("")
-  subject    String   @default("")
-  text       String   @default("")
+  purpose      String   @default("intro")
+  brief        String   @default("")
+  subject      String   @default("")
+  text         String   @default("")
   /// The AI's or the hand-edited HTML (null: romva fills the style).
-  html       String?
-  styleKey   String?
-  brand      String?
+  html         String?
+  styleKey     String?
+  brand        String?
   /// romva | free | edit
-  by         String   @default("romva")
+  by           String   @default("romva")
   /// The AI runs: the words, and the designs.
-  wordsAiId  String?  @db.Uuid
-  designAiId String?  @db.Uuid
-  designs    Json?
+  wordsAiId    String?  @db.Uuid
+  designAiId   String?  @db.Uuid
+  designs      Json?
   /// Follow up: the job it follows.
-  jobUserId  String?  @db.Uuid
-  usePortfolio Boolean @default(true)
+  jobUserId    String?  @db.Uuid
+  usePortfolio Boolean  @default(true)
   /// draft | sending | sent
-  status     String   @default("draft")
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  status       String   @default("draft")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  queue      UpworkMailQueue[]
+  queue UpworkMailQueue[]
 
   @@index([userId, updatedAt(sort: Desc)])
   @@map("upwork_mail_drafts")
@@ -373,26 +404,38 @@ model UpworkMailDraft {
 
 /// One Compose email to one person, sent in turn with a pause and the mailbox's daily limit.
 model UpworkMailQueue {
-  id        String          @id @default(uuid()) @db.Uuid
-  userId    String          @db.Uuid
-  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  draftId   String          @db.Uuid
-  draft     UpworkMailDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
-  mailboxId String          @db.Uuid
-  toEmail   String
-  toName    String?
-  subject   String
-  html      String
-  text      String
-  /// waiting | sent | failed
-  status    String          @default("waiting")
-  message   String?
-  sendAfter DateTime        @default(now())
-  sentAt    DateTime?
-  createdAt DateTime        @default(now())
+  id         String           @id @default(uuid()) @db.Uuid
+  userId     String           @db.Uuid
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Compose: the draft; null for a job's proposal or follow-up (PLAN.md §7).
+  draftId    String?          @db.Uuid
+  draft      UpworkMailDraft? @relation(fields: [draftId], references: [id], onDelete: Cascade)
+  /// A job's proposal or follow-up waiting for its mailbox's gap (PLAN.md §7).
+  jobUserId  String?          @db.Uuid
+  jobUser    UpworkJobUser?   @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  /// compose | proposal | followup
+  kind       String           @default("compose")
+  /// The bidder's name the email goes out under (a job's email).
+  fromName   String?
+  /// Inbox first (PLAN.md §6): a plain letter while the job has a designed email.
+  heldDesign Boolean          @default(false)
+  mailboxId  String           @db.Uuid
+  toEmail    String
+  toName     String?
+  subject    String
+  html       String
+  text       String
+  /// waiting | sending | sent | failed
+  status     String           @default("waiting")
+  message    String?
+  sendAfter  DateTime         @default(now())
+  sentAt     DateTime?
+  createdAt  DateTime         @default(now())
 
   @@index([status, sendAfter])
   @@index([draftId])
+  @@index([jobUserId])
+  @@index([mailboxId, status])
   @@map("upwork_mail_queue")
 }
 
@@ -417,6 +460,8 @@ model UpworkMailTask {
   text        String
   /// `proposal` or `followup` (2026-12-20): kept in the job's sent list as that.
   kind        String         @default("proposal")
+  /// Inbox first (PLAN.md §6): a plain letter while the job has a designed email.
+  heldDesign  Boolean        @default(false)
   /// `waiting` (for betaU), `sending` (betaU took it), `sent` or `failed`.
   status      String         @default("waiting")
   message     String?
@@ -429,19 +474,66 @@ model UpworkMailTask {
   @@map("upwork_mail_tasks")
 }
 
+/// What the inbox said about an address romva emailed (PLAN.md §9, 2026-12-21): `bounced` (address not found),
+/// `unsubscribed` or `replied`. Read by betaM (Gmail's feed) or the server (IMAP, app-password mailboxes).
+model UpworkMailMark {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email     String
+  kind      String
+  /// The person's name as romva knows it (from the job), when known.
+  name      String?
+  /// The mailbox the email came to.
+  mailbox   String
+  jobUserId String?  @db.Uuid
+  subject   String   @default("")
+  snippet   String   @default("")
+  /// betam or imap.
+  via       String
+  /// The email it was read from (one mark per email and address).
+  key       String
+  at        DateTime @default(now())
+  createdAt DateTime @default(now())
+
+  @@unique([userId, key, email])
+  @@index([userId, email])
+  @@map("upwork_mail_marks")
+}
+
+/// A browser (Chrome profile or PC) with betaM in it (PLAN.md §8B, 2026-12-21): its name and the mail signed in
+/// there, as betaM last reported it (every 5 minutes). An email goes only to a betaM whose browser has its address.
+model UpworkBetamBrowser {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The id betaM made for itself when it was installed.
+  betamId   String
+  /// "Chrome · Home PC": betaM's own, the user can change it in betaM.
+  name      String
+  /// [{ provider, address }]: the mail signed in in this browser.
+  mailboxes Json     @default("[]")
+  version   String?
+  seenAt    DateTime @default(now())
+  createdAt DateTime @default(now())
+
+  @@unique([userId, betamId])
+  @@map("upwork_betam_browsers")
+}
+
 /// One Upwork job (the betaU extension scrapes it), saved once and shared by
 /// every Upwork user who saved it: its details, and what Find LinkedIn and Find
 /// contact found. Each user's own status, notes and Trash are on their
 /// `UpworkJobUser`; the job is removed when its last user is gone.
 model UpworkJob {
-  id       String @id @default(uuid()) @db.Uuid
+  id              String    @id @default(uuid()) @db.Uuid
   /// Upwork's job id, the `~01…` in the job's link.
-  upworkId String @unique
-  url      String
-  title    String
-  description String @default("")
+  upworkId        String    @unique
+  url             String
+  title           String
+  description     String    @default("")
   category        String?
-  skills          String[] @default([])
+  skills          String[]  @default([])
   experienceLevel String?
   duration        String?
   workload        String?
@@ -449,15 +541,15 @@ model UpworkJob {
   locationLimit   String?
   postedAt        DateTime?
   /// `hourly` or `fixed`.
-  payType      String?
-  hourlyMin    Float?
-  hourlyMax    Float?
-  fixedBudget  Float?
+  payType         String?
+  hourlyMin       Float?
+  hourlyMax       Float?
+  fixedBudget     Float?
   /// As Upwork shows it: "Less than 5", "10 to 15", "50+".
-  proposals    String?
-  interviewing Int?
-  invitesSent  Int?
-  connects     Int?
+  proposals       String?
+  interviewing    Int?
+  invitesSent     Int?
+  connects        Int?
 
   clientCountry         String?
   clientCity            String?
@@ -473,8 +565,11 @@ model UpworkJob {
   clientName            String?
   /// The client's people named in the reviews, newest first, at most 3 ("Jorge", "Carlos"): `clientName` is the first.
   clientNames           String[] @default([])
-  /// When Upwork's data or the description says it.
+  /// When Upwork's data or the description says it, or the user typed it on the Client card.
   clientCompany         String?
+  /// The client's website, typed by the user on the Client card (2026-12-21). Null: never typed;
+  /// "": the user emptied it (no website, not the one found).
+  clientWebsite         String?
   /// "$17.25 /hr avg hourly rate paid", and the hours the client has paid for.
   clientAvgHourly       Float?
   clientHours           Int?
@@ -574,16 +669,16 @@ model UpworkClient {
   companySize String?
 
   /// Find people's last result for them: the people (`UpworkPerson[]`), `found` or `not_found`.
-  people         Json?
-  peopleStatus   String?
-  peopleMessage  String?
-  peopleBy       String?
-  peopleAt       DateTime?
+  people        Json?
+  peopleStatus  String?
+  peopleMessage String?
+  peopleBy      String?
+  peopleAt      DateTime?
   /// The client's own contact (`UpworkContact`): website, company email, phone, LinkedIn.
-  contact        Json?
-  contactStatus  String?
-  contactBy      String?
-  contactAt      DateTime?
+  contact       Json?
+  contactStatus String?
+  contactBy     String?
+  contactAt     DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -599,17 +694,17 @@ model UpworkClient {
 /// AI's key (`upwork/person-cards.ts`, `contact.service.ts` startCardContact). What the user typed is kept;
 /// a search fills what is empty.
 model UpworkPersonCard {
-  id      String  @id @default(uuid()) @db.Uuid
-  userId  String  @db.Uuid
-  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  name    String  @default("")
-  title   String?
-  company String?
-  website String?
-  city    String?
-  country String?
-  linkedin String?
-  notes   String?
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @db.Uuid
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name           String    @default("")
+  title          String?
+  company        String?
+  website        String?
+  city           String?
+  country        String?
+  linkedin       String?
+  notes          String?
   /// The contact (`UpworkContact`): emails, phones, LinkedIn, sources; typed ones are `mode: manual`.
   contact        Json?
   /// Null: never searched. Else `finding`, `found`, `not_found`, `need_info` or `failed`.
@@ -618,8 +713,8 @@ model UpworkPersonCard {
   contactAt      DateTime?
   /// The service or AI of the last search ("prospeo", "chatgpt:api").
   contactBy      String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
   @@index([userId, createdAt(sort: Desc)])
   @@map("upwork_person_cards")
@@ -631,21 +726,21 @@ model UpworkPersonCard {
 /// keepJobPeople) and before the user's job is removed for good; a person with only a name and a city is
 /// never kept. `jobId` is the shared `UpworkJob`'s id, on purpose without a relation: the job may go.
 model UpworkSavedPerson {
-  id       String @id @default(uuid()) @db.Uuid
-  userId   String @db.Uuid
-  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  jobId    String @db.Uuid
-  personId String
-  jobTitle String @default("")
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @db.Uuid
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobId          String    @db.Uuid
+  personId       String
+  jobTitle       String    @default("")
   /// The job's client company and place, for a person who has none of their own.
   clientCompany  String?
   clientLocation String?
   /// The person as on the job (`UpworkPerson`), with their contact.
-  person    Json
+  person         Json
   /// Removed from the page by the user: kept hidden, so the job's next change does not bring it back.
-  hiddenAt  DateTime?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  hiddenAt       DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
   @@unique([userId, jobId, personId])
   @@index([userId, createdAt(sort: Desc)])
@@ -663,29 +758,31 @@ model UpworkJobUser {
   jobId  String    @db.Uuid
   job    UpworkJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
 
-  status UpworkJobStatus @default(NEW)
-  notes  String?
+  status      UpworkJobStatus @default(NEW)
+  notes       String?
   /// `page` (Save on a job page) or `watch` (a watched search or feed page).
-  source String?
+  source      String?
   /// In the Trash since then (null: not deleted). Removed for good 5 days later.
-  deletedAt DateTime?
+  deletedAt   DateTime?
   /// Read by this user since then (the eye in the list, or opening the job); null: unread.
-  readAt    DateTime?
+  readAt      DateTime?
   /// Marked important by this user since then (the flag in the list: the line shows amber); null: not marked.
   importantAt DateTime?
 
   /// The Proposal tab: this user's note for this job's proposal ("say I can start Monday"), given to step 2.
-  proposalNote   String?
+  proposalNote          String?
   /// Run all is on: each step that is empty or out of date runs after the one before ends.
-  proposalRunAll Boolean @default(false)
+  proposalRunAll        Boolean              @default(false)
   /// "Use value" on step 1 (2026-12-08): step 2 gets the links of the works ticked there, only the links.
   /// Off (not clicked): step 2 gets nothing from step 1.
-  proposalUseLinks Boolean @default(false)
+  proposalUseLinks      Boolean              @default(false)
   /// The bidder this proposal goes out as (2026-12-17, PLAN.md §1): the name and country on the Proposal tab.
   proposalBidderName    String?
   proposalBidderCountry String?
   /// The bidder's postal address (2026-12-19), beside the name and country: the email footer's address.
   proposalBidderAddress String?
+  /// The bidder's hourly rate (2026-12-21, Run all's pop-up), as typed ("$35/hr"): step 2 writes it in the proposal.
+  proposalBidderRate    String?
   /// The emails Apply sends to, picked on its ▾ (2026-12-19; a list; null: romva's pick, the right person's emails).
   proposalMailTo        Json?
   /// "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends (null: none).
@@ -707,12 +804,20 @@ model UpworkJobUser {
   /// The pictures the email shows: { refs: bool, portfolio: bool } (left out: both on).
   proposalMailPictures  Json?
   /// The follow-up email being written (2026-12-20); cleared when it is sent.
-  proposalFollowUp String?
-  proposalSteps  UpworkProposalStep[]
+  proposalFollowUp      String?
+  /// Auto follow-up (PLAN.md §9): when it goes (null: none planned), `waiting`, `sent` or `stopped`, or the user's
+  /// choice for this job: `off` (never planned) or `on` (planned even when the mailbox or profile is off); why it stopped,
+  /// and the AI run writing its text (cleared when its text was taken).
+  autoFollowAt          DateTime?
+  autoFollowState       String?
+  autoFollowNote        String?
+  autoFollowAiId        String?              @db.Uuid
+  proposalSteps         UpworkProposalStep[]
   /// The proposal emails Apply sent for this job.
-  mailSent       UpworkMailSent[]
+  mailSent              UpworkMailSent[]
   /// Its emails betaU sends (or sent) from the mail signed in in the browser (phase 3).
-  mailTasks      UpworkMailTask[]
+  mailTasks             UpworkMailTask[]
+  mailQueue             UpworkMailQueue[]
 
   /// When this user saved it.
   createdAt DateTime @default(now())
@@ -732,10 +837,10 @@ model UpworkJobUser {
 /// reads the question here with its own token and hands the answer in here.
 /// Removed 7 days after it was made.
 model UpworkAiTask {
-  id         String    @id @default(uuid()) @db.Uuid
+  id         String     @id @default(uuid()) @db.Uuid
   /// Who asked: betaU must be signed in as this user.
-  userId     String    @db.Uuid
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId     String     @db.Uuid
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// Null (PLAN.md §4): a mail AI run (`upwork_mail_ai`) that belongs to no job (brand style, a block, Compose).
   jobId      String?    @db.Uuid
   job        UpworkJob? @relation(fields: [jobId], references: [id], onDelete: Cascade)
@@ -747,20 +852,20 @@ model UpworkAiTask {
   /// chatgpt, gemini, claude, deepseek or grok.
   site       String
   /// `light` (the quick find: a fast model) or `deep` (a search started on romva).
-  level      String    @default("deep")
+  level      String     @default("deep")
   /// Started by itself after a job was saved (the quick find), not by a click.
-  auto       Boolean   @default(false)
+  auto       Boolean    @default(false)
   /// The question, as JSON text.
   question   String
   /// 2: the first answer was not correct JSON, and it was asked once more.
-  attempt    Int       @default(1)
+  attempt    Int        @default(1)
   /// `waiting` (for betaU), `working`, `done` or `failed`.
-  status     String    @default("waiting")
+  status     String     @default("waiting")
   message    String?
   startedAt  DateTime?
   finishedAt DateTime?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
 
   @@index([userId, status])
   @@index([jobId])
@@ -771,46 +876,82 @@ model UpworkAiTask {
 /// One step of one user's proposal for one job (the job page's Proposal tab): 1 reference work,
 /// 2 write, 3 hand-written, 4 spam clean. Each step works on the text of the step before.
 model UpworkProposalStep {
-  id        String        @id @default(uuid()) @db.Uuid
+  id         String        @id @default(uuid()) @db.Uuid
   /// The user's own copy of the job: a proposal is one user's, never shared.
-  jobUserId String        @db.Uuid
-  jobUser   UpworkJobUser @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
-  step      Int
-  text      String?
+  jobUserId  String        @db.Uuid
+  jobUser    UpworkJobUser @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  step       Int
+  text       String?
   /// Steps 2–4 (2026-12-17): the proposal's title, the email subject ("Title: …" in the AI's answer, or typed).
-  subject   String?
+  subject    String?
   /// The texts before, newest first (5 at most): Undo. Each { text, subject, basedOn, site, via, model, at }.
-  history   Json?
+  history    Json?
   /// Goes up each time the text changes (made, edited by hand, undone).
-  version   Int           @default(0)
+  version    Int           @default(0)
   /// The version of the step before this text was made from; another one now: "Out of date".
-  basedOn   Int?
+  basedOn    Int?
   /// idle, waiting (for betaU), working, done or failed.
-  status    String        @default("idle")
-  message   String?
+  status     String        @default("idle")
+  message    String?
   /// The AI that made the text, how (tab: betaU's window; api: a key; hand: typed), and the model.
-  site      String?
-  via       String?
-  model     String?
+  site       String?
+  via        String?
+  model      String?
   /// betaU's task while it runs in a window.
-  taskId    String?       @db.Uuid
+  taskId     String?       @db.Uuid
   /// While it runs: the version of the step before it is made from (becomes `basedOn`).
   runBasedOn Int?
   /// Step 1: the reference works the user ticked for step 2, { version, items: [1-based positions] }.
   /// Counts only for that version of the text (a new text: every work is ticked again).
-  picks     Json?
+  picks      Json?
   /// What the text was made from besides the step before: a short hash per part ({ prompt, job,
   /// note, person, questions, portfolio, links… }). Another value now: "Out of date", with why.
-  inputs    Json?
+  inputs     Json?
   /// While it runs: the same for this run (becomes `inputs`; step 3's `with4`: step 4 is made with it).
-  runInputs Json?
-  startedAt DateTime?
-  madeAt    DateTime?
-  createdAt DateTime      @default(now())
-  updatedAt DateTime      @updatedAt
+  runInputs  Json?
+  startedAt  DateTime?
+  madeAt     DateTime?
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
 
   @@unique([jobUserId, step])
   @@map("upwork_proposal_steps")
+}
+
+/// One Upwork search a user ran, or the credits a contact service's key lost after one (2026-12-21,
+/// `upwork/activity.ts`): the admin's Activity page counts them, and a restricted user's view of a shared job
+/// keeps only the people and contact details their own rows hold. Removed with the user.
+model UpworkActivity {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// people (Find people), contact (Find contact info on a job), card (on a person card), typed (typed by hand),
+  /// credits (a key's credits went down after a search).
+  kind      String
+  /// The service or AI clicked: hunter, tavily, prospeo, icypeas, signalhire, chatgpt, gemini, claude, deepseek,
+  /// grok; manual for typed.
+  service   String
+  /// Every service and AI asked in this search (the one clicked, and the next ones of the contact chain).
+  services  String[] @default([])
+  /// The shared job (no relation: the job may be removed), the person on it (null: the job's own contact), or a card.
+  jobId     String?  @db.Uuid
+  personId  String?
+  cardId    String?  @db.Uuid
+  /// found, not_found, need_info or failed.
+  status    String?
+  /// What the search brought: the job's people (ids), and the emails, phones and LinkedIns (as written).
+  people    String[] @default([])
+  emails    String[] @default([])
+  phones    String[] @default([])
+  linkedins String[] @default([])
+  /// kind credits: how many.
+  credits   Float?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, jobId])
+  @@index([createdAt])
+  @@map("upwork_activity")
 }
 
 /// How often an Upwork method ran on an API key in a month (My profile → Keys: "used by"),
@@ -869,9 +1010,9 @@ model UpworkStudyCase {
 /// encrypted (`crypto/secret-box.ts`). Never sent back: only its last 4
 /// characters and what its account says (credits left, when they renew).
 model UserServiceKey {
-  id           String    @id @default(uuid()) @db.Uuid
-  userId       String    @db.Uuid
-  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id           String          @id @default(uuid()) @db.Uuid
+  userId       String          @db.Uuid
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// hunter, tavily, prospeo, icypeas (contact services); openai, gemini, anthropic, deepseek (AIs).
   service      String
   keyEncrypted String
@@ -879,7 +1020,7 @@ model UserServiceKey {
   /// Icypeas: the email of its account (its credits are read with it).
   accountEmail String?
   /// Prospeo: what a search asks for — "email" (1 credit) or "phone" (10 credits, only when a phone is found; its email comes free).
-  finds        String    @default("email")
+  finds        String          @default("email")
   /// Credits left (DeepSeek: its balance), and the plan's amount when known.
   remaining    Float?
   limit        Float?
@@ -895,9 +1036,9 @@ model UserServiceKey {
   lowSentAt    DateTime?
   /// Who else uses it (`keys/key-access.ts`): me (the owner only), remote, upwork or all.
   /// Only an admin of that area shares with it; the Super Admin (or an admin of both) with all.
-  shareWith    String    @default("me")
+  shareWith    String          @default("me")
   /// Who used it last (the owner, a user it is shared with, or an admin who controls it), and when.
-  lastUsedById String?   @db.Uuid
+  lastUsedById String?         @db.Uuid
   lastUsedAt   DateTime?
   /// Upwork: at most this many runs a month (every user of the key together); then the methods
   /// on it use the free window until the month ends. Null: no cap. Set by the key's owner.
@@ -905,9 +1046,9 @@ model UserServiceKey {
   /// The owner's order of their keys of one service (several may be saved): the lowest is the
   /// default, used first; on "too many requests", "no credits" or a refused key a search goes on
   /// with the next one, and the failed key moves to the end (`keys/key-access.ts`).
-  position     Int       @default(0)
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  position     Int             @default(0)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
   choices      UserKeyChoice[]
   uses         UpworkKeyUse[]
 
@@ -935,68 +1076,78 @@ model UserKeyChoice {
 /// One Upwork user's own settings (Upwork → My profile): the AI and the contact
 /// service used by a click, and their Telegram for Upwork alerts.
 model UpworkUserSettings {
-  userId            String       @id @db.Uuid
-  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId              String       @id @db.Uuid
+  user                User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// chatgpt, gemini, claude or deepseek: Find LinkedIn's AI.
-  preferredAi       String?
+  preferredAi         String?
   /// hunter, tavily, prospeo or icypeas, or an AI: Find contact info's.
-  defaultService    String?
+  defaultService      String?
   /// The quick find run on each new saved job: an AI (chatgpt, gemini, claude, deepseek,
   /// grok), "off", or null (Gemini). Its API key when the user has one, else betaU.
-  quickFind         String?
+  quickFind           String?
   /// A click on the Jobs list's Contact info: "all" people (null: the default), "one" person, or "ask".
-  contactScope      String?
+  contactScope        String?
   /// The model and effort per search (light: the quick find; deep: Find people / contact info
   /// clicked) and per AI: { light: { chatgpt: { window, api } … }, deep: … } (`upwork/ai-models.ts`).
   /// Null or missing: the defaults.
-  aiModels          Json?
+  aiModels            Json?
   /// Find contact info: when the service clicked finds no email, the next ones in this order (each with a key)
   /// look: { on, order: ["prospeo", "icypeas"] } (`upwork/upwork-settings.ts`). Null: that default.
-  contactChain      Json?
+  contactChain        Json?
   /// AI per method (`upwork/methods.ts`): for the quick find, Find people, Find contact info
   /// with an AI and the four proposal steps, the AI, how it runs ("window": betaU, free; "key":
   /// an API key, only the one picked here), the key, the models, and web search (proposal step 1).
   /// Null or a method missing: from the fields above, in the window.
-  methods           Json?
+  methods             Json?
   /// The user's custom system prompts of the four proposal steps ({ "1": "…" }); a step missing: the
   /// default system prompt (an Upwork Admin's, else romva's built-in). An admin's change never touches these.
-  proposalPrompts   Json?
+  proposalPrompts     Json?
   /// The bidders used on proposals, newest first: [{ name, country, at }]. The first is the profile's last one.
-  proposalBidders   Json?
+  proposalBidders     Json?
   /// Proposal emails (US cold-email style, 2026-12-17): the sender's postal address and the "no more emails" line
   /// in every footer, the addresses never to email again, the ★ HTML style for new jobs, the last mailbox used.
-  mailAddress       String?
-  mailOptOut        String?
+  mailAddress         String?
+  mailOptOut          String?
   /// The "click here" unsubscribe link at the end (2026-12-19): on, the footer's last line is a mailto link to the
   /// sending mailbox instead of the "no more emails" line.
-  mailUnsubscribeLink Boolean    @default(true)
-  noMoreEmails      Json?
-  mailStyleDefault  String?
+  mailUnsubscribeLink Boolean      @default(true)
+  noMoreEmails        Json?
+  mailStyleDefault    String?
   /// Compose (PLAN.md §4 phase 2): emails a mailbox sends a day at most.
-  mailDailyLimit    Int          @default(50)
-  lastMailboxId     String?      @db.Uuid
+  mailDailyLimit      Int          @default(50)
+  /// Inbox first (PLAN.md §6): Apply sends a website-look email as a plain letter. Off since 2026-12-21: the style picked is the style sent.
+  mailFirstPlain      Boolean      @default(false)
+  /// Compose sends in the reader's working hours (8–17, Monday to Friday, PLAN.md §6).
+  mailWorkHours       Boolean      @default(true)
+  /// Auto follow-up (PLAN.md §9): on, and how many days after the proposal email.
+  mailAutoFollow      Boolean      @default(true)
+  mailAutoFollowDays  Int          @default(1)
+  /// Browser mailboxes the user removed on romva (2026-12-21): betaM's report does not add them back; adding one
+  /// by hand (Add to romva, Add mailbox) clears it.
+  mailboxesRemoved    Json?
+  lastMailboxId       String?      @db.Uuid
   /// The user's own projects for proposal step 1: [{ title, link, description, skills }].
-  portfolio         Json?
+  portfolio           Json?
   /// The AI and key problems already sent to Telegram ("signout:gemini", "no credits:hunter"),
   /// each with when: sent once, cleared when that AI or key works again.
-  problemsSent      Json?
+  problemsSent        Json?
   /// The bot this user's alerts come from (their own, or one the Super Admin chose).
-  telegramBotId     String?      @db.Uuid
-  telegramBot       TelegramBot? @relation(fields: [telegramBotId], references: [id], onDelete: SetNull)
+  telegramBotId       String?      @db.Uuid
+  telegramBot         TelegramBot? @relation(fields: [telegramBotId], references: [id], onDelete: SetNull)
   /// The user's chat with that bot. Null: not connected, nothing is sent.
-  telegramChatId    String?
-  telegramName      String?
+  telegramChatId      String?
+  telegramName        String?
   /// Connect's one-time code (t.me/<bot>?start=<code>), good until telegramLinkUntil.
-  telegramLinkCode  String?      @unique
-  telegramLinkUntil DateTime?
+  telegramLinkCode    String?      @unique
+  telegramLinkUntil   DateTime?
   /// Which Upwork alerts are sent: { newJobs, found, credits, betaU }; all on by default.
-  telegramAlerts    Json?
+  telegramAlerts      Json?
   /// New jobs from a watch not sent yet: one line every 5 minutes at most.
-  newJobsPending    Int          @default(0)
-  newJobsTitle      String?
-  newJobsSentAt     DateTime?
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
+  newJobsPending      Int          @default(0)
+  newJobsTitle        String?
+  newJobsSentAt       DateTime?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
 
   @@map("upwork_user_settings")
 }
@@ -1033,24 +1184,24 @@ model TelegramBot {
 /// Upwork user, whose jobs it saves and nothing else (`upwork/upwork-tokens.ts`).
 /// Only the SHA-256 digest is stored; the token is shown once.
 model UpworkToken {
-  id          String    @id @default(uuid()) @db.Uuid
-  userId      String    @db.Uuid
-  user        User      @relation("UpworkTokenUser", fields: [userId], references: [id], onDelete: Cascade)
-  label       String    @default("")
-  tokenHash   String    @unique
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  user             User      @relation("UpworkTokenUser", fields: [userId], references: [id], onDelete: Cascade)
+  label            String    @default("")
+  tokenHash        String    @unique
   /// The token's first characters ("rmu_AbC1…"), to tell tokens apart in the list.
-  prefix      String
-  createdById String?   @db.Uuid
-  createdBy   User?     @relation("UpworkTokenCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt   DateTime  @default(now())
-  lastUsedAt  DateTime?
-  expiresAt   DateTime
-  revokedAt   DateTime?
+  prefix           String
+  createdById      String?   @db.Uuid
+  createdBy        User?     @relation("UpworkTokenCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt        DateTime  @default(now())
+  lastUsedAt       DateTime?
+  expiresAt        DateTime
+  revokedAt        DateTime?
   /// betaU's watch (`upwork/watch.ts`): watching since, its last word (every minute
   /// while it watches), and when "betaU stopped" went to Telegram for it.
-  watchingSince DateTime?
-  watchSeenAt   DateTime?
-  watchAlertAt  DateTime?
+  watchingSince    DateTime?
+  watchSeenAt      DateTime?
+  watchAlertAt     DateTime?
   /// When "betaU signed out" (this token was refused) went to Telegram.
   signedOutAlertAt DateTime?
   /// The betaU copy last used with this token (PLAN.md §3 C): `upwork_betau_copies.id`, from its romva-copy.json.
@@ -1125,23 +1276,23 @@ model LoginChallenge {
 /// token refresh is not a new login. Used by admin user management. Location
 /// fields come from a best-effort GeoIP lookup; client fields from the UA.
 model LoginHistory {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String   @db.Uuid
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   ip             String?
   userAgent      String?
   acceptLanguage String?
 
-  country     String?
-  countryCode String?
-  region      String?
-  city        String?
-  latitude    Float?
-  longitude   Float?
-  timezone    String?
-  isp         String?
-  org         String?
+  country       String?
+  countryCode   String?
+  region        String?
+  city          String?
+  latitude      Float?
+  longitude     Float?
+  timezone      String?
+  isp           String?
+  org           String?
   /// Prebuilt place line for list UIs ("Austin, Texas, United States").
   locationLabel String?
 
@@ -1244,7 +1395,6 @@ model Bid {
    * renders — not a file. Storing the content rather than a PDF is what lets
    * the same application be downloaded as either format later, and keeps the
    * row small enough to live on the bid rather than in a blob store.
-   *
    * Null for every bid created before Resume generation existed, and for any
    * created without one.
    */
@@ -1256,7 +1406,6 @@ model Bid {
    * built from. The files are not kept in the database: they are copies in the
    * Resume folder on the server (`src/resume/store`), built again from this
    * whenever one is missing — so moving the server needs the database only.
-   *
    * Null for a Resume stored before this (`resumeFiles`, `resumeDocument`) and
    * for an application with no Resume.
    */
@@ -1285,7 +1434,6 @@ model Bid {
    * storing the content rather than a file is what lets one application be
    * downloaded as either PDF or Word later, from the letter that was actually
    * sent with it.
-   *
    * Null for every application saved before cover letters existed, and for any
    * saved without one — the letter is an optional step, not a required one.
    */
@@ -1296,11 +1444,11 @@ model Bid {
    * remake), with the reasons in words. Null until checked, and again when the
    * Resume is deleted. A Resume made by the maker is checked as it is saved.
    */
-  resumeCheckStatus  String?
-  resumeCheckReasons String[]  @default([])
-  resumeCheckedAt    DateTime?
+  resumeCheckStatus       String?
+  resumeCheckReasons      String[]  @default([])
+  resumeCheckedAt         DateTime?
   /// SHA-256 of the Resume's text, to spot the same Resume on two applications.
-  resumeTextHash     String?
+  resumeTextHash          String?
   /// "Looks fine" in the one-by-one review: this text (and letter) passes from
   /// now on, whatever the rules say, until the Resume or letter changes.
   resumeCheckAcceptedHash String?
@@ -1308,13 +1456,11 @@ model Bid {
   /**
    * The conversation held while filling in this application's form, as
    * `[{ "role": "user" | "assistant", "content": "..." }]`.
-   *
    * Not the Resume, and not a duplicate of it — this is the talk about the
    * free-text boxes beside it ("Why this company?", "Years with Kubernetes?",
    * "Notice period?"). The whole transcript rather than the answers alone: an
    * answer read a week later without the question above it is not much use, and
    * the follow-ups are usually where the good version came from.
-   *
    * Null for every application whose form asked nothing, which is most of them.
    */
   applicationChat Json?
@@ -1338,12 +1484,10 @@ model Bid {
    * The job check (`src/jobs/job-check.ts`), made when the application is
    * added or its link, company, description or notes change. Two columns of
    * their own so the Applications table can filter by them:
-   *
-   *  - `applyPlatform`: where the application is sent — a platform key
-   *    ("greenhouse", "linkedin", "jobdiva", "company" for the company's own
-   *    site…). Null when there is no job link, or before the first check.
-   *  - `viaRecruiter`: posted by a recruiter / staffing agency for a client.
-   *
+   * - `applyPlatform`: where the application is sent — a platform key
+   * ("greenhouse", "linkedin", "jobdiva", "company" for the company's own
+   * site…). Null when there is no job link, or before the first check.
+   * - `viaRecruiter`: posted by a recruiter / staffing agency for a client.
    * `jobCheck` holds the rest: `{ v, recruiterName?, clientName?, reasons,
    * edited? }` — `v` the rules version, so new rules check again (null = never
    * checked). `jobCheckOverride` is what was set by hand (`{ platform?,
@@ -1358,17 +1502,20 @@ model Bid {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  interviews InterviewRound[]
+  interviews    InterviewRound[]
   /// The interview process as the candidate tracks it — any number of typed
   /// steps, scheduled or not, shown on the Pipeline card and edited in its drawer.
-  steps      InterviewStep[]
-  commitment Commitment?
+  steps         InterviewStep[]
+  commitment    Commitment?
   /// The Resume files (PDF, Word) synced up from the folder the desktop Resume
   /// Builder wrote them into. See `BidResumeFile`.
-  resumeFiles BidResumeFile[]
+  resumeFiles   BidResumeFile[]
   /// Emails about this application that the mail reader acted on (`src/mail`).
-  mailMessages MailMessage[]
+  mailMessages  MailMessage[]
+  /// The automatic Resume maker's hold on this application, while a worker makes it.
+  autoMakeClaim AutoMakeClaim?
 
+  @@unique([profileId, number])
   @@index([userId, status])
   @@index([userId, bidDate])
   @@index([profileId, status])
@@ -1376,10 +1523,6 @@ model Bid {
   @@index([status, postedAt])
   @@index([profileId, applyPlatform])
   @@index([resumeTextHash])
-  @@unique([profileId, number])
-  /// The automatic Resume maker's hold on this application, while a worker makes it.
-  autoMakeClaim AutoMakeClaim?
-
   @@map("bids")
 }
 
@@ -1433,8 +1576,8 @@ model InterviewStep {
   bid   Bid    @relation(fields: [bidId], references: [id], onDelete: Cascade)
 
   /// One of the step types the drawer offers (see `INTERVIEW_STEP_TYPES`).
-  type        String
-  companyName String @default("")
+  type            String
+  companyName     String    @default("")
   /// Wall-clock time in `timezone`, stored naive like `InterviewRound.dateTime`.
   scheduledAt     DateTime? @db.Timestamp(0)
   /// IANA zone the time is in, e.g. "America/New_York".
@@ -1480,10 +1623,10 @@ model InterviewRound {
   bidId String @db.Uuid
   bid   Bid    @relation(fields: [bidId], references: [id], onDelete: Cascade)
 
-  stage BidStatus
+  stage    BidStatus
   /// Naive local wall-clock, stored without a timezone so it round-trips
   /// byte-for-byte with the `YYYY-MM-DDTHH:mm:ss` the frontend sends.
-  dateTime DateTime @db.Timestamp(0)
+  dateTime DateTime  @db.Timestamp(0)
 
   @@unique([bidId, stage])
   @@index([bidId])
@@ -1519,14 +1662,14 @@ model Profile {
   userId String? @unique @db.Uuid
   user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  firstName  String @default("")
-  middleName String @default("")
-  lastName   String @default("")
+  firstName          String    @default("")
+  middleName         String    @default("")
+  lastName           String    @default("")
   /// When true, preferredFirstName / preferredLastName are shown on the form.
-  hasPreferredName   Boolean @default(false)
-  preferredFirstName String  @default("")
-  preferredLastName  String  @default("")
-  dateOfBirth DateTime? @db.Date
+  hasPreferredName   Boolean   @default(false)
+  preferredFirstName String    @default("")
+  preferredLastName  String    @default("")
+  dateOfBirth        DateTime? @db.Date
 
   /// DOCX Maker template used by default when rendering this Profile's Resumes.
   resumeTemplateId String @default("default.docx")
@@ -1579,17 +1722,17 @@ model Profile {
   /// Countries the candidate is authorized to work in (job-application default).
   authorizedCountries String[] @default([])
 
-  gender               String @default("")
-  ethnicity            String @default("")
-  disabilityStatus     String @default("")
-  veteranStatus        String @default("")
-  lgbtqIdentity        String @default("")
-  birthYear            String @default("")
-  securityClearance    String @default("")
-  drugTestWillingness  String @default("")
-  noticePeriod         String @default("")
-  openToRelocation     String @default("")
-  inPersonAvailability String @default("")
+  gender                String @default("")
+  ethnicity             String @default("")
+  disabilityStatus      String @default("")
+  veteranStatus         String @default("")
+  lgbtqIdentity         String @default("")
+  birthYear             String @default("")
+  securityClearance     String @default("")
+  drugTestWillingness   String @default("")
+  noticePeriod          String @default("")
+  openToRelocation      String @default("")
+  inPersonAvailability  String @default("")
   requireAccommodations String @default("")
 
   /**
@@ -1622,20 +1765,20 @@ model Profile {
   /// Telegram alerts (src/telegram, Edit Profile → Telegram): the one person this
   /// Profile's alerts go to — their chat with romva.space's bot, and their name
   /// there. Null: not connected, nothing is sent.
-  telegramChatId    String?
-  telegramName      String?
+  telegramChatId     String?
+  telegramName       String?
   /// Connect's one-time code (t.me/<bot>?start=<code>), good until telegramLinkUntil.
-  telegramLinkCode  String?   @unique
-  telegramLinkUntil DateTime?
+  telegramLinkCode   String?         @unique
+  telegramLinkUntil  DateTime?
   /// Which alerts are sent: { signout, limited, page, needYouApply, dryRun, submitOff,
   /// needYouResume } (true/false); one left out keeps its default (src/telegram/alerts.ts).
-  telegramAlerts    Json?
+  telegramAlerts     Json?
   telegramAlertsSent TelegramAlert[]
   /// The bot this Profile's alerts come from: its own, or one the Super Admin chose.
   /// Null: no bot, no alerts.
-  telegramBotId     String?       @db.Uuid
-  telegramBot       TelegramBot?  @relation("ProfileTelegramBot", fields: [telegramBotId], references: [id], onDelete: SetNull)
-  ownTelegramBots   TelegramBot[] @relation("TelegramBotOwner")
+  telegramBotId      String?         @db.Uuid
+  telegramBot        TelegramBot?    @relation("ProfileTelegramBot", fields: [telegramBotId], references: [id], onDelete: SetNull)
+  ownTelegramBots    TelegramBot[]   @relation("TelegramBotOwner")
 
   @@map("profiles")
 }
@@ -1674,26 +1817,26 @@ model TelegramAlert {
 /// (Round 1) and the email to the "Ongoing" folder; a rejection moves the
 /// application to Failed and the email to the "Failed" folder.
 model MailAccount {
-  id          String  @id @default(uuid()) @db.Uuid
-  profileId   String  @unique @db.Uuid
-  profile     Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
-  provider    String  @default("outlook")
+  id            String    @id @default(uuid()) @db.Uuid
+  profileId     String    @unique @db.Uuid
+  profile       Profile   @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  provider      String    @default("outlook")
   /// The mailbox's address, as Microsoft reports it.
-  address     String
-  displayName String  @default("")
+  address       String
+  displayName   String    @default("")
   /// Microsoft's refresh token, encrypted (`crypto/secret-box.ts`).
   refreshToken  String
-  connectedById String?  @db.Uuid
-  connectedAt   DateTime @default(now())
+  connectedById String?   @db.Uuid
+  connectedAt   DateTime  @default(now())
   /// Mail received before this has been read. Null: never read (the first read looks back 7 days).
-  syncedUntil DateTime?
-  lastSyncAt  DateTime?
+  syncedUntil   DateTime?
+  lastSyncAt    DateTime?
   /// The last read's problem in words; null when it went fine.
-  lastError   String?
+  lastError     String?
   /// False once Microsoft refuses the sign-in: it needs Connect again.
-  active      Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  active        Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   messages MailMessage[]
 
@@ -1741,16 +1884,16 @@ model MailMessage {
 /// older version is refused (409) with the newer one, so nobody's answer is
 /// overwritten unseen. See `profiles/apply-defaults.service.ts`.
 model ProfileApplyDefaults {
-  profileId String   @id @db.Uuid
-  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  profileId       String   @id @db.Uuid
+  profile         Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
   /// The document (schema 1): personal overrides, allSites answers, qa, sites.
   /// `{}` while only the job-site password has been set (version 0).
-  data      Json     @default("{}")
+  data            Json     @default("{}")
   /// 0 until the first save; +1 on every save.
-  version   Int      @default(0)
-  savedAt   DateTime @default(now())
+  version         Int      @default(0)
+  savedAt         DateTime @default(now())
   /// Who saved the current version, as shown ("maria · chrome · 0fde9aef").
-  savedBy   String   @default("")
+  savedBy         String   @default("")
   /// The password for job-site accounts (Workday, iCIMS…), encrypted
   /// (`crypto/secret-box.ts`); null when not set. Never in `data`.
   jobSitePassword String?
@@ -1780,19 +1923,19 @@ model ProfileApplyDefaultsVersion {
 /// filled at once next time, on every computer with the Profile. Apart from
 /// the defaults document, so adding one never clashes with someone's save.
 model ProfileSavedAnswer {
-  id        String   @id @default(uuid()) @db.Uuid
-  profileId String   @db.Uuid
-  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
-  question  String
+  id          String   @id @default(uuid()) @db.Uuid
+  profileId   String   @db.Uuid
+  profile     Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  question    String
   /// The question in lower case without punctuation: one answer per question.
   questionKey String
   /// A string, or a list of choices.
-  answer    Json
+  answer      Json
   /// The job site it was answered on ("greenhouse"), "" when not known.
-  site      String   @default("")
-  savedBy   String   @default("")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  site        String   @default("")
+  savedBy     String   @default("")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   @@unique([profileId, questionKey])
   @@map("profile_saved_answers")
@@ -1928,10 +2071,10 @@ model WorkExperience {
   profileId String  @db.Uuid
   profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
 
-  company  String @default("")
+  company   String  @default("")
   /// Job / position title (e.g. "Senior Software Engineer").
-  title    String @default("")
-  location String @default("")
+  title     String  @default("")
+  location  String  @default("")
   /// `YYYY-MM`. A Resume prints "Aug 2024", so the day was never real data.
   /// Nullable because the UI adds blank rows the user fills in later, and
   /// because a role still held has no end.
@@ -1969,7 +2112,6 @@ model Education {
  * How Resumes are written, for the whole deployment — one row, edited by an
  * admin. Environment variables are the fallback: a fresh install with no row
  * behaves exactly as it did before this existed, and the first save takes over.
- *
  * The API key is stored encrypted (AES-256-GCM, see `src/crypto/secret-box.ts`)
  * and never leaves the server: `GET` reports only whether one is set.
  */
@@ -2091,8 +2233,8 @@ model ServerSettings {
   /// Telegram (Super Admin → Telegram bots): alerts turned off for everybody, as
   /// { switch: false }. Remote: signout, limited, page, needYouApply, dryRun,
   /// submitOff, needYouResume. Upwork: newJobs, found, credits, betaU.
-  telegramRemoteAlerts Json?
-  telegramUpworkAlerts Json?
+  telegramRemoteAlerts  Json?
+  telegramUpworkAlerts  Json?
   /// When TELEGRAM_BOT_TOKEN was moved into `telegram_bots` (once; null: not yet).
   telegramEnvImportedAt DateTime?
 
@@ -2109,14 +2251,14 @@ model ServerSettings {
 /// made for these applications, and when their job description, Resume, cover
 /// letter and application chat were removed from the database — or put back.
 model ContentBackup {
-  id          String   @id @default(uuid()) @db.Uuid
-  createdById String   @db.Uuid
+  id          String    @id @default(uuid()) @db.Uuid
+  createdById String    @db.Uuid
   /// The choices it was made from: { from, to, statuses, profileId }.
   filter      Json
-  bidIds      String[] @db.Uuid
+  bidIds      String[]  @db.Uuid
   /// The backup file's size in bytes.
   size        Int
-  createdAt   DateTime @default(now())
+  createdAt   DateTime  @default(now())
   removedAt   DateTime?
   restoredAt  DateTime?
 
@@ -2129,26 +2271,26 @@ model ContentBackup {
 /// ("agent · DESKTOP-1"), so one user can run it on several computers at once
 /// — the queue never gives two of them the same application.
 model MakerComputer {
-  worker    String    @id
+  worker         String    @id
   /// Who started it there.
-  userId    String    @db.Uuid
-  running   Boolean   @default(false)
+  userId         String    @db.Uuid
+  running        Boolean   @default(false)
   /// The one Profile it makes Resumes for (null: every Profile the user has).
-  profileId String?   @db.Uuid
+  profileId      String?   @db.Uuid
   /// "up": from the start No. (else the lowest) up; "down": from it (else the highest) down.
-  order     String    @default("up")
+  order          String    @default("up")
   /// The No. to start from, in that Profile; past the end it carries on with what is left.
-  startFrom Int?
+  startFrom      Int?
   /// The AI choices: { method, ai, draftAi, letterAi, models }.
-  choices   Json?
-  startedAt DateTime?
+  choices        Json?
+  startedAt      DateTime?
   /// Its last ask for work.
-  seenAt    DateTime?
+  seenAt         DateTime?
   /// What its browser last reported: { sites: { chatgpt: "in" | "out" | "unknown", ... }, note, at }.
-  status    Json?
+  status         Json?
   /// The Profile of the token in its Romva Apply, noted at each ask for work: the only Profile it can make.
-  tokenProfileId String? @db.Uuid
-  updatedAt DateTime  @updatedAt
+  tokenProfileId String?   @db.Uuid
+  updatedAt      DateTime  @updatedAt
 
   @@map("maker_computers")
 }
@@ -2209,8 +2351,8 @@ model ResumeCheckSettings {
 /// writes `enabled`, the maker reads it, and the maker writes back when it was
 /// last running and what it is making, for the button to show.
 model AutoMakeState {
-  id      Int     @id @default(1)
-  enabled Boolean @default(false)
+  id           Int     @id @default(1)
+  enabled      Boolean @default(false)
   /// Start apply / Stop on romva.space: whether the desktop agents open and
   /// fill in application forms (the person still submits each one).
   applyEnabled Boolean @default(false)
@@ -2224,12 +2366,12 @@ model AutoMakeState {
   downFrom  DateTime?
 
   /// The maker's last check-in. Older than a couple of minutes: not running.
-  workerSeenAt     DateTime?
+  workerSeenAt   DateTime?
   /// The application being made now, if any.
-  currentBidId     String?   @db.Uuid
-  currentCompany   String?
+  currentBidId   String?   @db.Uuid
+  currentCompany String?
   /// Why it is waiting rather than making (ChatGPT signed out…), if it is.
-  waitingReason    String?
+  waitingReason  String?
 
   updatedAt DateTime @updatedAt
 

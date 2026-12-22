@@ -8,7 +8,6 @@
  * Its consent screen must list the gmail.send scope; while the app is "Testing", Google ends each sign-in after
  * 7 days and only its test users can sign in, so it should be "In production".
  */
-import nodemailer from 'nodemailer';
 import { decryptSecret, encryptSecret } from '../crypto/secret-box.js';
 import { env } from '../env.js';
 import { BadGatewayError } from '../http/errors.js';
@@ -118,28 +117,13 @@ async function tokenRequest(app: GoogleApp, fields: Record<string, string>): Pro
   };
 }
 
-/** The whole email as Gmail wants it (RFC 822, base64url). */
+/** The whole email as Gmail wants it (RFC 822, base64url), with romva's Message-ID and reply headers (PLAN.md §6). */
 async function rawEmail(mail: GmailOutgoing): Promise<string> {
-  const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'unix' });
-  const info = await transport.sendMail({
-    from: mail.from.name ? { name: mail.from.name, address: mail.from.address } : mail.from.address,
-    to: mail.to,
-    subject: mail.subject,
-    html: mail.html,
-    text: mail.text,
-    ...(mail.listUnsubscribe ? { headers: { 'List-Unsubscribe': mail.listUnsubscribe } } : {}),
-  });
-  return Buffer.from(info.message as Buffer).toString('base64url');
+  const { mimeOf } = await import('../upwork/upwork-mailboxes.js');
+  return (await mimeOf(mail)).toString('base64url');
 }
 
-export interface GmailOutgoing {
-  from: { name: string | null; address: string };
-  to: string;
-  subject: string;
-  html: string;
-  text: string;
-  listUnsubscribe?: string;
-}
+export type GmailOutgoing = import('../upwork/upwork-mailboxes.js').OutgoingMail;
 
 /** Google's endpoints; tests swap these, so they never reach Google. */
 export const googleCalls = {
@@ -153,19 +137,20 @@ export const googleCalls = {
     return { address: String(json.email ?? ''), displayName: typeof json.name === 'string' && json.name.trim() ? json.name.trim() : null };
   },
   /** Sends the email from the signed-in Gmail. */
-  send: async (accessToken: string, mail: GmailOutgoing): Promise<{ messageId: string | null }> => {
+  /** `messageId`: romva's own (Gmail keeps it); `threadId`: Gmail's thread, which a follow-up goes into. */
+  send: async (accessToken: string, mail: GmailOutgoing): Promise<{ messageId: string | null; threadId: string | null }> => {
     const response = await fetch(SEND, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ raw: await rawEmail(mail) }),
+      body: JSON.stringify({ raw: await rawEmail(mail), ...(mail.threadId ? { threadId: mail.threadId } : {}) }),
       signal: AbortSignal.timeout(30_000),
     });
     if (response.status === 401) throw new GoogleSignInExpiredError('Google refused the access token.');
-    const json = (await response.json().catch(() => ({}))) as { id?: string; error?: { message?: string; status?: string } };
+    const json = (await response.json().catch(() => ({}))) as { id?: string; threadId?: string; error?: { message?: string; status?: string } };
     if (!response.ok) {
       const why = json.error?.message ?? json.error?.status ?? '';
       throw new BadGatewayError(`Gmail answered ${response.status}${why ? `: ${why.slice(0, 250)}` : ''}`);
     }
-    return { messageId: json.id ?? null };
+    return { messageId: mail.messageId ?? json.id ?? null, threadId: json.threadId ?? null };
   },
 };

@@ -31,7 +31,13 @@ import {
   BidderQuerySchema,
   AddMailboxSchema,
   AddBrowserMailboxSchema,
+  BetamReportSchema,
+  BetamInboxSchema,
+  AutoFollowSchema,
+  MailMarkParamsSchema,
   MailboxParamsSchema,
+  WarmupSchema,
+  SendGapSchema,
   MailTaskParamsSchema,
   MailTaskFailedSchema,
   OutlookConnectSchema,
@@ -85,6 +91,7 @@ import {
   UpworkDashboardQuerySchema,
   UpworkJobIdParamsSchema,
   ClientPersonSchema,
+  ClientInfoSchema,
   UpworkTokenIdParamsSchema,
   WatchBeatSchema,
   type CreateUpworkTokenInput,
@@ -96,6 +103,7 @@ import {
   type MyUpworkInput,
   type PersonContactInput,
   type SaveContactInput,
+  type ClientInfoInput,
   type SaveKeyInput,
   type SaveUpworkJobsInput,
   type UpdateUpworkJobInput,
@@ -116,9 +124,10 @@ import * as builds from './betau-builds.js';
 import { knowsNobody, knownOnlyByCountry, withRules } from './client-read.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
+import { activityReport } from './activity.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
-import { openStream } from './live.js';
+import { changer, openStream } from './live.js';
 import * as telegram from '../telegram/upwork-alerts.js';
 import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
 import { modelsForUser } from '../ai/key-models.js';
@@ -127,6 +136,9 @@ import * as proposal from './proposal.service.js';
 import * as proposalMail from './proposal-mail.js';
 import * as mailboxes from './upwork-mailboxes.js';
 import * as mailTasks from './upwork-mail-tasks.js';
+import * as betam from './betam.js';
+import * as replies from './mail-replies.js';
+import { setAutoFollow } from './auto-follow.js';
 import * as mailStyles from './mail-styles.js';
 import * as brands from './mail-brand.js';
 import * as mailImages from './mail-images.js';
@@ -165,6 +177,8 @@ import { requirePage } from '../auth/pages.js';
  *   PUT    /jobs/:id/contact  the job's contact typed in by hand (all empty: removed)
  *   PATCH  /jobs/:id/people/:personId          { right } "Right person"
  *   PUT    /jobs/:id/client-person    { name } shows and contacts another of the client's people
+ *   PUT    /jobs/:id/client   { name?, company?, website?, city?, country? } the Client card corrected by hand
+ *                             (empty: emptied); the client record follows. The page then searches again.
  *   DELETE /jobs/:id/people/:personId          removes a suggested person
  *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
  *   GET    /person-cards   Person cards: { cards (own), fromJobs (the people on own jobs) }
@@ -188,12 +202,19 @@ import { requirePage } from '../auth/pages.js';
  *                                 (phase 3); ?peek=1 (the page): only its state
  *   POST   /mail-tasks/:id/sent   (betaU) it went out: the job is marked Applied
  *   POST   /mail-tasks/:id/failed (betaU, or the page that could not hand it over) { reason }
+ *   POST   /betam/browser         (betaM, PLAN.md §8B) its 5-minute report: { betamId, name, mailboxes }
+ *   GET    /betam/next?browser=   (betaM) { task }: the next due email connected in that browser, taken once
+ *   POST   /betam/mailboxes       (betaM) adds a browser mailbox { provider, address }
+ *   POST   /betam/inbox           (betaM, PLAN.md §9) Inbox emails from people romva emailed, and bounces
+ *   GET    /mail-marks            bounced / unsubscribed / replied, per address   DELETE /mail-marks/:markId
+ *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up off or on (also before the proposal goes)
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
  *   POST   /jobs/purge     { ids } deletes jobs in the Trash for good, now
  *   POST   /jobs/delete-forever { ids } deletes jobs for good, now, in the Trash or not (no Trash)
  *   GET    /dashboard      the Upwork Dashboard's numbers
+ *   GET    /activity?days= (Upwork Admin) each user's searches, finds and credits (the Activity page)
  *   GET    /users          (Upwork Admin) the users to filter by
  *   GET    /token          with an Upwork token (betaU): whose it is, until when it works, the newest betaU on romva
  *   GET    /betau          the newest betaU on romva; GET /betau/download: it, as this user's own copy (a zip)
@@ -210,7 +231,9 @@ upworkRouter.use(requireAuth, requireArea('upwork'), tokenLimits, (req, _res, ne
   // betaU 2.7.0+ says which copy it is (PLAN.md §3 C): kept on its token, for the Tokens page.
   const copy = req.get('x-betau-copy');
   if (copy && req.user?.upworkTokenId) void builds.noteCopy(req.user.upworkTokenId, copy);
-  next();
+  // The jobs this request changes are told to their other users as "updated by" this user.
+  if (req.user) changer.run(req.user.id, next);
+  else next();
 });
 
 function actor(req: Request): upwork.UpworkActor {
@@ -385,6 +408,15 @@ upworkRouter.put(
   },
 );
 
+upworkRouter.put(
+  '/jobs/:id/client',
+  validate({ params: UpworkJobIdParamsSchema, body: ClientInfoSchema }),
+  async (req, res) => {
+    const { valid } = req as ValidatedRequest<ClientInfoInput, { id: string }>;
+    res.json(await upwork.saveJobClient(actor(req), valid.params.id, valid.body));
+  },
+);
+
 upworkRouter.delete('/jobs/:id/people/:personId', validate({ params: PersonParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { id: string; personId: string }>;
   res.json(await upwork.removeJobPerson(actor(req), valid.params.id, valid.params.personId));
@@ -527,6 +559,12 @@ upworkRouter.put('/jobs/:id/proposal/html/edit', requirePage('htmlStyle'), valid
   res.json(await proposalMail.saveHtmlEdit(actor(req), valid.params.id, valid.body));
 });
 
+// "Save as my default style" (2026-12-20): this job's email becomes the user's ★ style.
+upworkRouter.post('/jobs/:id/proposal/save-style', requirePage('htmlStyle'), validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await proposalMail.saveEmailAsStyle(actor(req), valid.params.id));
+});
+
 upworkRouter.post('/jobs/:id/proposal/recolor', requirePage('htmlStyle'), validate({ params: UpworkJobIdParamsSchema, body: RecolorSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof RecolorSchema>, { id: string }>;
   res.json(await proposalMail.recolorEmail(actor(req), valid.params.id, valid.body));
@@ -534,7 +572,7 @@ upworkRouter.post('/jobs/:id/proposal/recolor', requirePage('htmlStyle'), valida
 
 upworkRouter.post('/jobs/:id/proposal/test', validate({ params: UpworkJobIdParamsSchema, body: TestMailSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof TestMailSchema>, { id: string }>;
-  res.json(await proposalMail.sendTest(actor(req), valid.params.id, valid.body.mailboxId));
+  res.json(await proposalMail.sendTest(actor(req), valid.params.id, valid.body.mailboxId, valid.body.to || null));
 });
 
 upworkRouter.put('/jobs/:id/proposal/follow-up', validate({ params: UpworkJobIdParamsSchema, body: FollowUpTextSchema }), async (req, res) => {
@@ -552,6 +590,23 @@ upworkRouter.post('/jobs/:id/proposal/follow-up/send', validate({ params: Upwork
   res.json(await proposalMail.sendFollowUp(actor(req), valid.params.id, valid.body.text ?? null));
 });
 
+/** PLAN.md §9: the job's auto follow-up cancelled ({ on: false }) or planned again ({ on: true }). */
+upworkRouter.put('/jobs/:id/proposal/auto-follow', validate({ params: UpworkJobIdParamsSchema, body: AutoFollowSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof AutoFollowSchema>, { id: string }>;
+  res.json(await setAutoFollow(actor(req), valid.params.id, valid.body.on));
+});
+
+/** PLAN.md §9: what the Inbox said about the people romva emailed (bounced, unsubscribed, replied), newest first. */
+upworkRouter.get('/mail-marks', async (req, res) => {
+  res.json({ marks: await replies.listMarks(actor(req).id) });
+});
+
+upworkRouter.delete('/mail-marks/:markId', validate({ params: MailMarkParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { markId: string }>;
+  await replies.removeMark(actor(req).id, valid.params.markId);
+  res.json({ marks: await replies.listMarks(actor(req).id) });
+});
+
 upworkRouter.put('/jobs/:id/proposal/email/to', validate({ params: UpworkJobIdParamsSchema, body: MailToSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof MailToSchema>, { id: string }>;
   res.json(await proposalMail.saveMailTo(actor(req), valid.params.id, valid.body.to));
@@ -560,6 +615,12 @@ upworkRouter.put('/jobs/:id/proposal/email/to', validate({ params: UpworkJobIdPa
 upworkRouter.post('/jobs/:id/proposal/apply', validate({ params: UpworkJobIdParamsSchema, body: ApplySchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof ApplySchema>, { id: string }>;
   res.json(await proposalMail.applyByEmail(actor(req), valid.params.id, valid.body));
+});
+
+/** PLAN.md §7: the job's emails waiting for their mailbox's gap (and failed ones there) are dropped. */
+upworkRouter.delete('/jobs/:id/proposal/queue', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await proposalMail.cancelQueued(actor(req), valid.params.id));
 });
 
 upworkRouter.post(
@@ -680,6 +741,30 @@ upworkRouter.post('/me/mailboxes/:mailboxId/test', validate({ params: MailboxPar
 upworkRouter.put('/me/mailboxes/:mailboxId/default', validate({ params: MailboxParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailboxParamsSchema>>;
   res.json({ mailboxes: await mailboxes.setDefaultMailbox(actor(req).id, valid.params.mailboxId) });
+});
+
+/** Warm-up on or off (PLAN.md §6). */
+upworkRouter.put('/me/mailboxes/:mailboxId/warmup', validate({ params: MailboxParamsSchema, body: WarmupSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof WarmupSchema>, z.infer<typeof MailboxParamsSchema>>;
+  res.json({ mailboxes: await mailboxes.setWarmup(actor(req).id, valid.params.mailboxId, valid.body.on) });
+});
+
+/** The auto follow-up of this mailbox's proposals on or off. */
+upworkRouter.put('/me/mailboxes/:mailboxId/auto-follow', validate({ params: MailboxParamsSchema, body: AutoFollowSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof AutoFollowSchema>, z.infer<typeof MailboxParamsSchema>>;
+  res.json({ mailboxes: await mailboxes.setMailboxAutoFollow(actor(req).id, valid.params.mailboxId, valid.body.on) });
+});
+
+/** The gap between two emails of this mailbox (PLAN.md §7). */
+upworkRouter.put('/me/mailboxes/:mailboxId/gap', validate({ params: MailboxParamsSchema, body: SendGapSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof SendGapSchema>, z.infer<typeof MailboxParamsSchema>>;
+  res.json({ mailboxes: await mailboxes.setSendGap(actor(req).id, valid.params.mailboxId, valid.body) });
+});
+
+/** The mailbox's domain: SPF, DKIM, DMARC, MX (PLAN.md §6). */
+upworkRouter.get('/me/mailboxes/:mailboxId/domain', validate({ params: MailboxParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailboxParamsSchema>>;
+  res.json(await mailboxes.mailboxDomain(actor(req).id, valid.params.mailboxId));
 });
 
 upworkRouter.delete('/me/mailboxes/:mailboxId', validate({ params: MailboxParamsSchema }), async (req, res) => {
@@ -973,6 +1058,39 @@ upworkRouter.post('/mail-tasks/:id/failed', validate({ params: MailTaskParamsSch
   res.json(await mailTasks.mailTaskFailed(actor(req).id, valid.params.id, valid.body.reason));
 });
 
+// ------------------------------------------------------------------ betaM: the mail extension (PLAN.md §8)
+
+/** betaM's 5-minute report (PLAN.md §8B): this browser and the mail signed in there → { mailboxes }. */
+upworkRouter.post('/betam/browser', validate({ body: BetamReportSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BetamReportSchema>>;
+  // PLAN.md §9: and the addresses romva emailed, so betaM hands in only their emails (and bounces).
+  res.json({ ...(await betam.reportBrowser(actor(req).id, valid.body)), watch: await replies.watchList(actor(req).id) });
+});
+
+/** PLAN.md §9: the Inbox emails betaM read (Gmail's feed) → { bounced, unsubscribed, replied }. */
+upworkRouter.post('/betam/inbox', validate({ body: BetamInboxSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BetamInboxSchema>>;
+  const items = valid.body.items.map((one) => ({
+    ...one,
+    fromName: one.fromName ?? null,
+    at: one.at && !Number.isNaN(Date.parse(one.at)) ? new Date(one.at) : null,
+  }));
+  res.json(await replies.noteInbox(actor(req).id, items, 'betam'));
+});
+
+/** { task }: the next due email whose From is connected in this browser (?browser=betaM's id), taken once. */
+upworkRouter.get('/betam/next', async (req, res) => {
+  const browser = String(req.query['browser'] ?? '').slice(0, 64);
+  res.json({ task: browser ? await betam.nextForBrowser(actor(req).id, browser) : null });
+});
+
+/** betaM's Find my mailboxes → Add to romva: a "signed in in this browser" mailbox. */
+upworkRouter.post('/betam/mailboxes', validate({ body: AddBrowserMailboxSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof AddBrowserMailboxSchema>>;
+  const all = await mailboxes.addBrowserMailbox(actor(req).id, valid.body);
+  res.json({ mailboxes: all.filter((box) => box.kind === 'browser') });
+});
+
 upworkRouter.post('/watch', validate({ body: WatchBeatSchema }), async (req, res) => {
   const body = (req as ValidatedRequest<WatchBeatInput>).valid.body;
   if (!req.user?.upworkTokenId) throw new BadRequestError('Only betaU (with an Upwork token) reports a watch.');
@@ -991,6 +1109,14 @@ upworkRouter.get('/dashboard', validate({ query: UpworkDashboardQuerySchema }), 
   const query = (req as ValidatedRequest<unknown, unknown, UpworkDashboardQuery>).valid.query;
   checkTz(query.tz);
   res.json(await upwork.dashboard(actor(req), query));
+});
+
+// ------------------------------------------------------------------ the Activity page (admins only, 2026-12-21)
+
+/** Every Upwork user's searches, what they found and the credits spent; `days` (1–365) left out: all. */
+upworkRouter.get('/activity', requireArea('upwork', 'admin'), async (req, res) => {
+  const days = Number(req.query['days']);
+  res.json(await activityReport(Number.isInteger(days) && days >= 1 && days <= 365 ? days : null));
 });
 
 // ------------------------------------------------------------------ the study log (admins only, hidden from users)

@@ -4,7 +4,7 @@ import type { UserRole } from './auth.schemas.js';
 import { ACCESS_COOKIE } from './cookies.js';
 import { verifyAccessToken } from './tokens.js';
 import { assertTokenRoute, isProfileToken, resolveProfileToken } from './profile-tokens.js';
-import { assertUpworkTokenRoute, isUpworkToken, resolveUpworkToken } from '../upwork/upwork-tokens.js';
+import { assertUpworkTokenRoute, isBetauUpload, isUpworkToken, resolveUpworkToken } from '../upwork/upwork-tokens.js';
 import { prisma } from '../prisma.js';
 import { atLeast, openWithoutRemote, type Area, type AreaLevel } from './access.js';
 
@@ -68,17 +68,18 @@ export const requireAuth: RequestHandler = (req: Request, _res: Response, next: 
     return;
   }
 
-  // An Upwork token (betaU), before any cookie too: User level in Upwork, whatever its account is.
+  // An Upwork token (betaU), before any cookie too: User level in Upwork, whatever its account is,
+  // except an Upwork Admin's token uploading betaU (upload.bat), which is Admin for that one route.
   if (bearer && isUpworkToken(bearer)) {
     resolveUpworkToken(bearer)
       .then((identity) => {
-        assertUpworkTokenRoute(req);
+        assertUpworkTokenRoute(req, identity.upwork);
         req.user = {
           id: identity.userId,
           email: identity.email,
           role: 'user',
           remote: 'none',
-          upwork: 'user',
+          upwork: isBetauUpload(req) ? 'admin' : 'user',
           upworkTokenId: identity.tokenId,
         };
         next();

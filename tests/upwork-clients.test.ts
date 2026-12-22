@@ -3,7 +3,7 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
 import { providers, type Turn } from '../src/ai/web-search/index.js';
 import { quickFind, startLinkedin } from '../src/upwork/linkedin.service.js';
-import { FOUND_BEFORE, NOBODY_BEFORE } from '../src/upwork/clients.js';
+import { FOUND_BEFORE, NOBODY_BEFORE, relinkRecent } from '../src/upwork/clients.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
 
 /** 2026-12-09, the user: "ban the same client posted job again search… just save the client contact info and city and company". */
@@ -203,5 +203,28 @@ describe('the Upwork client record', () => {
     await (await quickFind(user.id, portal.jobId, extra({ answer: answer([JUSTIN]) }))).done;
     expect((await view(portal.id)).linkedin.status).toBe('found');
     expect((await view(voice.id)).linkedin).toMatchObject({ status: 'found', message: FOUND_BEFORE });
+  });
+
+  it('2026-12-22 "Hayley": one company on all the client’s jobs, whatever a post’s text says; one typed on a Client card goes to them all', async () => {
+    const companies = async (...jobs: Array<{ id: string }>) => Promise.all(jobs.map(async ({ id }) => (await view(id)).client.company));
+    const first = await save({ description: 'Company: Automatic Gates' });
+    const second = await save({ description: 'Company: Gate Drawings' });
+    const third = await save({ description: 'Company: CAD' });
+    expect(await companies(first, second, third)).toEqual(['Automatic Gates', 'Automatic Gates', 'Automatic Gates']);
+
+    const card = { name: 'Justin', city: 'Atlanta', country: 'United States' };
+    await user.agent.put(`/api/upwork/jobs/${second.id}/client`).send({ ...card, company: 'AGAD', website: 'agad.com.au' }).expect(200);
+    const next = await save({ description: 'Company: Gate Drawings' });
+    expect(await companies(first, second, third, next)).toEqual(['AGAD', 'AGAD', 'AGAD', 'AGAD']);
+    expect((await view(first.id)).client.website).toBe('agad.com.au');
+  });
+
+  it('2026-12-22: a pair saved before the fix ("CAD" on the client too) is put right by the start-up relink', async () => {
+    const first = await save({ description: 'Company: Automatic Gates' });
+    const second = await save({ description: 'Another post.' });
+    await prisma.upworkJob.update({ where: { id: second.jobId }, data: { clientCompany: 'CAD', rulesFacts: { clientCompany: 'CAD' } } });
+    await prisma.upworkClient.updateMany({ data: { company: 'CAD' } });
+    await relinkRecent();
+    for (const { id } of [first, second]) expect((await view(id)).client.company).toBe('Automatic Gates');
   });
 });

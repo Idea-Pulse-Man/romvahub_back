@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
 import { rereadJobs } from '../src/upwork/client-reread.js';
+import { RULES_VERSION } from '../src/upwork/client-rules.js';
 import { checkPage, pageHooks } from '../src/upwork/page-check.js';
 import { createUser, type TestUser } from './helpers.js';
 
@@ -37,7 +38,7 @@ describe('betaU 2.6.0: the client read on romva', () => {
     const view = (await user.agent.get(`/api/upwork/jobs/${saved.body.jobs[0].id}`).expect(200)).body;
     expect(view.client).toMatchObject({ name: 'Sofia', company: 'Fieldbook' });
     const row = await prisma.upworkJob.findFirstOrThrow({ where: { upworkId: saved.body.jobs[0].upworkId } });
-    expect(row).toMatchObject({ rulesVersion: 1, clientHistory: HISTORY, clientNames: ['Sofia'] });
+    expect(row).toMatchObject({ rulesVersion: RULES_VERSION, clientHistory: HISTORY, clientNames: ['Sofia'] });
   });
 
   it('skips a watch’s job known only by its country, and one whose quick find found nothing; a hand save always saves', async () => {
@@ -69,9 +70,9 @@ describe('betaU 2.6.0: the client read on romva', () => {
     });
     while ((await rereadJobs(10)) > 0);
     const after = async (id: string) => prisma.upworkJob.findUniqueOrThrow({ where: { id } });
-    expect(await after(old.id)).toMatchObject({ clientCompany: 'THS Concepts Ltd', rulesVersion: 1 });
-    expect(await after(byRules.id)).toMatchObject({ clientCompany: 'AFK Algo', rulesVersion: 1 });
-    expect(await after(byAi.id)).toMatchObject({ clientCompany: 'AFK Trading', rulesVersion: 1 });
+    expect(await after(old.id)).toMatchObject({ clientCompany: 'THS Concepts Ltd', rulesVersion: RULES_VERSION });
+    expect(await after(byRules.id)).toMatchObject({ clientCompany: 'AFK Algo', rulesVersion: RULES_VERSION });
+    expect(await after(byAi.id)).toMatchObject({ clientCompany: 'AFK Trading', rulesVersion: RULES_VERSION });
   });
 });
 

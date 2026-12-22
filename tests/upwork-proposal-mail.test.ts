@@ -8,7 +8,9 @@ import { prisma } from '../src/prisma.js';
 import { providers, type Turn } from '../src/ai/web-search/index.js';
 import { BUILTIN_STYLES, emailText, fillStyle, withFooter, type EmailParts } from '../src/upwork/mail-styles.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { sendDue } from '../src/upwork/mail-compose.js';
 import { googleCalls, saveGoogleSettings, type GmailOutgoing } from '../src/mail/google.js';
+import { stepTwoData } from '../src/upwork/proposal-text.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
 
 const PARTS: EmailParts = {
@@ -85,6 +87,8 @@ describe('Apply and the AI’s HTML', () => {
     return id;
   }
   const emailOf = async (id: string) => (await user.agent.get(`/api/upwork/jobs/${id}/proposal/email`).expect(200)).body;
+  /** PLAN.md §7: no gap, so a second email goes at once. */
+  const noGap = async (boxId: string) => user.agent.put(`/api/upwork/me/mailboxes/${boxId}/gap`).send({ minutes: 0 }).expect(200);
 
   it('sends the final letter from a mailbox in the US cold-email style, marks the job Applied, never to "No more emails"', async () => {
     const id = await readyJob();
@@ -103,8 +107,9 @@ describe('Apply and the AI’s HTML', () => {
       to: 'justin@acme.com',
       subject: 'Your sales dashboard',
       from: { name: 'Alex Smith', address: 'alex@gmail.com' },
-      listUnsubscribe: '<mailto:alex@gmail.com?subject=unsubscribe>',
     });
+    expect(sent[0]!.headers?.['List-Unsubscribe']).toContain('<mailto:alex@gmail.com?subject=unsubscribe>');
+    expect(sent[0]!.messageId).toMatch(/^<[0-9a-f-]+@gmail\.com>$/);
     expect(sent[0]!.html).toContain('I can build it.');
     expect(sent[0]!.html).toContain('12 Main St, Austin, TX 78701');
     expect(sent[0]!.text).toContain('--\nAlex Smith, Poland\n12 Main St');
@@ -121,6 +126,7 @@ describe('Apply and the AI’s HTML', () => {
   it('Follow up (2026-12-20): as the same bidder, from the same mailbox, to the same people, "Re: " the subject', async () => {
     const id = await readyJob();
     const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    await noGap(box.id);
     expect((await emailOf(id)).followUp).toBeNull();
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/follow-up/send`).send({ text: 'Hi' }).expect(400);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200);
@@ -138,6 +144,71 @@ describe('Apply and the AI’s HTML', () => {
     expect(email.followUp).toMatchObject({ text: '', sent: 1 });
   });
 
+  it('PLAN.md §6: Inbox first sends a website look as the plain letter; the follow-up answers it and carries the design; warm-up', async () => {
+    const id = await readyJob();
+    const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    await noGap(box.id);
+    expect(box.warmup).toMatchObject({ day: 1, limit: 10, sent: 0 });
+    // Off by default (2026-12-21): the style picked is the style sent.
+    let email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/style`).send({ style: 'web-landing' }).expect(200)).body;
+    expect(email.inboxFirst).toMatchObject({ on: false, designed: true, html: null });
+    await user.agent.put('/api/upwork/me/mail').send({ firstPlain: true }).expect(200);
+    email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/style`).send({ style: 'web-landing' }).expect(200)).body;
+    expect(email.inboxFirst).toMatchObject({ on: true, designed: true });
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200);
+    expect(sent[0]!.html).toBe(email.inboxFirst.html);
+    expect(sent[0]!.html).not.toContain('<table');
+
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/follow-up`).send({ text: 'Hi Justin,\n\nA quick idea.\n\nBest Regards' }).expect(200);
+    email = (await user.agent.post(`/api/upwork/jobs/${id}/proposal/follow-up/send`).send({}).expect(200)).body;
+    expect(sent[1]).toMatchObject({ inReplyTo: '<m1@test>', references: ['<m1@test>'] });
+    expect(sent[1]!.html).toContain('A quick idea.');
+    expect(sent[1]!.html).toContain('<table');
+    expect(sent[1]!.html.match(/data-romva-footer/g)).toHaveLength(1);
+
+    // Warm-up: day 1 allows 10 emails in 24 hours.
+    await prisma.upworkMailSent.createMany({ data: Array.from({ length: 8 }, () => ({ mailboxId: box.id, fromAddress: 'alex@gmail.com', toAddress: 'x@y.com', subject: 's' })) });
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/follow-up`).send({ text: 'Hi again' }).expect(200);
+    const refused = await user.agent.post(`/api/upwork/jobs/${id}/proposal/follow-up/send`).send({}).expect(400);
+    expect(refused.body.error?.message ?? refused.text).toContain('warming up');
+    await user.agent.put(`/api/upwork/me/mailboxes/${box.id}/warmup`).send({ on: false }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/follow-up/send`).send({}).expect(200);
+    expect(sent[2]!.references).toEqual(['<m1@test>']);
+  });
+
+  it('PLAN.md §7: an email right after another waits for the mailbox’s gap, the server sends it then; Cancel', async () => {
+    const first = await readyJob();
+    await new Promise((done) => setTimeout(done, 5));
+    const id = await readyJob();
+    const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    expect(box.gap).toEqual({ minutes: 5, random: true });
+    await user.agent.put(`/api/upwork/me/mailboxes/${box.id}/gap`).send({ random: false }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${first}/proposal/apply`).send({ mailboxId: box.id }).expect(200);
+    let email = (await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200)).body;
+    expect(sent).toHaveLength(1);
+    expect(email.queued).toMatchObject([{ kind: 'proposal', status: 'waiting', from: 'alex@gmail.com', to: 'justin@acme.com' }]);
+    expect(new Date(email.queued[0].at).getTime() - Date.now()).toBeGreaterThan(4.5 * 60_000);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(400);
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).not.toBe('applied');
+    expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0].queue.waiting).toBe(1);
+
+    await sendDue(new Date(Date.now() + 6 * 60_000));
+    expect(sent).toHaveLength(2);
+    email = await emailOf(id);
+    expect(email.queued).toEqual([]);
+    expect(email.sent[0]).toMatchObject({ kind: 'proposal', from: 'alex@gmail.com' });
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).toBe('applied');
+
+    // A follow-up waits too, and Cancel drops it.
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/follow-up`).send({ text: 'Hi Justin,\n\nA quick idea.' }).expect(200);
+    email = (await user.agent.post(`/api/upwork/jobs/${id}/proposal/follow-up/send`).send({}).expect(200)).body;
+    expect(email.queued).toMatchObject([{ kind: 'followup', status: 'waiting' }]);
+    expect(email.followUp.problem).toContain('queued');
+    email = (await user.agent.delete(`/api/upwork/jobs/${id}/proposal/queue`).expect(200)).body;
+    expect(email.queued).toEqual([]);
+    expect(sent).toHaveLength(2);
+  });
+
   it('sends to the right person’s emails by default, or to several picked people in one email: "Hi Danny and Sophia,"', async () => {
     const id = await readyJob();
     const link = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id }, select: { jobId: true } });
@@ -150,6 +221,7 @@ describe('Apply and the AI’s HTML', () => {
     expect((await emailOf(id)).to).toEqual(['sophia@acme.com', 'sophia.lee@acme.com']); // the chosen person's, all
 
     const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    await noGap(box.id);
     const email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/email/to`).send({ to: ['danny@acme.com', 'sophia@acme.com'] }).expect(200)).body;
     expect(email.text).toMatch(/^Hi Danny and Sophia,\n/);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200);
@@ -168,7 +240,7 @@ describe('Apply and the AI’s HTML', () => {
     const gmail: GmailOutgoing[] = [];
     vi.spyOn(googleCalls, 'tokensFromCode').mockResolvedValue({ accessToken: 'at', refreshToken: 'rt', expiresAt: Date.now() + 3_600_000 });
     vi.spyOn(googleCalls, 'me').mockResolvedValue({ address: 'Alex@Gmail.com', displayName: 'Alex S' });
-    vi.spyOn(googleCalls, 'send').mockImplementation(async (_token, mail) => (gmail.push(mail), { messageId: 'g1' }));
+    vi.spyOn(googleCalls, 'send').mockImplementation(async (_token, mail) => (gmail.push(mail), { messageId: 'g1', threadId: 't1' }));
 
     const { url } = (await user.agent.post('/api/upwork/me/mailboxes/google').send({}).expect(200)).body;
     expect(url).toContain('gmail.send');
@@ -179,7 +251,8 @@ describe('Apply and the AI’s HTML', () => {
     expect(box).toMatchObject({ kind: 'google', provider: 'gmail', address: 'alex@gmail.com' });
 
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id, to: 'justin@acme.com' }).expect(200);
-    expect(gmail[0]).toMatchObject({ from: { name: 'Alex Smith', address: 'alex@gmail.com' }, to: 'justin@acme.com', listUnsubscribe: '<mailto:alex@gmail.com?subject=unsubscribe>' });
+    expect(gmail[0]).toMatchObject({ from: { name: 'Alex Smith', address: 'alex@gmail.com' }, to: 'justin@acme.com' });
+    expect(gmail[0]!.headers?.['List-Unsubscribe']).toContain('mailto:alex@gmail.com');
     expect(sent).toHaveLength(0);
   });
 
@@ -213,6 +286,32 @@ describe('Apply and the AI’s HTML', () => {
     expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0].lastError).toBe('Sign in to Gmail first.');
   });
 
+  it('PLAN.md §8B betaM: each browser reports its mail; an email goes only to a browser that has it; the gap', async () => {
+    const first = await readyJob();
+    await new Promise((done) => setTimeout(done, 5));
+    const id = await readyJob();
+    const report = (betamId: string, name: string, boxes: Array<{ provider: string; address: string }>) =>
+      user.agent.post('/api/upwork/betam/browser').send({ betamId, name, mailboxes: boxes }).expect(200);
+    const boxes = (await report('browser-home-1', 'Chrome · Home', [{ provider: 'yahoo', address: 'Alex@Yahoo.com' }])).body.mailboxes;
+    expect(boxes).toMatchObject([{ provider: 'yahoo', address: 'alex@yahoo.com', connected: [{ name: 'Chrome · Home' }] }]);
+    await report('browser-work-2', 'Chrome · Work', [{ provider: 'gmail', address: 'alex@gmail.com' }]);
+    const box = boxes[0];
+    await user.agent.put(`/api/upwork/me/mailboxes/${box.id}/gap`).send({ random: false }).expect(200);
+
+    const applied = (await user.agent.post(`/api/upwork/jobs/${first}/proposal/apply`).send({ mailboxId: box.id }).expect(200)).body;
+    expect(applied.problems).toContain('betaM is sending this email from Yahoo Mail in Chrome · Home.');
+    const next = (browser: string) => user.agent.get('/api/upwork/betam/next').query({ browser }).expect(200);
+    expect((await next('browser-work-2')).body.task).toBeNull();
+    const task = (await next('browser-home-1')).body.task;
+    expect(task).toMatchObject({ provider: 'yahoo', from: 'alex@yahoo.com', to: 'justin@acme.com' });
+    await user.agent.post(`/api/upwork/mail-tasks/${task.id}/sent`).send({}).expect(200);
+
+    const email = (await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(200)).body;
+    expect(email.queued).toMatchObject([{ kind: 'proposal', status: 'waiting', from: 'alex@yahoo.com' }]);
+    await sendDue(new Date(Date.now() + 6 * 60_000));
+    expect((await next('browser-home-1')).body.task).toMatchObject({ provider: 'yahoo', to: 'justin@acme.com' });
+  });
+
   it('the AI’s HTML (step 5) on a key: the footer added; out of date when the letter changes; romva’s free HTML again', async () => {
     const asked: Turn[][] = [];
     providers.chatgpt = {
@@ -244,5 +343,22 @@ describe('Apply and the AI’s HTML', () => {
     email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/style`).send({ by: 'romva', style: 'plain-letter' }).expect(200)).body;
     expect(email).toMatchObject({ by: 'romva', style: { key: 'plain-letter' } });
     expect(email.html).toContain('A new letter.');
+  });
+
+  it('Run all + Apply by HTML email with the AI (2026-12-21): the AI makes the HTML, then it goes; the rate goes to step 2', async () => {
+    providers.chatgpt = { ask: async () => '===BEGIN===\n<html><body><p>Styled by AI.</p></body></html>\n===END===', check: async () => ({}) };
+    await prisma.userServiceKey.create({ data: { userId: user.id, service: 'openai', keyEncrypted: encryptSecret('sk-test-1234'), last4: '1234' } });
+    await keyOn(user.id, 'chatgpt', ['proposalHtml']);
+    const id = await readyJob();
+    const view = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland', rate: '35' }).expect(200)).body;
+    expect(view.bidder).toMatchObject({ rate: '$35/hr' });
+    expect(view.steps[1].outOfDate).toBe(false); // typed by hand: no run's inputs to compare
+    expect(stepTwoData({ job: { title: 'D', description: 'JD' } as never, bidder: { name: 'Alex', country: null, rate: '$35/hr' } })).toContain('Hourly rate: $35/hr');
+    for (const step of [3, 4]) await user.agent.put(`/api/upwork/jobs/${id}/proposal/${step}`).send({ text: 'Hi Justin,\n\nI can build it.\n\nBest Regards', subject: 'Your sales dashboard' }).expect(200);
+    await user.agent.put(`/api/upwork/jobs/${id}/proposal/style`).send({ by: 'ai' }).expect(200);
+    const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send({ reference: false, applyFrom: box.id }).expect(200);
+    await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 5000, interval: 30 });
+    expect(sent[0]!.html).toContain('<p>Styled by AI.</p>');
   });
 });

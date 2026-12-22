@@ -7,7 +7,7 @@ import { createRefreshToken, hashRefreshToken, signAccessToken } from './tokens.
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp.js';
 import { decryptSecret, encryptSecret } from '../crypto/secret-box.js';
 import { accessOf, type AccessRow, type AreaLevel } from './access.js';
-import { pagesOf, type PageKey } from './pages.js';
+import { effectivePages, type PageKey } from './pages.js';
 
 export interface AuthUser {
   id: string;
@@ -53,7 +53,7 @@ function toAuthUser(user: AccountRow): AuthUser {
     canControlKeys:
       user.superAdmin || (Boolean(user.canControlKeys) && (user.role === 'ADMIN' || user.upworkRole === 'ADMIN')),
     ...accessOf(user),
-    pages: pagesOf(user),
+    pages: effectivePages(user),
     createdAt: user.createdAt.toISOString(),
   };
 }

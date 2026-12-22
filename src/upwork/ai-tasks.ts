@@ -22,7 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { AI_NAMES, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
-import { applyDetails, claimContact, endContact, factsOf, personFacts, reachable, savedContact, searchEnded, type Started } from './contact.service.js';
+import { applyDetails, claimContact, endContact, factsOf, personFacts, reachable, savedContact, searchEnded, startingContact, type Started } from './contact.service.js';
 import { stepMethod, windowChoice, type Method, type ProposalStep } from './methods.js';
 import { applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
 import { byText, parseBy, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
@@ -37,7 +37,7 @@ type TaskRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkAiTask.findUni
 type JobTask = TaskRow & { jobId: string };
 const forJob = (task: TaskRow): task is JobTask => task.jobId !== null;
 
-const targetOf = (task: JobTask) => ({ jobId: task.jobId, personId: task.personId, at: task.createdAt.toISOString() });
+const targetOf = (task: JobTask) => ({ jobId: task.jobId, personId: task.personId, at: task.createdAt.toISOString(), userId: task.userId });
 
 /** The method a task runs for (its AI's models on My profile → AI per method). */
 export function methodOfTask(task: Pick<TaskRow, 'kind' | 'level' | 'step'>): Method {
@@ -235,10 +235,12 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
       return { again: true, question: retryQuestion(task.question) };
     }
     const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: task.jobId } });
-    const before = task.personId
+    const shared = task.personId
       ? (peopleOf(job.people).find((p) => p.id === task.personId)?.contact.info ?? null)
       : savedContact(job.contact);
-    status = await applyDetails(target, before, details, site, by);
+    // What the user sees (a restricted user: only their own finds) is what the answer is added to.
+    const { contact: before, restricted } = await startingContact(task.userId, task.jobId, shared);
+    status = await applyDetails({ ...target, seen: before, restricted }, before, details, site, by);
   }
   await close(task, status === 'failed' ? 'failed' : 'done', null);
   await reportWorks(userId, site);

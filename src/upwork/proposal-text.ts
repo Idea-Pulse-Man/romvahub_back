@@ -23,6 +23,41 @@ export const STEP_TITLES: Record<ProposalStep, string> = {
   4: 'Anti-spam',
 };
 
+/**
+ * Step 4's default prompt (2026-12-21, the user's wish): the "Gmail & Google deliverability playbook" (a Gemini
+ * search result the user pasted) made for the last card. Only its rules for the text: the answer is still the
+ * proposal alone (romva's format lines), not the playbook's report, score and two versions; DNS, warm-up and the
+ * sending pace are the mail side's (PLAN.md §6, §7). Step 2's own parts stay (the client's first-line phrase, the
+ * 🟢 hook, the site and store lines, the sign-off), and romva adds the footer and the unsubscribe line itself.
+ * Kept as text with no backticks and no "${", so it stays a plain template.
+ */
+const ANTI_SPAM_PROMPT = `
+You are the last check before this proposal reaches the client, on Upwork or by email (Gmail, Outlook). Make it pass their spam filters and read as one person's note to one client. Gmail's filter reads the meaning, not only the words: disguised words, fancy letters and hype get caught.
+
+Fix only what is listed below and change as little as you can: keep every other word, fact, number, name and link as it is. Same length or shorter. If nothing needs a fix, give it back unchanged. Check silently: no report, score, notes or second version.
+
+Keep as they are:
+- a short phrase alone on the first line (the client asked the proposal to start with it), even in capitals;
+- the 🟢 marks around the hook;
+- the site and store link lines (their links cleaned only as in 7);
+- the greeting, the sign-off line and the name with it.
+
+Take out or fix:
+1. Disguised text: letters styled with Unicode (mathematical bold or italic, circled or full-width letters), look-alike letters from other alphabets, hidden zero-width characters, spaced or masked words (F-R-E-E, c@sh). Use plain keyboard characters.
+2. Shouting: words in ALL CAPS for emphasis (acronyms such as API, iOS, SQL, AWS, MVP stay, and so does the first-line phrase), "!!!" or "???", more than one "!" in the whole letter, and emojis or decorative symbols other than the 🟢 marks (✅ 🚀 🔥 ★ ➤ ✔).
+3. Sales-pitch spam words: free, 100%, guaranteed, risk-free, no risk, best price, cheap, discount, double your revenue, act now, limited time, last chance, urgent, expires, click here, buy now, winner, $$$. A plain technical fact stays (for example "Firebase's free tier").
+4. Hype and AI filler: "I hope this email finds you well", "delve", "game-changer", "synergy", "cutting-edge", "seamless", empty praise, "I'm the perfect fit", and sentences that could go into anyone's proposal.
+5. Repeats and leftovers: the same sentence or point twice, one keyword again and again, lists of keywords or skills, template placeholders ([Client name], {first_name}, X%, TBD): reword the sentence without them.
+6. Contact or payment outside Upwork: email addresses, phone numbers, Skype, WhatsApp, Telegram, "contact me at", paying outside Upwork.
+7. Links: add none. Take out link shorteners (bit.ly, tinyurl, t.co), tracking parts (?utm_...), links to a bare IP address and a link given twice. A link hidden under other words, such as [my site](https://...), becomes the address itself.
+8. Attachments: nothing is attached, so no "see attached" or "I attached my CV".
+9. Pressure: fake urgency or scarcity ("only 2 spots left", "reply today"). If the closing pushes (book a call now, hire me today), make it one easy question the client can answer in a line.
+10. Layout: plain text, no markdown marks (** __ # >), no HTML, no tables; a list uses a plain "-". The "### Screening questions" frame stays as it is.
+11. Nothing added at the end: no unsubscribe line, footer, postal address or signature block. romva adds what an email needs.
+
+The title is the email subject: honest and specific to this job, at most 55 characters, in sentence case, no "Re:" or "Fwd:", no ALL CAPS words (acronyms are fine), no "!", no emoji, no price or "$", no urgency or hype words, and it matches what the letter says.
+`.trim();
+
 export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
   1:
     'Search the web for the 5 live products that best match what this job asks to build, the best match first: real, launched apps ' +
@@ -37,11 +72,8 @@ export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
     'every spam content: email, phone, Skype / WhatsApp / Telegram, "contact me at", repeated sentences, keyword lists, ALL CAPS, ' +
     'flattery, fake urgency, template lines. Keep every fact, number and link to my work. Same length or shorter. ' +
     'Write it as plain text in your chat answer, not in a writing box, canvas or document.',
-  4:
-    'Make this proposal pass as not spam for Upwork and for the client: take out anything still there that a spam filter or a ' +
-    'client could flag (contact info or a way to talk outside Upwork, a payment outside Upwork, repeated words or sentences, ' +
-    'keyword stuffing, ALL CAPS, too many links, copy-paste template lines, empty praise, pushy urgency). Change as little as ' +
-    'you can: keep everything else word for word. Return only the proposal.',
+  // The Gmail & Google deliverability playbook, made for the last card (2026-12-21): see ANTI_SPAM_PROMPT.
+  4: ANTI_SPAM_PROMPT,
 };
 
 /** The longest prompt a user may save: step 2's default (the proposal rule) is about 17,000 characters, with room for one's own. */
@@ -131,7 +163,7 @@ export function htmlQuestion(prompt: string, data: HtmlData): string {
     `### The style (HTML)\n${cut(data.styleHtml, 60_000)}`,
     `### The title\n${data.subject}`,
     `### The letter\n${cut(data.letter, 12_000)}`,
-    `### The sender\n${or(data.bidder)}, ${or(data.bidderCountry)}`,
+    `### The sender\n${or(data.bidder)} (sign with the name only: romva's footer adds the name and country)`,
     `### The client\n${or(data.client)}, ${or(data.clientLocation)}`,
   ].join('\n\n');
 }
@@ -152,6 +184,9 @@ export function htmlResult(answer: string): string {
   return text.slice(first, last + 1).trim();
 }
 
+/** An HTML piece with a real tag in it (not a lone "<!doctype html>"). */
+export const hasEmail = (html: string): boolean => /<[a-z]/i.test(html);
+
 /** Between the designs in step 5's text (PLAN.md §4: free design makes several). */
 export const DESIGN_SPLIT = '\n<!--romva:design-->\n';
 
@@ -166,10 +201,12 @@ export function htmlDesigns(answer: string): string[] {
   const end = /={2,}\s*END\s*={2,}(?![\s\S]*={2,}\s*END\s*={2,})/i.exec(text);
   if (end) text = text.slice(0, end.index);
   const marked = text.split(/={2,}\s*DESIGN\s*\d*\s*={2,}/i).slice(1);
-  const parts = marked.length ? marked : text.split(/(?=<!doctype html|<html\b)/i);
+  // One document is "<!doctype html>" + "<html>" (2026-12-20: splitting at both made design 1 an empty doctype):
+  // split before each doctype when there is one, else before each <html>.
+  const parts = marked.length ? marked : text.split(/<!doctype html/i.test(text) ? /(?=<!doctype html)/i : /(?=<html\b)/i);
   return parts
     .map((part) => htmlResult(part))
-    .filter(Boolean)
+    .filter(hasEmail)
     .slice(0, 3);
 }
 
@@ -215,7 +252,7 @@ export interface StepData {
   /** Step 2's "Client info:" (2026-12-17): the client's name and location (null: not known). */
   client?: { name: string | null; location: string | null } | null;
   /** Step 2's "Bidder:" (2026-12-18): who sends the proposal (no name: none chosen). */
-  bidder?: { name: string | null; country: string | null } | null;
+  bidder?: { name: string | null; country: string | null; rate?: string | null } | null;
   /** Steps 3 and 4: the text to work on (step 2's result, step 3's result), and its title. */
   before?: string | null;
   beforeSubject?: string | null;
@@ -317,6 +354,9 @@ export function stepTwoData(data: Pick<StepData, 'job' | 'client' | 'reference' 
   const lines = [`JD: ${cut(data.job.description, 12_000)}`, '', `Client info: ${name}, ${location}`];
   const bidder = data.bidder?.name?.trim();
   if (bidder) lines.push('', `Bidder: ${[bidder, data.bidder?.country?.trim()].filter(Boolean).join(', ')}`);
+  // The bidder's hourly rate (2026-12-21, Run all's pop-up): the proposal states it.
+  const rate = bidder ? data.bidder?.rate?.trim() : '';
+  if (rate) lines.push('', `Hourly rate: ${rate}`);
   const value = String(data.reference ?? '').trim();
   if (value) lines.push('', `Past project:${value.includes('\n') ? '\n' : ' '}${cut(value, 6000)}`);
   return lines.join('\n');
@@ -334,6 +374,8 @@ export const CLIENT_FORMAT =
 export const BIDDER_FORMAT =
   'You are the freelancer after "Bidder:" and write as them. Another freelancer named in the JD (for example one the client ' +
   'invited) is someone else: never write or sign as them.';
+/** Step 2 (2026-12-21): the bidder's hourly rate, when one is given. */
+export const RATE_FORMAT = 'State the rate after "Hourly rate:" once in the proposal, as it is written there. Never another rate.';
 export const NO_BIDDER_FORMAT =
   'A freelancer named in the JD (for example one the client invited) is someone else, not you: never write or sign as them, and ' +
   'put no name under the sign-off.';
@@ -526,6 +568,7 @@ export function proposalQuestion(step: ProposalStep, prompt: string, data: StepD
   const format: string[] = [];
   if (step === 1) format.push(REFERENCE_FORMAT);
   if (step === 2) format.push(CLIENT_FORMAT, data.bidder?.name?.trim() ? BIDDER_FORMAT : NO_BIDDER_FORMAT);
+  if (step === 2 && data.bidder?.name?.trim() && data.bidder.rate?.trim()) format.push(RATE_FORMAT);
   if (step >= 2) format.push(PROPOSAL_ONLY, step >= 3 && data.beforeSubject ? KEEP_TITLE : TITLE_FORMAT);
   if (step >= 3 && HEADING_LINE.test(String(data.before ?? ''))) format.push(KEEP_SCREENING);
   format.push(ANSWER_FORMAT);

@@ -40,7 +40,8 @@ import { clientKey } from './client-key.js';
 import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Started } from './contact.service.js';
 import { clientNames, EMPTY_CONTACT, realCompany, withAll, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
-import { addPeople, byText, isRunning, jobWritten, peopleJson, peopleOf, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
+import { addPeople, byText, isRunning, jobWritten, peopleJson, peopleOf, sameProfile, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
+import { isRestricted, newValues, recordSearch, type Values } from './activity.js';
 import { FOUND_BEFORE, NOBODY_BEFORE, clientOfInput, fillFromClient, findClient, sameAccount } from './clients.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
 import {
@@ -124,10 +125,13 @@ export async function applyPeople(
   userId: string | null = null,
 ): Promise<SearchStatus> {
   if (!answer) {
-    await endLinkedin(target, { status: 'failed', message: `${AI_NAMES[site]}’s answer was not the JSON asked for. Try again.`, by });
+    const ended = await endLinkedin(target, { status: 'failed', message: `${AI_NAMES[site]}’s answer was not the JSON asked for. Try again.`, by });
+    if (ended && userId) await recordSearch({ userId, kind: 'people', service: site, services: [site], jobId: target.jobId, status: 'failed' });
     return 'failed';
   }
   const found = answer.people;
+  // What this search brought (the activity log, and what a restricted user sees: `activity.ts`).
+  let brought: { people: string[]; values: Values } | null = null;
   const status = await withJobLock(target.jobId, async (tx, job): Promise<SearchStatus | null> => {
     if (job.linkedinStatus !== 'finding' || job.linkedinAt?.toISOString() !== target.at) return null;
     // Only the client's name and place to go on (no company, no website): whoever the AI found is "possible". What the
@@ -137,6 +141,16 @@ export async function applyPeople(
     const people = addPeople(peopleOf(job.people), found, AI_NAMES[site], { guess: !domain && !company, at: { companies: [company], domains: [domain] } });
     const status: SearchStatus = people.length > 0 ? 'found' : 'not_found';
     const contact = job.contactStatus === 'finding' ? null : clientOnto(savedContact(job.contact), answer, AI_NAMES[site]);
+    // Only what this answer added to the job's contact (not what someone found before).
+    const ofClient = newValues(contact, savedContact(job.contact));
+    brought = {
+      people: people.filter((person) => found.some((one) => sameProfile(person, one))).map((person) => person.id),
+      values: {
+        emails: [...found.flatMap((one) => [one.email, ...(one.moreEmails ?? [])]), ...ofClient.emails].filter((v): v is string => Boolean(v)),
+        phones: [...found.flatMap((one) => [one.phone, ...(one.morePhones ?? [])]), ...ofClient.phones].filter((v): v is string => Boolean(v)),
+        linkedins: [...found.map((one) => one.linkedin), ...ofClient.linkedins].filter((v): v is string => Boolean(v)),
+      },
+    };
     const reach = contact && Boolean(contact.companyEmail || contact.companyPhone || contact.companyLinkedin || contact.email || contact.phone || contact.linkedin);
     await tx.upworkJob.update({
       where: { id: target.jobId },
@@ -158,6 +172,10 @@ export async function applyPeople(
     return found.length > 0 ? 'found' : 'not_found';
   });
   if (status === null) return 'failed';
+  if (userId && brought) {
+    const { people, values } = brought as { people: string[]; values: Values };
+    await recordSearch({ userId, kind: 'people', service: site, services: [site], jobId: target.jobId, status, people, values });
+  }
   const job = await prisma.upworkJob.findUnique({ where: { id: target.jobId } });
   if (job) {
     await recordStudy(job, answer, AI_NAMES[site], userId);
@@ -424,6 +442,8 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
     return { task: null, done: Promise.resolve() };
   }
 
+  // A restricted user never gets another job's people for free: they are someone else's find (2026-12-21).
+  if (!input.again && (await isRestricted(userId))) input = { ...input, again: true };
   // Found for another job of this client: free. Only on the first search: "Search again" asks anew.
   if (!input.again && (job.linkedinMessage === FOUND_BEFORE || job.linkedinMessage === NOBODY_BEFORE)) return { task: null, done: Promise.resolve() };
   if (!input.again && peopleOf(job.people).every((person) => person.foundBy === 'Job page' || person.foundBy === 'Website') && (await reuse(job))) {

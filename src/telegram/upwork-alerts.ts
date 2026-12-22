@@ -10,6 +10,7 @@
  *   betaU signed out: its token expired · …                romva refused betaU's token
  *   signout gemini · …                                     an AI's window is signed out (also: limited, verify human)
  *   key failed hunter · …                                  a key was refused (also: no credits, limited)
+ *   restricted by admin · …                                an admin turned Restrict on (always sent; "restriction removed by admin" when off)
  *
  * Each user chooses which; all are on at first. The Super Admin can turn one
  * off for everybody. No links, codes or contact details are ever in a line.
@@ -25,6 +26,7 @@ import { tokenHooks } from '../upwork/upwork-tokens.js';
 import { pageHooks } from '../upwork/page-check.js';
 import { jobHooks } from '../upwork/upwork.service.js';
 import { watchHooks } from '../upwork/watch.js';
+import { userHooks } from '../admin/users.service.js';
 import { easternTime, offSwitches } from './alerts.js';
 import { LINK_MS, botUsername, botView, linkCode, removeOwnBot, saveOwnBot, tokenOf } from './bots.js';
 import { TelegramError, sendMessage } from './telegram.js';
@@ -271,6 +273,11 @@ problemHooks.works = async (userId, name) => {
   const left = Object.fromEntries(Object.entries(sent).filter(([key]) => !key.endsWith(`:${name}`)));
   if (Object.keys(left).length === Object.keys(sent).length) return;
   await prisma.upworkUserSettings.update({ where: { userId }, data: { problemsSent: left } });
+};
+
+/** The admin turned the user's Restrict on or off: always sent (no switch), when their Telegram is connected. */
+userHooks.restrictChanged = async (userId, restricted) => {
+  await sendUpwork(userId, null, restricted ? 'restricted by admin' : 'restriction removed by admin');
 };
 
 export function startUpworkAlerts(): void {

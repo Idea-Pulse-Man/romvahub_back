@@ -231,7 +231,12 @@ describe('Upwork jobs', () => {
     expect((await bidder.agent.get('/api/upwork/jobs?applied=true&status=applied').expect(200)).body.total).toBe(1);
 
     const dashboard = await bidder.agent.get('/api/upwork/dashboard').expect(200);
-    expect(dashboard.body.statuses).toMatchObject({ applied: 1, reply: 1, new: 1 });
+    expect(dashboard.body.statuses).toMatchObject({ applied: 1, reply: 1, new: 1, flagged: 0 });
+
+    // Flagged (12-21): stays on the Jobs tab.
+    const z = saved.body.jobs[2].id as string;
+    expect((await bidder.agent.patch(`/api/upwork/jobs/${z}`).send({ status: 'flagged' }).expect(200)).body.status).toBe('flagged');
+    expect((await bidder.agent.get('/api/upwork/jobs?applied=false&status=flagged').expect(200)).body.total).toBe(1);
   });
 
   it('moves deleted jobs to the Trash, puts them back, and deletes them for good', async () => {
@@ -344,6 +349,7 @@ describe('one job, shared by the users who saved it', () => {
 
     await a.agent.patch(`/api/upwork/jobs/${idA}`).send({ status: 'applied', notes: 'A’s own note' }).expect(200);
     const seenByB = await b.agent.get(`/api/upwork/jobs/${idB}`).expect(200);
+    // The status and the notes stay A's own (2026-12-21: "a bid is not same b bided").
     expect(seenByB.body).toMatchObject({ status: 'new', notes: null, scrapedBy: { id: b.id } });
     expect(JSON.stringify(seenByB.body)).not.toContain('A’s own note');
     expect(JSON.stringify(seenByB.body)).not.toContain(a.email);
@@ -448,6 +454,19 @@ describe('one job, shared by the users who saved it', () => {
     expect(unmarked.body.importantAt).toBeNull();
   });
 
+  it('shows Ready to bid once proposal cards 2, 3 and 4 all have text, without changing the status', async () => {
+    const a = await upworkUser();
+    const id = (await a.agent.post('/api/upwork/jobs').send({ jobs: [job('53')] }).expect(200)).body.jobs[0].id as string;
+    await prisma.upworkProposalStep.createMany({ data: [2, 3].map((step) => ({ jobUserId: id, step, text: 'Hi' })) });
+    await prisma.upworkProposalStep.create({ data: { jobUserId: id, step: 4, text: '' } });
+    expect((await a.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.readyToBid).toBe(false);
+
+    await prisma.upworkProposalStep.updateMany({ where: { jobUserId: id, step: 4 }, data: { text: 'Hi' } });
+    const list = (await a.agent.get('/api/upwork/jobs').expect(200)).body.items[0];
+    expect(list.readyToBid).toBe(true);
+    expect(list.status).toBe('new');
+  });
+
   it('shows a contact found by one user to the other users of the job, and to nobody else', async () => {
     const a = await upworkUser();
     const b = await upworkUser();
@@ -543,6 +562,12 @@ describe('Upwork tokens (betaU)', () => {
     const upload = await admin.agent.post('/api/upwork/betau').attach('zip', await zip.generateAsync({ type: 'nodebuffer' }), 'betaU.zip').expect(201);
     expect(upload.body).toMatchObject({ version: '2.7.0' });
     await bidder.agent.post('/api/upwork/betau').attach('zip', Buffer.from('x'), 'betaU.zip').expect(403);
+    // upload.bat: an Upwork Admin's token uploads too (that route only); a user's token does not.
+    const adminToken = (await admin.agent.post('/api/upwork/tokens').send({ userId: admin.id, expiresInDays: 30 }).expect(201)).body.token as string;
+    const bidderToken = (await admin.agent.post('/api/upwork/tokens').send({ userId: bidder.id, expiresInDays: 30 }).expect(201)).body.token as string;
+    await request().post('/api/upwork/betau').set(bearer(adminToken)).attach('zip', await zip.generateAsync({ type: 'nodebuffer' }), 'betaU.zip').expect(201);
+    await request().post('/api/upwork/betau').set(bearer(bidderToken)).attach('zip', await zip.generateAsync({ type: 'nodebuffer' }), 'betaU.zip').expect(403);
+    await request().get('/api/upwork/tokens').set(bearer(adminToken)).expect(403);
     expect((await bidder.agent.get('/api/upwork/betau').expect(200)).body.latest).toMatchObject({ version: '2.7.0' });
 
     const binary = (res: NodeJS.ReadableStream, done: (err: Error | null, body: Buffer) => void) => {

@@ -176,14 +176,12 @@ function lightButton(label: string, href: string, brand: BrandLook): string {
   );
 }
 
-/** The sign-off and the sender (name in bold, country under it). */
-function signatureHtml(signoff: string | null, parts: EmailParts, light: boolean): string {
-  const muted = light ? '#ffffff' : '#6b7280';
+/** The sign-off and the sender's name in bold (no country: the footer has "Name, Country", user 2026-12-20). */
+function signatureHtml(signoff: string | null, parts: EmailParts, _light: boolean): string {
   const name = parts.bidder?.trim();
   return (
     (signoff ? `<p style="margin:${name ? '8px 0 2px 0' : '8px 0 0 0'};">${escapeHtml(signoff).replace(/\n/g, '<br>')}</p>` : '') +
-    (name ? `<p style="margin:0;font-weight:bold;">${escapeHtml(name)}</p>` : '') +
-    (parts.bidderCountry?.trim() ? `<p style="margin:0;color:${muted};font-size:13px;">${escapeHtml(parts.bidderCountry.trim())}</p>` : '')
+    (name ? `<p style="margin:0;font-weight:bold;">${escapeHtml(name)}</p>` : '')
   );
 }
 

@@ -84,13 +84,51 @@ pool.on('error', () => undefined);
 
 const adapter = new PrismaPg(pool);
 
-export const prisma = new PrismaClient({
+/**
+ * A shared Upwork job written (its card: client, people, contact…): `upwork/live.ts` sets this and tells every
+ * user who has the job. betaU saving a job again (`upsert`) is left out: it says the same thing over and over.
+ */
+export const upworkJobWrites: { changed: ((jobIds: string[]) => void) | null } = { changed: null };
+
+/** The job ids a write names: `where.id` (one, or `{ in: [...] }`), else the written row's id. */
+function writtenIds(where: unknown, result: unknown): string[] {
+  const id = (where as { id?: unknown } | undefined)?.id;
+  if (typeof id === 'string') return [id];
+  const list = (id as { in?: unknown } | undefined)?.in;
+  if (Array.isArray(list)) return list.filter((one): one is string => typeof one === 'string');
+  const own = (result as { id?: unknown } | null)?.id;
+  return typeof own === 'string' ? [own] : [];
+}
+
+const tell = (ids: string[], count = 1) => {
+  if (ids.length > 0 && count > 0) upworkJobWrites.changed?.(ids);
+};
+
+const client = new PrismaClient({
   adapter,
   // Waiting for a connection: Prisma's default of 2s failed whole requests
   // whenever a few arrived together on an instance with one connection.
   transactionOptions: { maxWait: 15_000, timeout: 20_000 },
   log: env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
 });
+
+// A query-only extension changes no shapes: the client keeps its own type (helpers take `Prisma.TransactionClient`).
+export const prisma = client.$extends({
+  query: {
+    upworkJob: {
+      async update({ args, query }) {
+        const result = await query(args);
+        tell(writtenIds(args.where, result));
+        return result;
+      },
+      async updateMany({ args, query }) {
+        const result = await query(args);
+        tell(writtenIds(args.where, null), (result as { count: number }).count);
+        return result;
+      },
+    },
+  },
+}) as unknown as typeof client;
 
 // Named to avoid colliding with the generated `Prisma` namespace, which is a
 // different thing entirely.

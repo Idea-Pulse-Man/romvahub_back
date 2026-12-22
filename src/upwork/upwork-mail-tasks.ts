@@ -7,21 +7,35 @@
  * is refused, so one click never sends twice), opens the compose page, fills it, presses Send and says how it went.
  * Only "sent" marks the job Applied.
  *
- * A task nobody took in 10 minutes (betaU off, or signed in as someone else) fails with the reason; one taken but
+ * A task nobody took in 15 minutes (betaU off, or signed in as someone else) fails with the reason; one taken but
  * not reported in 10 minutes fails too, telling the user to look in the Sent folder before sending again.
  */
 import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
-import { publish } from './live.js';
+import { logger } from '../logger.js';
+import { setStatus } from './live.js';
 
-/** The mail sites betaU sends from: Gmail, Outlook.com, Outlook for work or school. */
-export const BROWSER_PROVIDERS = ['gmail', 'outlook', 'office'] as const;
+/**
+ * The mail sites sent from in the browser: Gmail, Outlook.com, Outlook for work or school (betaU and betaM), and
+ * since betaM (PLAN.md §8, 2026-12-21) Yahoo Mail and AOL Mail (betaM only).
+ */
+export const BROWSER_PROVIDERS = ['gmail', 'outlook', 'office', 'yahoo', 'aol'] as const;
 export type BrowserProvider = (typeof BROWSER_PROVIDERS)[number];
 
-export const BROWSER_NAMES: Record<BrowserProvider, string> = { gmail: 'Gmail', outlook: 'Outlook', office: 'Outlook (work or school)' };
+export const BROWSER_NAMES: Record<BrowserProvider, string> = {
+  gmail: 'Gmail',
+  outlook: 'Outlook',
+  office: 'Outlook (work or school)',
+  yahoo: 'Yahoo Mail',
+  aol: 'AOL Mail',
+};
+
+/** The sites only betaM sends from (betaU has no page code for them). */
+export const BETAM_ONLY: readonly string[] = ['yahoo', 'aol'];
+
 
 /** How long a task waits for betaU to take it, and for betaU to say how it went. */
-const WAIT_MS = 10 * 60_000;
+const WAIT_MS = 15 * 60_000;
 const SEND_MS = 10 * 60_000;
 /** Tasks are kept this long (their HTML with them), then removed. */
 const KEEP_DAYS = 30;
@@ -71,6 +85,8 @@ export async function startMailTask(input: {
   text: string;
   /** A follow-up (2026-12-20); else the proposal. */
   kind?: SentKind;
+  /** Inbox first (PLAN.md §6): a plain letter while the job has a designed email. */
+  heldDesign?: boolean;
 }): Promise<MailTaskView> {
   const row = await prisma.upworkMailTask.create({
     data: {
@@ -84,6 +100,7 @@ export async function startMailTask(input: {
       subject: input.subject,
       html: input.html,
       text: input.text,
+      heldDesign: input.heldDesign ?? false,
     },
   });
   return mailTaskView(row);
@@ -95,7 +112,7 @@ export async function expireMailTasks(userId: string, now = Date.now()): Promise
     where: { userId, status: 'waiting', createdAt: { lt: new Date(now - WAIT_MS) } },
     data: {
       status: 'failed',
-      message: 'betaU did not take it in 10 minutes. Is betaU on in this Chrome, and signed in as you? Press Apply again.',
+      message: 'Nobody took it in 15 minutes. Is betaM (or betaU) on in Chrome, signed in as you, with the mail site signed in? Press Apply again.',
       finishedAt: new Date(now),
     },
   });
@@ -103,7 +120,7 @@ export async function expireMailTasks(userId: string, now = Date.now()): Promise
     where: { userId, status: 'sending', takenAt: { lt: new Date(now - SEND_MS) } },
     data: {
       status: 'failed',
-      message: 'betaU said nothing for 10 minutes. Look in the mailbox’s Sent folder before sending again.',
+      message: 'betaM or betaU said nothing for 10 minutes. Look in the mailbox’s Sent folder before sending again.',
       finishedAt: new Date(now),
     },
   });
@@ -165,11 +182,11 @@ export async function takeMailTask(userId: string, id: string, { peek = false } 
  */
 export async function recordSent(
   jobUserId: string,
-  sent: { mailboxId: string | null; from: string; to: string; subject: string; messageId: string | null; kind?: SentKind },
+  sent: { mailboxId: string | null; from: string; to: string; subject: string; messageId: string | null; threadId?: string | null; heldDesign?: boolean; kind?: SentKind },
 ): Promise<void> {
   const link = await prisma.upworkJobUser.findUnique({
     where: { id: jobUserId },
-    select: { id: true, userId: true, status: true, proposalBidderName: true, proposalBidderCountry: true },
+    select: { id: true, userId: true, jobId: true, status: true, proposalBidderName: true, proposalBidderCountry: true },
   });
   if (!link) return;
   const kind = sent.kind ?? 'proposal';
@@ -186,6 +203,8 @@ export async function recordSent(
       toAddress: sent.to,
       subject: sent.subject,
       messageId: sent.messageId,
+      threadId: sent.threadId ?? null,
+      heldDesign: sent.heldDesign ?? false,
       kind,
       bidderName: first ? first.bidderName : link.proposalBidderName,
       bidderCountry: first ? first.bidderCountry : link.proposalBidderCountry,
@@ -193,10 +212,12 @@ export async function recordSent(
   });
   // The follow-up went: its text is cleared for the next one.
   if (kind === 'followup') await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalFollowUp: null } });
-  if (link.status !== 'APPLIED' && link.status !== 'REPLY') {
-    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { status: 'APPLIED' } });
-    publish([{ kind: 'updated', id: link.id, userId: link.userId }]);
+  // PLAN.md §9: the proposal went, so its auto follow-up is planned and the AI writes its text.
+  if (kind === 'proposal') {
+    await (await import('./auto-follow.js')).planAutoFollow(link.id).catch((error: unknown) => logger.warn({ err: error, jobUserId }, 'Auto follow-up not planned'));
   }
+  // Applied, for the user who sent it (each user's own status); a Reply stays a Reply.
+  await setStatus(link.id, 'APPLIED', ['REPLY']);
   if (sent.mailboxId) {
     await prisma.upworkUserSettings.upsert({
       where: { userId: link.userId },
@@ -218,7 +239,7 @@ export async function mailTaskSent(userId: string, id: string): Promise<MailTask
       await prisma.upworkMailbox.updateMany({ where: { id: row.mailboxId }, data: { lastUsedAt: new Date(), lastError: null } });
     }
     if (row.jobUserId) {
-      await recordSent(row.jobUserId, { mailboxId: row.mailboxId, from: row.fromAddress, to: row.toAddress, subject: row.subject, messageId: null, kind: row.kind === 'followup' ? 'followup' : 'proposal' });
+      await recordSent(row.jobUserId, { mailboxId: row.mailboxId, from: row.fromAddress, to: row.toAddress, subject: row.subject, messageId: null, heldDesign: row.heldDesign, kind: row.kind === 'followup' ? 'followup' : 'proposal' });
     }
   }
   return mailTaskView(await ownTask(userId, id));

@@ -23,6 +23,8 @@ import * as graph from '../mail/graph.js';
 import * as google from '../mail/google.js';
 import { microsoftApp, safeOrigin } from '../mail/mail.service.js';
 import { signState, type OAuthState } from '../mail/oauth-state.js';
+import { checkDomain, newMessageId, sentLastDay, unsubscribeHeaders, warmupOf, type DomainCheck, type ReplyTo } from './mail-inbox.js';
+import { connectedIn } from './betam.js';
 import { BROWSER_NAMES, startMailTask, type BrowserProvider, type MailTaskView } from './upwork-mail-tasks.js';
 
 /** The app-password services romva knows the server of. */
@@ -44,6 +46,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   outlook: 'Outlook',
   office: 'Outlook (work or school)',
   google: 'Gmail',
+  aol: 'AOL Mail',
 };
 
 export interface MailboxView {
@@ -56,9 +59,24 @@ export interface MailboxView {
   isDefault: boolean;
   /** Why the last send or test failed (null: it worked). */
   lastError: string | null;
+  /** A browser mailbox (PLAN.md §8B): the betaM browsers that report it signed in now (empty: none). */
+  connected?: Array<{ name: string; seenAt: string }>;
   lastUsedAt: string | null;
   smtpHost: string | null;
+  /** Warm-up (PLAN.md §6): day, today's limit, sent in the last 24 hours; null: off. */
+  warmup: { day: number; limit: number; done: boolean; sent: number } | null;
+  /** PLAN.md §7: the gap between two emails of this mailbox (minutes; 0: none), ±1 minute at random. */
+  gap: { minutes: number; random: boolean };
+  /** The auto follow-up of the proposals sent from this mailbox (2026-12-21). */
+  autoFollow: boolean;
+  /** PLAN.md §7: emails waiting for the gap, and when the next one goes. */
+  queue: { waiting: number; next: string | null };
+  /** PLAN.md §9: an app-password mailbox's Inbox, read by the server (IMAP): when, and why not (null: not yet). */
+  inbox?: { checkedAt: string | null; error: string | null };
 }
+
+/** The gaps the user picks from (minutes; 0: none). */
+export const SEND_GAPS = [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60] as const;
 
 export interface OutgoingMail {
   from: { name: string | null; address: string };
@@ -66,8 +84,35 @@ export interface OutgoingMail {
   subject: string;
   html: string;
   text: string;
-  /** The List-Unsubscribe header (mailto); Graph cannot set it. */
-  listUnsubscribe?: string;
+  /** The email's own Message-ID ("<uuid@domain>", PLAN.md §6). */
+  messageId?: string;
+  /** A follow-up: the email it answers, and all of the thread (PLAN.md §6). */
+  inReplyTo?: string;
+  references?: string[];
+  /** Gmail's thread (a Google mailbox). */
+  threadId?: string | null;
+  /** List-Unsubscribe and List-Unsubscribe-Post (PLAN.md §6: one click). */
+  headers?: Record<string, string>;
+}
+
+/** The nodemailer fields of an email (SMTP, and the MIME Gmail and Outlook get). */
+export const mimeFields = (mail: OutgoingMail) => ({
+  from: mail.from.name ? { name: mail.from.name, address: mail.from.address } : mail.from.address,
+  to: mail.to,
+  subject: mail.subject,
+  html: mail.html,
+  text: mail.text,
+  ...(mail.messageId ? { messageId: mail.messageId } : {}),
+  ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}),
+  ...(mail.references?.length ? { references: mail.references } : {}),
+  ...(mail.headers && Object.keys(mail.headers).length ? { headers: mail.headers } : {}),
+});
+
+/** The whole email as RFC 822 bytes. */
+export async function mimeOf(mail: OutgoingMail): Promise<Buffer> {
+  const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
+  const info = await transport.sendMail(mimeFields(mail));
+  return info.message as Buffer;
 }
 
 interface SmtpLogin {
@@ -104,22 +149,16 @@ export const mailSenders = {
   smtp: async (login: SmtpLogin, mail: OutgoingMail): Promise<{ messageId: string | null }> => {
     const transport = transportOf(login);
     try {
-      const info = await transport.sendMail({
-        from: mail.from.name ? { name: mail.from.name, address: mail.from.address } : mail.from.address,
-        to: mail.to,
-        subject: mail.subject,
-        html: mail.html,
-        text: mail.text,
-        ...(mail.listUnsubscribe ? { headers: { 'List-Unsubscribe': mail.listUnsubscribe } } : {}),
-      });
-      return { messageId: typeof info.messageId === 'string' ? info.messageId : null };
+      const info = await transport.sendMail(mimeFields(mail));
+      return { messageId: typeof info.messageId === 'string' ? info.messageId : (mail.messageId ?? null) };
     } finally {
       transport.close();
     }
   },
+  /** The whole email (MIME, PLAN.md §6): the plain-text part and the reply headers go too. */
   outlook: async (accessToken: string, mail: OutgoingMail): Promise<{ messageId: string | null }> => {
-    await graph.sendMail(accessToken, { to: mail.to, subject: mail.subject, html: mail.html });
-    return { messageId: null };
+    await graph.sendMime(accessToken, await mimeOf(mail));
+    return { messageId: mail.messageId ?? null };
   },
 };
 
@@ -135,15 +174,128 @@ const viewOf = (row: MailboxRow): MailboxView => ({
   lastError: row.lastError,
   lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
   smtpHost: row.kind === 'smtp' ? row.smtpHost : null,
+  warmup: null,
+  gap: { minutes: row.sendGapMinutes, random: row.sendGapRandom },
+  autoFollow: row.autoFollow,
+  queue: { waiting: 0, next: null },
 });
 
 const EMAIL = /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;]+$/;
 export const isEmail = (value: string) => EMAIL.test(value.trim());
 
+/**
+ * A browser mailbox whose address the user also has with a password (app password, Google or Microsoft sign-in):
+ * the password one is used and shown, the browser one is hidden (user, 2026-12-21: "prefer with password, show
+ * just only one").
+ */
+const shadowed = (row: { kind: string; address: string }, rows: Array<{ kind: string; address: string }>) =>
+  row.kind === 'browser' && rows.some((other) => other.kind !== 'browser' && other.address === row.address);
+
+/** A mailbox id as the lists show it: a hidden browser mailbox's id becomes its password twin's. */
+export async function shownMailboxId(userId: string, id: string | null): Promise<string | null> {
+  if (!id) return null;
+  const row = await prisma.upworkMailbox.findUnique({ where: { id }, select: { userId: true, kind: true, address: true } });
+  if (!row || row.userId !== userId || row.kind !== 'browser') return id;
+  const twin = await prisma.upworkMailbox.findFirst({ where: { userId, address: row.address, kind: { not: 'browser' } }, select: { id: true } });
+  return twin?.id ?? id;
+}
+
+/** The browser mailboxes the user removed on romva: betaM's report does not add them back. */
+async function removedAddresses(userId: string): Promise<string[]> {
+  const row = await prisma.upworkUserSettings.findUnique({ where: { userId }, select: { mailboxesRemoved: true } });
+  return Array.isArray(row?.mailboxesRemoved) ? row.mailboxesRemoved.filter((v): v is string => typeof v === 'string') : [];
+}
+
+async function setRemoved(userId: string, address: string, removed: boolean): Promise<void> {
+  const now = await removedAddresses(userId);
+  if (now.includes(address) === removed) return;
+  const next = removed ? [address, ...now].slice(0, 500) : now.filter((one) => one !== address);
+  await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, mailboxesRemoved: next }, update: { mailboxesRemoved: next } });
+}
+
+/**
+ * betaM's report (betam.ts): which reported addresses become browser mailboxes. Not one the user removed on romva,
+ * and not one the user has with a password already.
+ */
+export async function browserAddable(userId: string, addresses: string[]): Promise<Set<string>> {
+  const [removed, owned] = await Promise.all([
+    removedAddresses(userId),
+    prisma.upworkMailbox.findMany({ where: { userId, kind: { not: 'browser' }, address: { in: addresses } }, select: { address: true } }),
+  ]);
+  return new Set(addresses.filter((one) => !removed.includes(one) && !owned.some((box) => box.address === one)));
+}
+
 /** The user's mailboxes, the ★ one first, then the newest. */
 export async function listMailboxes(userId: string): Promise<MailboxView[]> {
-  const rows = await prisma.upworkMailbox.findMany({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] });
-  return rows.map(viewOf);
+  const all = await prisma.upworkMailbox.findMany({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] });
+  const rows = all.filter((row) => !shadowed(row, all));
+  if (!rows.length) return [];
+  const [settings, waiting] = await Promise.all([
+    rows.some((row) => row.warmupFrom) ? prisma.upworkUserSettings.findUnique({ where: { userId }, select: { mailDailyLimit: true } }) : null,
+    prisma.upworkMailQueue.groupBy({ by: ['mailboxId'], where: { userId, status: { in: ['waiting', 'sending'] } }, _count: { _all: true }, _min: { sendAfter: true } }),
+  ]);
+  const limit = settings?.mailDailyLimit ?? 50;
+  const where = rows.some((row) => row.kind === 'browser') ? await connectedIn(userId) : new Map<string, Array<{ name: string; seenAt: string }>>();
+  return Promise.all(
+    rows.map(async (row) => {
+      const warm = warmupOf(row.warmupFrom, limit);
+      const queue = waiting.find((one) => one.mailboxId === row.id);
+      return {
+        ...viewOf(row),
+        warmup: warm ? { ...warm, sent: (await sentLastDay(row.id)).length } : null,
+        queue: { waiting: queue?._count._all ?? 0, next: queue?._min.sendAfter?.toISOString() ?? null },
+        ...(row.kind === 'browser' ? { connected: where.get(row.address) ?? [] } : {}),
+        ...(row.kind === 'smtp' ? { inbox: { checkedAt: row.inboxCheckedAt?.toISOString() ?? null, error: row.inboxError } } : {}),
+      };
+    }),
+  );
+}
+
+/** The gap between two emails of one mailbox (PLAN.md §7): minutes (0: none) and ±1 minute at random. */
+export async function setSendGap(userId: string, id: string, input: { minutes?: number | null; random?: boolean | null }): Promise<MailboxView[]> {
+  const row = await ownMailbox(userId, id);
+  const data: { sendGapMinutes?: number; sendGapRandom?: boolean } = {};
+  if (typeof input.minutes === 'number') data.sendGapMinutes = Math.max(0, Math.min(120, Math.round(input.minutes)));
+  if (typeof input.random === 'boolean') data.sendGapRandom = input.random;
+  await prisma.upworkMailbox.update({ where: { id: row.id }, data });
+  return listMailboxes(userId);
+}
+
+/** Why a job has no auto follow-up: its proposal went from a mailbox with it off. */
+export const mailboxOffNote = (address: string) => `off for ${address} (My profile → Mail).`;
+
+/**
+ * The auto follow-up of one mailbox's proposals on or off (2026-12-21). Off also stops those planned already for a
+ * proposal last sent from it; on is for proposals sent from now on.
+ */
+export async function setMailboxAutoFollow(userId: string, id: string, on: boolean): Promise<MailboxView[]> {
+  const row = await ownMailbox(userId, id);
+  await prisma.upworkMailbox.update({ where: { id: row.id }, data: { autoFollow: on } });
+  if (!on) {
+    const planned = await prisma.upworkJobUser.findMany({
+      where: { userId, autoFollowState: 'waiting' },
+      select: { id: true, mailSent: { where: { kind: { not: 'followup' } }, orderBy: { sentAt: 'desc' }, take: 1, select: { mailboxId: true } } },
+    });
+    await prisma.upworkJobUser.updateMany({
+      where: { id: { in: planned.filter((one) => one.mailSent[0]?.mailboxId === row.id).map((one) => one.id) }, autoFollowState: 'waiting' },
+      data: { autoFollowState: 'stopped', autoFollowNote: mailboxOffNote(row.address) },
+    });
+  }
+  return listMailboxes(userId);
+}
+
+/** Warm-up on (from today) or off for one mailbox (PLAN.md §6). */
+export async function setWarmup(userId: string, id: string, on: boolean): Promise<MailboxView[]> {
+  const row = await ownMailbox(userId, id);
+  await prisma.upworkMailbox.update({ where: { id: row.id }, data: { warmupFrom: on ? (row.warmupFrom ?? new Date()) : null } });
+  return listMailboxes(userId);
+}
+
+/** The DNS of the mailbox's domain: SPF, DKIM, DMARC, MX (PLAN.md §6). */
+export async function mailboxDomain(userId: string, id: string): Promise<DomainCheck> {
+  const row = await ownMailbox(userId, id);
+  const provider = row.kind === 'google' ? 'google' : row.kind === 'outlook' ? 'outlook' : row.provider;
+  return checkDomain(row.address, provider);
 }
 
 /** One of the user's own mailboxes (another user's is "not found"). */
@@ -163,9 +315,11 @@ export async function addBrowserMailbox(userId: string, input: { provider: Brows
   const any = await prisma.upworkMailbox.count({ where: { userId } });
   await prisma.upworkMailbox.upsert({
     where: { userId_kind_address: { userId, kind: 'browser', address } },
-    create: { userId, kind: 'browser', address, provider: input.provider, secret: '', isDefault: any === 0 },
+    create: { userId, kind: 'browser', address, provider: input.provider, secret: '', isDefault: any === 0, warmupFrom: new Date() },
     update: { provider: input.provider, lastError: null },
   });
+  // Added by hand: betaM's report may keep it again.
+  await setRemoved(userId, address, false);
   return listMailboxes(userId);
 }
 
@@ -220,7 +374,7 @@ export async function addSmtpMailbox(
   const data = { provider: input.provider, smtpHost: host, smtpPort: port, smtpSecure: secure, secret: encryptSecret(pass), lastError: null };
   await prisma.upworkMailbox.upsert({
     where: { userId_kind_address: { userId, kind: 'smtp', address } },
-    create: { userId, kind: 'smtp', address, ...data, isDefault: any === 0 },
+    create: { userId, kind: 'smtp', address, ...data, isDefault: any === 0, warmupFrom: new Date() },
     update: data,
   });
   return listMailboxes(userId);
@@ -239,7 +393,11 @@ export async function setDefaultMailbox(userId: string, id: string): Promise<Mai
 export async function removeMailbox(userId: string, id: string): Promise<MailboxView[]> {
   const row = await ownMailbox(userId, id);
   accessCache.delete(id);
-  await prisma.upworkMailbox.delete({ where: { id } });
+  // Its hidden browser twin goes too (one address, one line on the lists).
+  const twins = row.kind === 'browser' ? [] : await prisma.upworkMailbox.findMany({ where: { userId, kind: 'browser', address: row.address }, select: { id: true } });
+  await prisma.upworkMailbox.deleteMany({ where: { id: { in: [id, ...twins.map((one) => one.id)] } } });
+  // A browser mailbox (or its twin) removed: betaM's 5-minute report does not add it back.
+  if (row.kind === 'browser' || twins.length) await setRemoved(userId, row.address, true);
   if (row.isDefault) {
     const next = await prisma.upworkMailbox.findFirst({ where: { userId }, orderBy: { createdAt: 'desc' } });
     if (next) await prisma.upworkMailbox.update({ where: { id: next.id }, data: { isDefault: true } });
@@ -306,7 +464,7 @@ export async function finishOutlookConnect(state: OAuthState, query: Record<stri
     const data = { provider: 'outlook', fromName: who.displayName || null, secret: encryptSecret(tokens.refreshToken), lastError: null };
     const row = await prisma.upworkMailbox.upsert({
       where: { userId_kind_address: { userId: state.userId, kind: 'outlook', address } },
-      create: { userId: state.userId, kind: 'outlook', address, ...data, isDefault: any === 0 },
+      create: { userId: state.userId, kind: 'outlook', address, ...data, isDefault: any === 0, warmupFrom: new Date() },
       update: data,
     });
     accessCache.set(row.id, tokens);
@@ -380,7 +538,7 @@ export async function finishGoogleConnect(state: OAuthState, query: Record<strin
     const data = { provider: 'gmail', fromName: who.displayName, secret: encryptSecret(tokens.refreshToken), lastError: null };
     const row = await prisma.upworkMailbox.upsert({
       where: { userId_kind_address: { userId: state.userId, kind: 'google', address } },
-      create: { userId: state.userId, kind: 'google', address, ...data, isDefault: any === 0 },
+      create: { userId: state.userId, kind: 'google', address, ...data, isDefault: any === 0, warmupFrom: new Date() },
       update: data,
     });
     googleCache.set(row.id, tokens);
@@ -401,15 +559,17 @@ export async function finishGoogleConnect(state: OAuthState, query: Record<strin
 export async function sendFrom(
   userId: string,
   mailboxId: string,
-  mail: Omit<OutgoingMail, 'from' | 'listUnsubscribe'> & { fromName: string | null; unsubscribe?: boolean },
-) {
+  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null },
+): Promise<{ messageId: string | null; threadId: string | null; from: string; mailboxId: string }> {
   const row = await ownMailbox(userId, mailboxId);
   if (row.kind === 'browser') throw new BadRequestError(`${row.address} sends through betaU in your browser, not from romva.`);
-  const { fromName, unsubscribe, ...rest } = mail;
+  const { fromName, unsubscribe, reply, ...rest } = mail;
   const outgoing: OutgoingMail = {
     ...rest,
     from: { name: fromName ?? row.fromName, address: row.address },
-    ...(unsubscribe ? { listUnsubscribe: `<mailto:${row.address}?subject=unsubscribe>` } : {}),
+    messageId: newMessageId(row.address),
+    ...(reply ? { inReplyTo: reply.inReplyTo, references: reply.references, threadId: reply.threadId } : {}),
+    ...(unsubscribe ? { headers: unsubscribeHeaders({ u: userId, m: row.id, t: rest.to }, row.address) } : {}),
   };
   try {
     const sent =
@@ -419,7 +579,7 @@ export async function sendFrom(
           ? await google.googleCalls.send(await googleAccess(row), outgoing)
           : await mailSenders.smtp(loginOf(row), outgoing);
     await prisma.upworkMailbox.update({ where: { id: row.id }, data: { lastUsedAt: new Date(), lastError: null } });
-    return { ...sent, from: row.address, mailboxId: row.id };
+    return { messageId: sent.messageId, threadId: 'threadId' in sent && typeof sent.threadId === 'string' ? sent.threadId : null, from: row.address, mailboxId: row.id };
   } catch (error) {
     const reason =
       error instanceof BadRequestError
@@ -455,3 +615,14 @@ export async function testMailbox(userId: string, id: string): Promise<{ mailbox
 
 /** The name of a browser mailbox's site ("Gmail"), for messages. */
 export const browserName = (provider: string) => BROWSER_NAMES[provider as BrowserProvider] ?? provider;
+
+/**
+ * Who sends a browser email, for messages: betaM when the From is connected in a betaM browser (or Yahoo/AOL, which only
+ * betaM sends), else betaU. "in Office PC" when one betaM browser has it, else "in your browser".
+ */
+export function browserSender(provider: string, from: string, mailboxes: MailboxView[]): string {
+  const connected = mailboxes.find((box) => box.kind === 'browser' && box.address === from.toLowerCase())?.connected ?? [];
+  const betam = connected.length > 0 || provider === 'yahoo' || provider === 'aol';
+  const where = connected.length === 1 && connected[0]!.name ? `in ${connected[0]!.name}` : 'in your browser';
+  return `${betam ? 'betaM' : 'betaU'} is sending this email from ${browserName(provider)} ${where}.`;
+}

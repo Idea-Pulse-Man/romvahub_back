@@ -3,10 +3,15 @@
  * address typed. The AI writes the words from the user's notes (a title line, then the letter with "Hi {{name}},"),
  * and the look is a style + brand filled by romva (free), the AI's free design, or a hand edit.
  *
- * Several people: one email each (never CC), their first name in the greeting, sent one by one with a 60–90 s pause
- * and at most the mailbox's daily limit in 24 hours (My profile → Mail; default 50). Every email has romva's footer
+ * Several people: one email each (never CC), their first name in the greeting, sent one by one with the mailbox's
+ * gap between them (PLAN.md §7; no gap: a 60–90 s pause) and at most the mailbox's daily limit in 24 hours (My
+ * profile → Mail; default 50).
+ *
+ * The queue here also sends a job's proposal and follow-up that wait for their mailbox's gap (PLAN.md §7). Every email has romva's footer
  * and a plain-text part. "No more emails" addresses are skipped. Browser mailboxes (betaU) are not used here.
  */
+import { gapFloorMs, gapMs, inMailboxTurn, lastSentAt, nextSlot, nextWorkTime, sentLastDay, threadOf, warmupOf, zoneOf } from './mail-inbox.js';
+import { recordSent, startMailTask } from './upwork-mail-tasks.js';
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
@@ -17,6 +22,7 @@ import { getMailAi, startMailAi, type MailAiView } from './mail-ai.js';
 import { composeQuestion, freeQuestion, lookOf, workCards, type ComposePurpose } from './mail-design.js';
 import { emailText, fillStyle, styleOf, withFooter, type EmailParts } from './mail-styles.js';
 import { jobRecipients, mailSettings, namesLine } from './proposal-mail.js';
+import { bouncedEmails } from './mail-replies.js';
 import { biddersOf, htmlPromptOf, portfolioOf, type StepInput } from './proposal.service.js';
 import { splitTitle, proposalResult } from './proposal-text.js';
 import { isEmail, ownMailbox, sendFrom } from './upwork-mailboxes.js';
@@ -128,8 +134,10 @@ async function viewOf(row: DraftRow): Promise<DraftView> {
   if (!to.length) problems.push('Add someone to send to.');
   if (!row.subject.trim() || !row.text.trim()) problems.push('Write the email first (✨ Write with AI, or type it).');
   if (row.by === 'free' && !designs.length) problems.push('Make the design first, or let romva make it.');
-  const blocked = to.filter((one) => settings.noMoreEmails.includes(one.email));
-  if (blocked.length) problems.push(`${blocked.length} address${blocked.length > 1 ? 'es are' : ' is'} marked “No more emails”: skipped.`);
+  // PLAN.md §9: addresses that bounced are skipped too.
+  const never = [...settings.noMoreEmails, ...(await bouncedEmails(row.userId))];
+  const blocked = to.filter((one) => never.includes(one.email));
+  if (blocked.length) problems.push(`${blocked.length} address${blocked.length > 1 ? 'es are' : ' is'} marked “No more emails” or “Address not found”: skipped.`);
   return {
     id: row.id,
     to,
@@ -334,7 +342,8 @@ const PAUSE_MIN_MS = 60_000;
 const PAUSE_MAX_MS = 90_000;
 
 /**
- * Send: one email per person, queued with a 60–90 s pause between them (the first at once). `test`: only the first
+ * Send: one email per person, queued with the mailbox's gap between them (PLAN.md §7; no gap: a 60–90 s pause); the
+ * first when the mailbox's gap has passed (at once when it has). `test`: only the first
  * person's email, to the mailbox's own address, subject "[Test] …".
  */
 export async function sendDraft(userId: string, id: string, input: { mailboxId: string; test?: boolean }): Promise<DraftView> {
@@ -354,17 +363,22 @@ export async function sendDraft(userId: string, id: string, input: { mailboxId: 
   if (row.status === 'sending') throw new BadRequestError('This email is being sent already.');
   const settings = await mailSettings(userId);
   const already = new Set((await prisma.upworkMailQueue.findMany({ where: { draftId: row.id, status: 'sent' }, select: { toEmail: true } })).map((q) => q.toEmail));
-  const people = to.filter((one) => !settings.noMoreEmails.includes(one.email) && !already.has(one.email));
+  const never = [...settings.noMoreEmails, ...(await bouncedEmails(userId))];
+  const people = to.filter((one) => !never.includes(one.email) && !already.has(one.email));
   if (!people.length) throw new BadRequestError('Nobody left to send to.');
-  let at = Date.now();
-  const rows: Prisma.UpworkMailQueueCreateManyInput[] = [];
+  const mails: Array<{ person: DraftRecipient; mail: { subject: string; html: string; text: string } }> = [];
   for (const person of people) {
     const mail = await render(row, person, box.address);
     if (!mail) throw new BadRequestError('Write the email first.');
-    rows.push({ userId, draftId: row.id, mailboxId: box.id, toEmail: person.email, toName: person.name, subject: mail.subject, html: mail.html, text: mail.text, sendAfter: new Date(at) });
-    at += PAUSE_MIN_MS + Math.floor(Math.random() * (PAUSE_MAX_MS - PAUSE_MIN_MS));
+    mails.push({ person, mail });
   }
   await prisma.upworkMailQueue.deleteMany({ where: { draftId: row.id, status: { not: 'sent' } } });
+  let at = (await nextSlot(box)).getTime();
+  const rows: Prisma.UpworkMailQueueCreateManyInput[] = [];
+  for (const { person, mail } of mails) {
+    rows.push({ userId, draftId: row.id, mailboxId: box.id, toEmail: person.email, toName: person.name, subject: mail.subject, html: mail.html, text: mail.text, sendAfter: new Date(at) });
+    at += gapMs(box) || PAUSE_MIN_MS + Math.floor(Math.random() * (PAUSE_MAX_MS - PAUSE_MIN_MS));
+  }
   await prisma.upworkMailQueue.createMany({ data: rows });
   row = await prisma.upworkMailDraft.update({ where: { id: row.id }, data: { status: 'sending' } });
   void sendDue();
@@ -378,9 +392,23 @@ export async function stopDraft(userId: string, id: string): Promise<DraftView> 
   return viewOf(await prisma.upworkMailDraft.update({ where: { id }, data: { status: 'draft' } }));
 }
 
+/** The reader's country: the job's client (a follow-up of a job), else a Person card with that email. */
+async function readerCountry(userId: string, email: string, jobUserId: string | null): Promise<string | null> {
+  if (jobUserId) {
+    const link = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { job: { select: { clientCountry: true } } } });
+    if (link?.job.clientCountry) return link.job.clientCountry;
+  }
+  const cards = await prisma.upworkPersonCard.findMany({ where: { userId, country: { not: null } }, select: { country: true, contact: true }, take: 2000 });
+  const want = email.toLowerCase();
+  return cards.find((card) => JSON.stringify(card.contact ?? '').toLowerCase().includes(`"${want}"`))?.country ?? null;
+}
+
 let sending = false;
 
-/** Sends the queued emails whose time has come (each mailbox within its daily limit). */
+/**
+ * Sends the queued emails whose time has come: Compose's, and a job's proposal or follow-up waiting for its
+ * mailbox's gap (PLAN.md §7). Each mailbox keeps its gap, its daily limit and its warm-up.
+ */
 export async function sendDue(now = new Date()): Promise<number> {
   if (sending) return 0;
   sending = true;
@@ -389,39 +417,134 @@ export async function sendDue(now = new Date()): Promise<number> {
     const due = await prisma.upworkMailQueue.findMany({ where: { status: 'waiting', sendAfter: { lte: now } }, orderBy: { sendAfter: 'asc' }, take: 10 });
     for (const item of due) {
       const settings = await mailSettings(item.userId);
-      const dayAgo = new Date(now.getTime() - 86_400_000);
-      const today = await prisma.upworkMailSent.findMany({ where: { mailboxId: item.mailboxId, sentAt: { gt: dayAgo } }, orderBy: { sentAt: 'asc' }, select: { sentAt: true } });
-      if (today.length >= settings.dailyLimit) {
-        // Over the limit: waits until the oldest of the last 24 hours is a day old.
-        const later = new Date(today[0]!.sentAt.getTime() + 86_400_000 + 60_000);
-        await prisma.upworkMailQueue.updateMany({ where: { draftId: item.draftId, status: 'waiting', sendAfter: { lt: later } }, data: { sendAfter: later, message: `Daily limit (${settings.dailyLimit}) reached: waits until ${later.toISOString().slice(11, 16)} UTC.` } });
+      const box = await prisma.upworkMailbox.findUnique({ where: { id: item.mailboxId }, select: { warmupFrom: true, sendGapMinutes: true, sendGapRandom: true } });
+      if (!box) {
+        await prisma.upworkMailQueue.update({ where: { id: item.id }, data: { status: 'failed', message: 'Its mailbox was removed from My profile → Mail.' } });
         continue;
       }
-      const { count } = await prisma.upworkMailQueue.updateMany({ where: { id: item.id, status: 'waiting' }, data: { status: 'sending' } });
-      if (!count) continue;
-      try {
-        const draft = await prisma.upworkMailDraft.findUnique({ where: { id: item.draftId }, select: { jobUserId: true } });
-        const result = await sendFrom(item.userId, item.mailboxId, { fromName: null, to: item.toEmail, subject: item.subject, html: item.html, text: item.text, unsubscribe: true });
-        await prisma.upworkMailSent.create({
-          data: { jobUserId: draft?.jobUserId ?? null, draftId: item.draftId, mailboxId: item.mailboxId, fromAddress: result.from, toAddress: item.toEmail, subject: item.subject, messageId: result.messageId },
-        });
-        await prisma.upworkMailQueue.update({ where: { id: item.id }, data: { status: 'sent', sentAt: new Date(), message: null } });
-        sent += 1;
-      } catch (error) {
-        await prisma.upworkMailQueue.update({ where: { id: item.id }, data: { status: 'failed', message: (error instanceof Error ? error.message : 'Not sent.').slice(0, 300) } });
+      const draft = item.draftId ? await prisma.upworkMailDraft.findUnique({ where: { id: item.draftId }, select: { jobUserId: true, purpose: true } }) : null;
+      // This one, or (Compose) this one and the draft's later ones.
+      const andLater = (from: Date) => (item.draftId ? { draftId: item.draftId, status: 'waiting', sendAfter: { gte: from } } : { id: item.id });
+      // Working hours (PLAN.md §6, Compose only): 8–17, Monday to Friday, in the reader's country (not known: any time).
+      if (item.draftId && settings.workHours) {
+        const at = nextWorkTime(now, zoneOf(await readerCountry(item.userId, item.toEmail, draft?.jobUserId ?? null)));
+        if (at.getTime() > now.getTime()) {
+          // This one and the draft's later ones move together, so their pauses stay.
+          const shift = at.getTime() - item.sendAfter.getTime();
+          const later = await prisma.upworkMailQueue.findMany({ where: andLater(item.sendAfter), select: { id: true, sendAfter: true } });
+          for (const one of later) {
+            await prisma.upworkMailQueue.update({
+              where: { id: one.id },
+              data: { sendAfter: new Date(one.sendAfter.getTime() + shift), ...(one.id === item.id ? { message: `Waits for the reader's working hours: ${at.toISOString().slice(0, 16).replace('T', ' ')} UTC.` } : {}) },
+            });
+          }
+          continue;
+        }
       }
-      const left = await prisma.upworkMailQueue.count({ where: { draftId: item.draftId, status: { in: ['waiting', 'sending'] } } });
-      if (!left) await prisma.upworkMailDraft.updateMany({ where: { id: item.draftId, status: 'sending' }, data: { status: 'sent' } });
+      // The daily limit, or the warm-up's (PLAN.md §6) while the mailbox warms up.
+      const warm = warmupOf(box.warmupFrom, settings.dailyLimit, now);
+      const limit = warm?.limit ?? settings.dailyLimit;
+      const today = await sentLastDay(item.mailboxId, now);
+      if (today.length >= limit) {
+        // Over the limit: waits until the oldest of the last 24 hours is a day old.
+        const later = new Date(today[0]!.getTime() + 86_400_000 + 60_000);
+        const why = warm && !warm.done ? `Warm-up day ${warm.day} (${limit} a day)` : `Daily limit (${limit})`;
+        const where = item.draftId ? { draftId: item.draftId, status: 'waiting', sendAfter: { lt: later } } : { id: item.id };
+        await prisma.upworkMailQueue.updateMany({ where, data: { sendAfter: later, message: `${why} reached: waits until ${later.toISOString().slice(11, 16)} UTC.` } });
+        continue;
+      }
+      const went = await inMailboxTurn(item.mailboxId, async () => {
+        // The gap (PLAN.md §7): another email of this mailbox went too short a time ago (Apply sent at once).
+        const last = await lastSentAt(item.mailboxId);
+        const floor = gapFloorMs(box);
+        if (last && floor && now.getTime() - last.getTime() < floor) {
+          await prisma.upworkMailQueue.updateMany({ where: { id: item.id, status: 'waiting' }, data: { sendAfter: new Date(last.getTime() + gapMs(box)) } });
+          return false;
+        }
+        const { count } = await prisma.upworkMailQueue.updateMany({ where: { id: item.id, status: 'waiting' }, data: { status: 'sending' } });
+        if (!count) return false;
+        try {
+          if (item.draftId) await sendCompose(item, draft);
+          else await sendJobMail(item);
+          return true;
+        } catch (error) {
+          const reason = (error instanceof Error ? error.message : 'Not sent.').slice(0, 300);
+          await prisma.upworkMailQueue.update({ where: { id: item.id }, data: { status: 'failed', message: reason } });
+          if (item.jobUserId && !item.draftId) await noteQueueFailed(item, reason);
+          return false;
+        }
+      });
+      if (went) sent += 1;
+      if (item.draftId) {
+        const left = await prisma.upworkMailQueue.count({ where: { draftId: item.draftId, status: { in: ['waiting', 'sending'] } } });
+        if (!left) await prisma.upworkMailDraft.updateMany({ where: { id: item.draftId, status: 'sending' }, data: { status: 'sent' } });
+      }
     }
   } catch (error) {
-    logger.warn({ err: error }, 'Compose: queued emails were not sent');
+    logger.warn({ err: error }, 'Mail queue: queued emails were not sent');
   } finally {
     sending = false;
   }
   return sent;
 }
 
-/** In the background from the server's start: queued Compose emails every 15 seconds. */
+type QueueRow = Awaited<ReturnType<typeof prisma.upworkMailQueue.findMany>>[number];
+
+/** A Compose email: sent, kept in the sent list, its queue row marked sent. */
+async function sendCompose(item: QueueRow, draft: { jobUserId: string | null; purpose: string } | null): Promise<void> {
+  // A follow-up of a job answers the emails sent to this person (PLAN.md §6).
+  const reply = draft?.jobUserId && draft.purpose === 'followup' ? await threadOf(draft.jobUserId, [item.toEmail]) : null;
+  const result = await sendFrom(item.userId, item.mailboxId, { fromName: null, to: item.toEmail, subject: item.subject, html: item.html, text: item.text, unsubscribe: true, reply });
+  await prisma.upworkMailSent.create({
+    data: {
+      jobUserId: draft?.jobUserId ?? null,
+      draftId: item.draftId,
+      mailboxId: item.mailboxId,
+      fromAddress: result.from,
+      toAddress: item.toEmail,
+      subject: item.subject,
+      messageId: result.messageId,
+      threadId: result.threadId,
+      ...(draft?.purpose === 'followup' && draft.jobUserId ? { kind: 'followup' } : {}),
+    },
+  });
+  await prisma.upworkMailQueue.update({ where: { id: item.id }, data: { status: 'sent', sentAt: new Date(), message: null } });
+}
+
+/** A job's proposal or follow-up that waited for the gap (PLAN.md §7): sent, the job marked Applied, the row gone. */
+async function sendJobMail(item: QueueRow): Promise<void> {
+  const kind = item.kind === 'followup' ? 'followup' : 'proposal';
+  const to = item.toEmail;
+  // A mailbox signed in in the browser (PLAN.md §8): the email becomes due for betaM, which takes it at its next ask.
+  const box = await prisma.upworkMailbox.findUnique({ where: { id: item.mailboxId }, select: { id: true, kind: true, provider: true, address: true } });
+  if (box?.kind === 'browser') {
+    await startMailTask({ userId: item.userId, jobUserId: item.jobUserId, mailbox: box, to, subject: item.subject, html: item.html, text: item.text, kind, heldDesign: item.heldDesign });
+    await prisma.upworkMailQueue.delete({ where: { id: item.id } });
+    return;
+  }
+  const reply = kind === 'followup' ? await threadOf(item.jobUserId!, to.split(/[,;]\s*/)) : null;
+  const result = await sendFrom(item.userId, item.mailboxId, { fromName: item.fromName, to, subject: item.subject, html: item.html, text: item.text, unsubscribe: true, reply });
+  await recordSent(item.jobUserId!, { mailboxId: result.mailboxId, from: result.from, to, subject: item.subject, messageId: result.messageId, threadId: result.threadId, heldDesign: item.heldDesign, kind });
+  await prisma.upworkMailQueue.delete({ where: { id: item.id } });
+}
+
+/** The page may be closed when a queued job email fails: a bell notification says so. */
+async function noteQueueFailed(item: QueueRow, reason: string): Promise<void> {
+  const link = await prisma.upworkJobUser.findUnique({ where: { id: item.jobUserId! }, select: { id: true, job: { select: { title: true } } } });
+  if (!link) return;
+  await prisma.notification
+    .create({
+      data: {
+        recipientId: item.userId,
+        title: `Not sent: ${item.kind === 'followup' ? 'follow-up' : 'proposal'} for “${link.job.title}”`.slice(0, 200),
+        message: reason.slice(0, 1000),
+        link: `/upwork/jobs/${link.id}/proposal`,
+      },
+    })
+    .catch(() => undefined);
+}
+
+/** In the background from the server's start: queued emails (Compose's, and jobs' waiting for the gap) every 15 seconds. */
 export function startMailQueue(): void {
   // One being sent when the server stopped: not known whether it went, so it is not sent twice.
   void prisma.upworkMailQueue

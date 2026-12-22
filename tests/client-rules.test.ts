@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { companyFromDescription, namesFromDescription, namesFromHistory, namesFromReviews, readClient } from '../src/upwork/client-rules.js';
+import { companyFromDescription, companyFromHistory, namesFromDescription, namesFromHistory, namesFromReviews, readClient } from '../src/upwork/client-rules.js';
 import { ownWebsite } from '../src/upwork/contact-text.js';
 
 // Moved from betaU 2.5.0 (test/parse.test.mjs, test/study-cases.test.mjs) with the rules (PLAN.md §3 B).
@@ -91,6 +91,32 @@ describe('client rules: the company', () => {
       'Make it look like Calendly, a scheduling platform.',
     ];
     for (const text of none) expect(companyFromDescription(text), text).toBeNull();
+  });
+});
+
+describe('client rules: the study log of 12-21', () => {
+  it('reads more names, companies and sites, and leaves out companies read as names', () => {
+    const companies: Array<[string, string]> = [
+      ['Pacific Health Group (PHG) is a rapidly growing healthcare organization with over 150 employees.', 'Pacific Health Group'],
+      ['I want website for my company Hook Tech for digital advertising', 'Hook Tech'],
+      ['We’re OOH lala Media, a small out-of-home ad agency running billboards in LA.', 'OOH lala Media'],
+      ["ATUM SARL (Abidjan, Côte d'Ivoire) is preparing a bid.", 'ATUM SARL'],
+      ['Company: FARES LLC (modest fashion, Shopify)\nRole: planner', 'FARES LLC'],
+      ['Engineer — Carrier Audit & Client Billing Pilot\n\nOverview:\n\nBrand Elevate needs a scoped pilot.', 'Brand Elevate'],
+      ['We want testers for workflows inside our app Chromoly.io.', 'Chromoly'],
+    ];
+    for (const [text, company] of companies) expect(companyFromDescription(text), text).toBe(company);
+    const history = `Client's recent history\nDesign for OnIndus\nJun 2026\nNo feedback given\nTo freelancer: Hardik G.\nAds help\nJan 2024 - Apr 2024\nGreat experience working with Ariel and SDR Labs!!\nTo freelancer: Osama R.`;
+    expect(companyFromHistory(history)).toBe('OnIndus');
+    expect(companyFromHistory(history.replace('Design for OnIndus', 'Logo design'))).toBe('SDR Labs');
+    expect(namesFromReviews(['RJ is a great client with clear instructions.', 'Thanks for everything Jimmy, great boss.'])).toEqual(['RJ', 'Jimmy']);
+    expect(namesFromReviews(['Webi Innovation was a great client to work with.', 'It was a pleasure working with Bare International.'])).toEqual([]);
+    expect(namesFromDescription("I'm Fawaz. I make motion-design explainer videos.")).toEqual(['Fawaz']);
+    expect(namesFromDescription('Kan jag skicka en kortare text? Mvh Maria Lindgren')).toEqual(['Maria Lindgren']);
+    expect(ownWebsite('We run a Shopify store (rogueraw.com.au) that used to be verified.', null)).toBe('rogueraw.com.au');
+    const past = "Client's recent history\nWebsite updates - theresortscollection.com\nOct 2026\nNo feedback given";
+    expect(ownWebsite('Get us recommended on ChatGPT.', null, null, past)).toBe('theresortscollection.com');
+    expect(ownWebsite('X', null, null, past.replace('Website updates - theresortscollection.com', 'Vibecode a Calendly Clone Using Neander.ai'))).toBeNull();
   });
 });
 

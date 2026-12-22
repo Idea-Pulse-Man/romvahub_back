@@ -2,14 +2,15 @@ import { z } from 'zod';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { prisma } from '../prisma.js';
 import { ForbiddenError, UnauthorizedError } from '../http/errors.js';
-import type { Area } from './access.js';
+import { accessOf, type AccessRow, type Area } from './access.js';
 
 /**
  * Page access (user, 2026-12-20): pages still being built are hidden from every account until an admin turns
  * them on for it on the Users page (`users.pageAccess`). A new page: add it here and in the website's
  * `lib/pages.ts`; its routes take `requirePage(key)`.
  *
- * Who may turn a page on or off for an account: the Super Admin, or an admin of the page's area.
+ * Who may turn a page on or off for an account: the Super Admin, or an admin of the page's area. Admins of the
+ * page's area (and the Super Admin) always have it (user, 2026-12-20): it is turned on for that area's Users only.
  */
 export const PAGES = [
   { key: 'htmlStyle', label: 'HTML Style', where: 'A job’s HTML Style tab (Upwork)', area: 'upwork' },
@@ -29,6 +30,13 @@ export function pagesOf(row: { pageAccess?: string[] | null }): PageKey[] {
   return PAGE_KEYS.filter((key) => stored.has(key));
 }
 
+/** The pages this account sees: the ones turned on for it, and every page of an area it is Admin of. */
+export function effectivePages(row: AccessRow & { pageAccess?: string[] | null }): PageKey[] {
+  const stored = pagesOf(row);
+  const access = accessOf(row);
+  return PAGE_KEYS.filter((key) => stored.includes(key) || access[pageArea(key)] === 'admin');
+}
+
 /**
  * A page's routes: the account must have the page turned on. Read from the database on every call, so an admin's
  * change counts at once. Mount below `requireAuth`.
@@ -40,9 +48,12 @@ export function requirePage(key: PageKey): RequestHandler {
       return;
     }
     prisma.user
-      .findUnique({ where: { id: req.user.id }, select: { pageAccess: true } })
+      .findUnique({
+        where: { id: req.user.id },
+        select: { pageAccess: true, role: true, remoteAccess: true, upworkRole: true, superAdmin: true },
+      })
       .then((user) => {
-        if (!user || !pagesOf(user).includes(key)) {
+        if (!user || !effectivePages(user).includes(key)) {
           const label = PAGES.find((page) => page.key === key)!.label;
           next(new ForbiddenError(`${label} is not turned on for this account. Ask an admin.`));
           return;

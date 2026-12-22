@@ -849,12 +849,14 @@ describe('the Proposal tab', () => {
     // The bidder: kept on the job and first in the user's list; × takes a name out.
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland' }).expect(200);
     seen = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Maria Lopez', country: 'Spain' }).expect(200)).body;
-    expect(seen.bidder).toEqual({ name: 'Maria Lopez', country: 'Spain', address: null });
+    expect(seen.bidder).toEqual({ name: 'Maria Lopez', country: 'Spain', address: null, rate: null });
     expect(seen.bidders).toEqual([
-      { name: 'Maria Lopez', country: 'Spain', address: null },
-      { name: 'Alex Smith', country: 'Poland', address: null },
+      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null },
+      { name: 'Alex Smith', country: 'Poland', address: null, rate: null },
     ]);
-    expect((await user.agent.delete('/api/upwork/me/bidders').query({ name: 'alex smith' }).expect(200)).body.bidders).toEqual([{ name: 'Maria Lopez', country: 'Spain', address: null }]);
+    expect((await user.agent.delete('/api/upwork/me/bidders').query({ name: 'alex smith' }).expect(200)).body.bidders).toEqual([
+      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null },
+    ]);
 
     // The bidder signs (2026-12-18): step 2 is out of date; run again, a name from the job becomes the bidder's.
     expect(seen.steps[1].staleWhy).toContain('the bidder changed');

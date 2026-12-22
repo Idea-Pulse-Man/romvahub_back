@@ -141,7 +141,7 @@ export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: 
 /** betaU 2.3.0+: a watch's job skipped because the quick find (`site`) found nothing about its client. */
 export const QuickFindNobodySchema = z.object({ job: UpworkJobInputSchema, site: z.enum(AI_SITE_VALUES) });
 
-export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'reply', 'skipped']);
+export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'reply', 'flagged', 'skipped']);
 
 const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.');
 
@@ -255,6 +255,15 @@ export const MarkPersonSchema = z.object({ right: z.boolean() });
 
 /** The client's person to show and contact: one of the names the reviews gave. */
 export const ClientPersonSchema = z.object({ name: z.string().trim().min(1).max(50) });
+
+/** The job page's Client card, corrected by hand (2026-12-21): an empty field empties it. */
+export const ClientInfoSchema = z.object({
+  name: optional(50),
+  company: optional(100),
+  website,
+  city: optional(100),
+  country: optional(100),
+});
 
 /** The contact typed in by hand: it replaces the one saved. */
 export const SaveContactSchema = z.object({
@@ -420,6 +429,8 @@ export const BidderSchema = z.object({
   country: z.string().max(60).nullable(),
   /** The bidder's postal address (the email footer's; left out: the job keeps the one it has). */
   address: z.string().max(300).nullish(),
+  /** The hourly rate (2026-12-21; step 2 writes it in the proposal; left out: the job keeps the one it has). */
+  rate: z.string().max(40).nullish(),
 });
 export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(80) });
 
@@ -433,10 +444,17 @@ export const AddMailboxSchema = z.object({
   port: z.number().int().min(1).max(65535).nullish(),
   secure: z.boolean().nullish(),
 });
-/** Phase 3: a mailbox betaU sends from in the browser (Gmail, Outlook.com, Outlook for work or school). */
+/** Phase 3: a mailbox betaU sends from in the browser (Gmail, Outlook.com, Outlook for work or school); betaM also Yahoo and AOL. */
 export const AddBrowserMailboxSchema = z.object({
-  provider: z.enum(['gmail', 'outlook', 'office']),
+  provider: z.enum(['gmail', 'outlook', 'office', 'yahoo', 'aol']),
   address: z.string().trim().min(3).max(200),
+});
+/** betaM's 5-minute report (PLAN.md §8B): its browser and the mail signed in there. */
+export const BetamReportSchema = z.object({
+  betamId: z.string().trim().min(8).max(64),
+  name: z.string().trim().max(80).default('Chrome'),
+  version: z.string().max(20).nullish(),
+  mailboxes: z.array(z.object({ provider: z.enum(['gmail', 'outlook', 'office', 'yahoo', 'aol']), address: z.string().trim().min(3).max(200) })).max(50),
 });
 export const MailboxParamsSchema = z.object({ mailboxId: z.uuid('Not a valid mailbox id.') });
 /** An email betaU sends from the browser (phase 3). */
@@ -449,7 +467,38 @@ export const UpworkMailSettingsSchema = z.object({
   unsubscribeLink: z.boolean().nullish(),
   defaultStyle: z.string().max(64).nullish(),
   dailyLimit: z.number().int().min(1).max(2000).nullish(),
+  /** PLAN.md §6: Inbox first, and Compose in the reader's working hours. */
+  firstPlain: z.boolean().nullish(),
+  workHours: z.boolean().nullish(),
+  /** PLAN.md §9: the auto follow-up, and its days. */
+  autoFollow: z.boolean().nullish(),
+  autoFollowDays: z.number().int().min(1).max(30).nullish(),
 });
+/** PLAN.md §9: a job's auto follow-up cancelled, or planned again. */
+export const AutoFollowSchema = z.object({ on: z.boolean() });
+export const MailMarkParamsSchema = z.object({ markId: z.uuid('Not a valid mark id.') });
+/** PLAN.md §9: Inbox emails betaM read (Gmail's feed): from people romva emailed, and mail systems. */
+export const BetamInboxSchema = z.object({
+  betamId: z.string().trim().min(8).max(64),
+  items: z
+    .array(
+      z.object({
+        mailbox: z.string().trim().min(3).max(200),
+        key: z.string().trim().min(1).max(500),
+        fromEmail: z.string().trim().min(3).max(200),
+        fromName: z.string().max(200).nullish(),
+        subject: z.string().max(500).default(''),
+        snippet: z.string().max(5000).default(''),
+        at: z.string().max(40).nullish(),
+      }),
+    )
+    .max(100),
+});
+/** A mailbox's warm-up on or off (PLAN.md §6). */
+export const WarmupSchema = z.object({ on: z.boolean() });
+
+/** PLAN.md §7: the gap between two emails of a mailbox (minutes, 0 = none) and ±1 minute at random. */
+export const SendGapSchema = z.object({ minutes: z.number().int().min(0).max(120).optional(), random: z.boolean().optional() });
 export const NoMoreEmailSchema = z.object({ email: z.string().trim().min(3).max(200) });
 export const MailStyleSchema = z.object({ name: z.string().trim().max(80), html: z.string().min(1).max(STYLE_MAX) });
 export const MailStyleChangeSchema = z.object({ name: z.string().trim().max(80).optional(), html: z.string().min(1).max(STYLE_MAX).optional() });
@@ -476,7 +525,11 @@ export const GenerateHtmlSchema = z.object({
 export const HtmlEditSchema = z.object({ html: z.string().max(600_000).nullish(), keep: z.boolean().optional() });
 const hex = z.string().regex(/^#[0-9a-f]{6}$/i, 'A color is #rrggbb.');
 export const RecolorSchema = z.object({ map: z.record(hex, hex).nullish(), brand: z.string().max(64).nullish() });
-export const TestMailSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.') });
+export const TestMailSchema = z.object({
+  mailboxId: z.uuid('Pick a mailbox to send from.'),
+  // Who gets the test (user, 2026-12-20): empty = the mailbox's own address.
+  to: z.union([z.literal(''), z.email('Type a whole email address.').max(254)]).nullish(),
+});
 export const BrandSchema = z.object({
   name: z.string().trim().max(60).optional(),
   colors: z.object({ main: hex.optional(), accent: hex.optional(), bg: hex.optional(), text: hex.optional(), soft: hex.optional() }).optional(),
@@ -582,6 +635,7 @@ export type WatchBeatInput = z.infer<typeof WatchBeatSchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;
 export type SaveKeyInput = z.infer<typeof SaveKeySchema>;
 export type SaveContactInput = z.infer<typeof SaveContactSchema>;
+export type ClientInfoInput = z.infer<typeof ClientInfoSchema>;
 export type DeleteUpworkJobsInput = z.infer<typeof DeleteUpworkJobsSchema>;
 export type CreateUpworkTokenInput = z.infer<typeof CreateUpworkTokenSchema>;
 export type UpworkDashboardQuery = z.infer<typeof UpworkDashboardQuerySchema>;

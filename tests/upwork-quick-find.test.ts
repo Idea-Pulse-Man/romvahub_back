@@ -6,6 +6,7 @@ import { providers, type SearchLevel, type Turn } from '../src/ai/web-search/ind
 import { web } from '../src/upwork/contact-sources.js';
 import { findWithoutAi, quickFind } from '../src/upwork/linkedin.service.js';
 import { missedFacts } from '../src/upwork/study.js';
+import { RULES_VERSION } from '../src/upwork/client-rules.js';
 import { jobHooks, type SavedExtra } from '../src/upwork/upwork.service.js';
 import { EMPTY_CONTACT, linkedinUrl, samePhone, withAll } from '../src/upwork/contact-text.js';
 import { linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, questionData } from '../src/upwork/questions.js';
@@ -142,6 +143,27 @@ describe('the quick find', () => {
     // A save from an older betaU ("Jorge and Carlos" in the name): two people too.
     const old = await save(user, { upworkId: '~01oldbetau123', url: 'https://www.upwork.com/jobs/~01oldbetau123', clientName: 'Jorge and Carlos' });
     expect((await viewOf(old)).client).toMatchObject({ names: ['Jorge', 'Carlos'] });
+  });
+
+  it('the Client card corrected by hand (12-21): "iPhone" is no company; typed facts stay and are searched with', async () => {
+    const description = 'I need one app for iPhone and Android, reusing the screens we have. Sign up by phone with OTP and Google sign in, please.';
+    const jobId = await save(user, { title: 'Mobile app developer', description, clientName: 'Oakbridge', clientCity: 'Dubai', clientCountry: 'United Arab Emirates' });
+    let seen = await viewOf(jobId);
+    expect(seen.client.company).toBeNull();
+    const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId, userId: user.id } });
+    seen = (
+      await user.agent
+        .put(`/api/upwork/jobs/${link.id}/client`)
+        .send({ name: 'Shahid', company: 'Oakbridge Developments', website: 'oakbridgedubai.com', city: 'Dubai', country: 'United Arab Emirates' })
+        .expect(200)
+    ).body;
+    expect(seen.client).toMatchObject({ name: 'Shahid', names: ['Shahid'], company: 'Oakbridge Developments', website: 'oakbridgedubai.com' });
+    const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(row.clientKey).toBe('d:oakbridgedubai.com');
+    expect((await prisma.upworkClient.findUniqueOrThrow({ where: { id: row.clientId! } })).company).toBe('Oakbridge Developments');
+    // betaU saves it again: what was typed stays.
+    await save(user, { upworkId: row.upworkId, url: row.url, title: 'Mobile app developer', description, clientName: 'Oakbridge', clientCompany: 'iPhone' });
+    expect((await viewOf(jobId)).client).toMatchObject({ name: 'Shahid', company: 'Oakbridge Developments', website: 'oakbridgedubai.com' });
   });
 
   it('asks Gemini at the light level with the user’s key (the default), and keeps what it found', async () => {
@@ -399,7 +421,11 @@ describe('the quick find', () => {
     it('betaU’s quick find found nobody: no second search by itself; Find people clicked asks with the kept reviews', async () => {
       await user.agent.put('/api/upwork/me').send({ preferredAi: 'chatgpt' }).expect(200);
       // Reviews that name nobody: romva's rules read no one either (PLAN.md §3 B).
-      const quiet = { ...context, reviews: context.reviews.replace('Working with Anna was great.', 'Great work.') };
+      const quiet = {
+        ...context,
+        reviews: context.reviews.replace('Working with Anna was great.', 'Great work.'),
+        freelancerReviews: context.freelancerReviews.replace('Working with Anna was great.', 'Great work.'),
+      };
       const sent = rich({ context: quiet, quickFind: { site: 'gemini', answer: JSON.stringify({ client_name: null, people: [] }) } });
       const id = (await request().post('/api/upwork/jobs').set(bearer).send({ jobs: [sent] }).expect(200)).body.jobs[0].id as string;
       const jobId = (await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } })).jobId;
@@ -495,7 +521,7 @@ describe('the study log', () => {
     expect(first.headers['content-disposition']).toMatch(/attachment; filename="betaU-study-\d{4}-\d\d-\d\d\.json"/);
     expect(first.body).toMatchObject({ kind: 'betaU study log', count: 1 });
     // romva's rules read the company ("Apps Built With AI builds apps", PLAN.md §3 B): only the name is missed.
-    expect(first.body.cases[0]).toMatchObject({ betaUVersion: '1.4.0', rulesVersion: 1, foundBy: 'Gemini', missed: ['name'] });
+    expect(first.body.cases[0]).toMatchObject({ betaUVersion: '1.4.0', rulesVersion: RULES_VERSION, foundBy: 'Gemini', missed: ['name'] });
     expect(first.body.cases[0].parts.map((part: { fact: string }) => part.fact)).toEqual(['name']);
     expect(first.body.cases[0]).not.toHaveProperty('description');
     expect((await admin.agent.get('/api/upwork/study/download').expect(200)).body.count).toBe(0);

@@ -132,9 +132,12 @@ export function clientNames(job: { clientName: string | null; clientNames?: stri
 export const squashCompany = (text: string | null | undefined) =>
   squash((text ?? '').replace(/[,.]?\s+(inc|llc|ltd|limited|corp|corporation|co|gmbh|pty|plc|bv|sarl|srl|llp|ag)\b\.?/gi, ' '));
 
-/** Upwork's "Individual", and what people write for "no company". */
+/** Upwork's "Individual", what people write for "no company", and a platform a rule read as one ("an app for iPhone and Android", 12-21). */
 const NOT_A_COMPANY =
-  /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?)$/i;
+  /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?|iphone|ipad|ios|android|macos|mac|windows|linux|web|mobile|desktop)$/i;
+/** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company). */
+const SHORT_FORM =
+  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc)$/i;
 /** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
 const COMPANY_SIZE =
   /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
@@ -152,7 +155,7 @@ const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
   const bare = name.replace(/[.!]+$/, '');
-  if (!name || NOT_A_COMPANY.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare)) return null;
+  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare)) return null;
   const key = squashCompany(name);
   if (key.length < 2) return null;
   if (title) {
@@ -297,16 +300,16 @@ export function rootDomain(domain: string): string {
 
 /** Places many people share, never one client's own website. */
 const SHARED_HOSTS =
-  /(^|\.)(upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|bitbucket|figma|notion|dropbox|apple|microsoft|live|office|sharepoint|medium|reddit|wikipedia|amazon|amazonaws|ebay|etsy|airtable|calendly|typeform|trello|slack|discord|telegram|t|whatsapp|wa|bit|tinyurl|drive|gmail|yahoo|outlook|hotmail|icloud|proton|protonmail|aol|fiverr|freelancer|behance|dribbble|pinterest|vimeo|crunchbase|glassdoor|indeed|stackoverflow|npmjs|vercel|netlify|herokuapp|webflow|wixsite|myshopify|wordpress|blogspot|canva|miro|openai|anthropic|chatgpt|claude)\.(com|org|net|io|co|be|gl|me|ly|app|ai|so|us|do|gg|site|dev)$/i;
+  /(^|\.)(upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|bitbucket|figma|notion|dropbox|apple|microsoft|live|office|sharepoint|medium|reddit|wikipedia|amazon|amazonaws|ebay|etsy|airtable|calendly|typeform|trello|slack|discord|telegram|t|whatsapp|wa|bit|tinyurl|drive|gmail|yahoo|outlook|hotmail|icloud|proton|protonmail|aol|fiverr|freelancer|behance|dribbble|pinterest|vimeo|crunchbase|glassdoor|indeed|stackoverflow|npmjs|vercel|netlify|herokuapp|webflow|wixsite|myshopify|wordpress|blogspot|canva|miro|muse|openai|anthropic|chatgpt|claude)\.(com|org|net|io|co|be|gl|me|ly|app|ai|so|us|do|gg|site|dev)$/i;
 
 export const isSharedHost = (domain: string) => SHARED_HOSTS.test(domain);
 
 /** Written before a link: it is the client's own website. What follows it, up to the link, has to agree. */
 const OWN_BEFORE =
-  /\b(about (?:us|the company|our company|the client)|(?:our|my) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|this (?:web ?site|site|store|shop)\s*:|(?:the |company |business )?(?:web ?site|homepage) is|we are|we['’]re|who we are|(?:company|client) ?(?:web ?site|site|url|name)?\s*[:–-]|(?:web ?site|homepage)(?: url| link)?\s*[:–-]|(?:visit|find|check) us(?: out)?|(?:learn|read|see|find out) more(?: about us)?)(?![\p{L}])([^.!?\n]{0,40}|\s*[:–-]?\s*\n\s*)$/iu;
+  /\b(about (?:us|the company|our company|the client)|(?:our|my) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|this (?:web ?site|site|store|shop)\s*:|(?:the |company |business )?(?:web ?site|homepage) is|we are|we['’]re|who we are|(?:company|client) ?(?:web ?site|site|url|name)?\s*[:–-]|(?:web ?site|homepage)(?: url| link)?\s*[:–-]|(?:visit|find|check) us(?: out)?|(?:learn|read|see|find out) more(?: about us)?|(?:we|i) (?:need|want|have|run|own|operate)(?: an?| our| my)? (?:[\p{L}'’-]+ ){0,3}(?:web ?site|site|store|shop)|(?:existing|current) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|store|shop))(?![\p{L}])([^.!?\n]{0,40}|\s*[:–-]?\s*\n\s*)$/iu;
 /** Written near a link: someone else's (a reference project, an example, a competitor, a tool). */
 const OTHER =
-  /\b(like|similar|same|examples?|samples?|inspir\w*|competitors?|references?|reference[ds]|clones?|cop(?:y|ies) of|replicat?\w*|based on|model+ed|look and feel|design of|style of|such as|e\.?g|using|use|integrat\w*|api|scrap\w*|crawl\w*|extract\w*|data from|check out|from|via|migrat\w*|docs?|documentation|tools?|templates?|themes?|plugins?|demo|portfolio|love|admire|(?:built|made|designed|developed|powered|hosted) (?:by|on|with|in)|(?:previous|past|recent|earlier|finished|completed) (?:projects?|work|clients?|builds?))\b/i;
+  /\b(like|similar|same (?:as|like|style|design|look|layout)|examples?|samples?|inspir\w*|competitors?|references?|reference[ds]|clones?|cop(?:y|ies) of|replicat?\w*|based on|model+ed|look and feel|design of|style of|such as|e\.?g|using|use|integrat\w*|api|scrap\w*|crawl\w*|extract\w*|data from|check out|from|via|migrat\w*|docs?|documentation|tools?|templates?|themes?|plugins?|demo|portfolio|love|admire|(?:built|made|designed|developed|powered|hosted) (?:by|on|with|in)|(?:previous|past|recent|earlier|finished|completed) (?:projects?|work|clients?|builds?))\b/i;
 const OTHER_BEFORE = new RegExp(`${OTHER.source}[^.!?\\n]{0,40}$`, 'i');
 /** "Our client's website", "a partner's site": not the one who posted the job. */
 const SOMEONES = /\b(?:(?:our|my|a|the|their) (?:clients?|customers?|partners?)(?:['’]s?)?|(?:clients?|customers?|partners?)['’]s?)\s[^.!?\n]{0,30}$/i;
@@ -319,20 +322,20 @@ const OWN_HEADING = /^\W*(?:about (?:us|the company|our company|the client)|who 
 const OWN_AFTER =
   /^[/)\]\s,]*(is|are|builds?|helps?|provides?|offers?|makes?|develops?|creates?|runs?|operates?|specializes?|specialises?|connects?|delivers?|has|sells?)\b/i;
 /** "Our website: acme.com": without "https://" only right after such a label, since "Node.js" and "Socket.io" look the same. */
-const BARE_AFTER = /\b(?:about us|web ?site|site|homepage|web ?page|url|domain|(?:visit|find) us)(?: (?:is|at|here|url|link))*\s*[:(–-]?\s*$/i;
+const BARE_AFTER = /\b(?:about us|web ?site|site|homepage|web ?page|url|domain|(?:visit|find) us)(?: (?:is|at|here|url|link))*\s*[:(,–-]?\s*$/i;
 /** A line labelled "Website: …": its link is the client's, even after a sentence ("Website: brand new. Predictandwarn.ai"). */
 const WEBSITE_LINE = /^\s*(?:our |my |company |business |current |existing |main |official )?(?:web ?site|homepage|url)\s*:/i;
 /** "mxtape (mxtape.app), a new consumer brand", "test auragold.io, an app for…": what the link is, said right after it (2026-12-18). */
 const OWN_APPOSITIVE =
-  /^[/)\]\s]*,\s*(?:an?|our|the) [^.\n]{0,50}?\b(?:app|application|platform|web ?site|site|store|shop|marketplace|service|product|brand|company|startup|business|agency|non-?profit|charity)\b/i;
+  /^[/)\]\s]*,\s*(?:an?|our|the) [^.\n]{0,70}?\b(?:app|application|platform|web ?site|site|store|shop|marketplace|service|product|brand|company|startup|business|agency|non-?profit|charity|tool|software|solution|system)\b/i;
 /** "Alliedcultures.org needs a significant upgrade": the link is the sentence's subject (2026-12-18). */
 const OWN_SUBJECT = /^\s*(?:is|are|was|needs|has|sells|offers|provides|helps|builds|makes)\b/i;
 /** The words a domain adds to a company's name: getopensocial.com for "Open Social", tanzaniaeducationcorp.org (2026-12-18). */
 const DOMAIN_PREFIX = /^(?:get|try|use|join|go|my|the|hello|meet|with)/;
-const DOMAIN_SUFFIX = /(?:hq|app|inc|co|io|labs?|online|group|corp|usa|global|official|team)$/;
+const DOMAIN_SUFFIX = /(?:hq|app|ai|inc|co|io|labs?|online|group|corp|usa|global|official|team)$/;
 /** Links in a job's text; bare ones only with these endings (a country's second level, ".com.au", too). */
 const LINKS =
-  /\bhttps?:\/\/[^\s<>"')\]*]+|\bwww\.[^\s<>"')\]*]+|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|ai|app|dev|tech|agency|studio|shop|store|us|uk|ca|au|de|fr|nl|eu|tv|me|xyz|info|biz|online|site|life|live|health|media|design|art|world|global|digital|cloud|solutions|consulting|expert|space|fm|gg)(?:\.[a-z]{2}(?![a-z]))?\b(?![@\w-])(?:\/[^\s<>"')\]*]*)?/gi;
+  /\bhttps?:\/\/[^\s<>"')\]*]+|\bwww\.[^\s<>"')\]*]+|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|ai|app|dev|tech|agency|studio|shop|store|us|uk|ca|au|de|fr|nl|eu|tv|me|xyz|info|biz|online|site|life|live|health|media|design|art|world|global|digital|cloud|solutions|consulting|expert|space|fm|gg|se|dk|fi|ch|es|pl|ie|nz|sg|ae|za|so|legal|pt|mx|br)(?:\.[a-z]{2}(?![a-z]))?\b(?![@\w-])(?:\/[^\s<>"')\]*]*)?/gi;
 
 /** "RoboSkill Inc. (FacilityOps AI)" → ["roboskill", "facilityopsai"]: each name a company goes by. */
 const companyNames = (company: string | null | undefined) =>
@@ -356,6 +359,44 @@ function headingsAt(text: string, index: number): string[] {
   return [label, isTitle(above) ? above : ''].filter(Boolean);
 }
 
+/** A date line of the client's history: "Jun 2026 - Nov 2026", "Nov 2021". */
+const HISTORY_DATES = /^\s*[A-Z][a-z]{2} \d{4}(?:\s*[-–]\s*(?:[A-Z][a-z]{2} \d{4}|Present))?\s*$/;
+/** Lines of the history that are no job title. */
+const HISTORY_NOT_TITLE = /^\s*(?:client['’]s recent history|freelancers['’] reviews of the client|no feedback given|to freelancer\b|from .+ · rating|rating\b|billed:|fixed[- ]price|hourly|[\d.]+\s*$|view more|a job\s*$)/i;
+
+/**
+ * The titles of the client's own past jobs, from their history as the page shows it (the line over a date
+ * line, or over "Rating 5.0 of 5") or from the freelancers' reviews betaU writes ("Title · Jan 2026 - Mar
+ * 2026"). They often name the client's company or site: "Design for OnIndus", "SEO for Kallai.se" (12-21).
+ */
+export function historyTitles(text: string | null | undefined): string[] {
+  const lines = String(text ?? '').split('\n').map((line) => line.trim());
+  const titles: string[] = [];
+  lines.forEach((line, i) => {
+    if (!line || line.length > 150 || HISTORY_NOT_TITLE.test(line) || HISTORY_DATES.test(line)) return;
+    const dotted = /^(.+?) · [A-Z][a-z]{2} \d{4}\b/.exec(line);
+    if (dotted) titles.push(dotted[1]!);
+    else if (HISTORY_DATES.test(lines[i + 1] ?? '') || /^Rating [\d.]+ of 5/.test(lines[i + 1] ?? '')) titles.push(line);
+  });
+  return [...new Set(titles)];
+}
+
+/** The client's site named in the titles of their own past jobs: "Website updates - theresortscollection.com" (12-21). */
+export function websiteInHistory(history: string | null | undefined): string | null {
+  const count = new Map<string, number>();
+  for (const title of historyTitles(history)) {
+    for (const link of title.matchAll(LINKS)) {
+      const domain = domainOf(link[0].replace(/[.,;:!?'’]+$|['’]s$/g, ''));
+      if (!domain || isSharedHost(domain) || /^(?:asp\.net|socket\.io|node\.js)$/.test(domain)) continue;
+      // "Vibecode a Calendly Clone Using Neander.ai": a clone of someone else's, what it is built with.
+      if (OTHER_BEFORE.test(title.slice(0, link.index))) continue;
+      const root = rootDomain(domain);
+      count.set(root, (count.get(root) ?? 0) + 1);
+    }
+  }
+  return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+
 /** The domain's name is the company's, give or take what domains add ("getopensocial" for "opensocial"). */
 function namesDomain(core: string, names: string[]): boolean {
   return names.some((part) => {
@@ -372,7 +413,7 @@ function namesDomain(core: string, names: string[]): boolean {
  * A domain in the job's title counts too ("Nordichilloutradio.com donation box
  * update"). The site itself is given, without a subdomain ("go.acme.com" → "acme.com").
  */
-export function ownWebsite(description: string, company?: string | null, title?: string | null): string | null {
+export function ownWebsite(description: string, company?: string | null, title?: string | null, history?: string | null): string | null {
   const text = description.replace(/\*\*|__/g, '');
   const name = squashCompany(company);
   // 2026-12-18: "Trends & Technologies, Inc." and trends.com.ph: its first word, when a long one.
@@ -403,7 +444,8 @@ export function ownWebsite(description: string, company?: string | null, title?:
     const sentence = after.split(/[.!?\n]/)[0] ?? '';
     // The link opens a sentence and is what it is about: "Alliedcultures.org needs an upgrade".
     const subject = /(?:^|[.!?\n])\s*$/.test(before) && OWN_SUBJECT.test(after) && !OTHER.test(sentence);
-    const alone = line.trim() === '' && /^\s*(?:\n|$)/.test(after) && lastLines.includes(link[0].trim());
+    // 12-21: or alone on the very first line, as a heading ("Missionlabs.so").
+    const alone = line.trim() === '' && /^\s*(?:\n|$)/.test(after) && (lastLines.includes(link[0].trim()) || text.trim().startsWith(link[0]));
     let score = 0;
     let bare = false;
     // The company's own name, or one of its names ("RoboSkill Inc. (FacilityOps AI)" and facilityops.ai).
@@ -423,7 +465,13 @@ export function ownWebsite(description: string, company?: string | null, title?:
     // A link alone on one of the last lines, as under a signature ("www.jackpotjock.com").
     else if (alone) score = 1;
     // Without "https://" only where a label stands right before it, since "Node.js" and "Socket.io" look the same.
-    const bareOk = (score === 3 && (BARE_AFTER.test(before) || labelled || (/^we\b/i.test(label) && between.trim() === ''))) || (score === 2 && bare);
+    // 12-21: "our new app for creators, vote.shopkitty.co", "We run a Shopify store (rogueraw.com.au)": said, then the link set off.
+    // "inside our app Chromoly.io": the link right after "our app".
+    const setOff = (/[,:(]\s*$/.test(between) && between.length <= 25) || (said && between.trim() === '');
+    const bareOk =
+      (score === 3 && (BARE_AFTER.test(before) || labelled || (/^we\b/i.test(label) && between.trim() === '') || setOff)) ||
+      (score === 2 && bare) ||
+      (score === 1 && alone && text.trim().startsWith(link[0]));
     if (score < 4 && !/^(?:https?:|www\.)/i.test(link[0]) && !bareOk) score = 0;
     if (score > 0 && (!best || score > best.score)) best = { domain, score };
   }
@@ -436,6 +484,11 @@ export function ownWebsite(description: string, company?: string | null, title?:
         break;
       }
     }
+  }
+  // 12-21: the titles of the client's own past jobs ("Website updates - theresortscollection.com").
+  if (!best || best.score < 2) {
+    const past = websiteInHistory(history);
+    if (past) return past;
   }
   return best ? rootDomain(best.domain) : null;
 }

@@ -139,6 +139,32 @@ describe('GET /api/upwork/jobs/live', () => {
     expect(listenerCount()).toBe(0);
   });
 
+  it('keeps each user’s own status; a card change tells the others who changed it, except a restricted user', async () => {
+    const anna = await upwork();
+    const ben = await upwork();
+    const [annaJob] = (await anna.agent.post('/api/upwork/jobs').send({ jobs: [job('9')] }).expect(200)).body.jobs;
+    const [benJob] = (await ben.agent.post('/api/upwork/jobs').send({ jobs: [job('9')] }).expect(200)).body.jobs;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    const bens = await open(ben.cookie);
+    // The status is each user's own (2026-12-21): Ben's stays New.
+    await anna.agent.patch(`/api/upwork/jobs/${annaJob.id}`).send({ status: 'applied' }).expect(200);
+    expect((await ben.agent.get(`/api/upwork/jobs/${benJob.id}`).expect(200)).body.status).toBe('new');
+    // The job's card is shared: Ben hears Anna changed it.
+    await anna.agent.put(`/api/upwork/jobs/${annaJob.id}/contact`).send({ email: 'sales@acme.com' }).expect(200);
+    await bens.waitFor(1);
+    expect(bens.events).toContainEqual(expect.objectContaining({ kind: 'updated', id: benJob.id, userId: ben.id, by: anna.id }));
+    bens.close();
+
+    // Restricted, Ben hears nothing of Anna's changes.
+    await prisma.user.update({ where: { id: ben.id }, data: { upworkRestricted: true } });
+    const again = await open(ben.cookie);
+    await anna.agent.put(`/api/upwork/jobs/${annaJob.id}/contact`).send({ email: 'info@acme.com' }).expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(again.events).toHaveLength(0);
+    again.close();
+  });
+
   it('is closed to accounts without Upwork access and to betaU’s token', async () => {
     const remoteOnly = await createUser();
     await request().get('/api/upwork/jobs/live').expect(401);

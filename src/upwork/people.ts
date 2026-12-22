@@ -265,7 +265,7 @@ export function samePerson(a: string, b: string): boolean {
   return short.length === 2 && initial !== null && long.length >= 2 && long[long.length - 1]![0] === initial;
 }
 
-const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'>) =>
+export const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'>) =>
   Boolean(a.linkedin && b.linkedin && a.linkedin.toLowerCase() === b.linkedin.toLowerCase()) || samePerson(a.name, b.name);
 
 /** The fuller of two names of the same person ("Jorge" → "Jorge Conde-Berrocal"); "Roger" over "Rogers". */

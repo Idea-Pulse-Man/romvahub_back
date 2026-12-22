@@ -124,7 +124,7 @@ function dataBlocks(data: DesignData): string[] {
   return [
     `### The title\n${data.subject}`,
     `### The letter (keep every sentence)\n${data.letter.slice(0, 12_000)}`,
-    `### The sender\n${or(data.bidder)}, ${or(data.bidderCountry)}`,
+    `### The sender\n${or(data.bidder)} (sign with the name only: romva's footer adds the name and country)`,
     `### The client\n${or(data.client)}, ${or(data.clientLocation)}`,
     [
       '### The brand',

@@ -7,7 +7,7 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
 import { BUILTIN_STYLES, fillStyle, type EmailParts } from '../src/upwork/mail-styles.js';
-import { addedWords, cleanEmailHtml } from '../src/upwork/mail-clean.js';
+import { addedWords, cleanEmailHtml, styleFromEmail } from '../src/upwork/mail-clean.js';
 import { heroPicture, splitLetter } from '../src/upwork/mail-website.js';
 import { recolor } from '../src/upwork/mail-colors.js';
 import { htmlDesigns } from '../src/upwork/proposal-text.js';
@@ -45,6 +45,24 @@ describe('website look, the cleaner, colors and designs', () => {
 
     const answer = '===BEGIN===\n===DESIGN 1===\n<html><body>A</body></html>\n===DESIGN 2===\n<!doctype html><html><body>B</body></html>\n===END===';
     expect(htmlDesigns(answer)).toEqual(['<html><body>A</body></html>', '<!doctype html><html><body>B</body></html>']);
+    // One email with a doctype is one design, not an empty "<!doctype html>" + the email (2026-12-20).
+    expect(htmlDesigns('===BEGIN===\n```html\n<!doctype html>\n<html><body>A</body></html>\n```\n===END===')).toEqual(['<!doctype html>\n<html><body>A</body></html>']);
+  });
+
+  it('turns a job’s email into a style: the letter one {{body}}, the title and the name places (2026-12-20)', () => {
+    const letter = 'Hi Justin,\n\nI have built three sales dashboards in React.\n\nI would start with the data model this week.\n\nBest Regards,\nAlex Smith';
+    const email =
+      '<html><head><title>Your dashboard</title></head><body><table><tr><td><h1>Your dashboard</h1></td></tr><tr><td>' +
+      '<p>Hi Justin,</p><p>I have built three sales dashboards in React.</p><h2>How I would build it</h2>' +
+      '<p>I would start with the data model this week.</p><p>Best Regards,<br>Alex Smith</p></td></tr>' +
+      '<tr><td><img src="https://a.com/x.png" alt="Work"></td></tr></table><div data-romva-footer="1">Alex Smith, Poland</div></body></html>';
+    const style = styleFromEmail(email, { letter, subject: 'Your dashboard', bidder: 'Alex Smith' })!;
+    expect(style.match(/\{\{body\}\}/g)).toHaveLength(1);
+    expect(style).toContain('<h1>{{title}}</h1>');
+    expect(style).toContain('https://a.com/x.png');
+    expect(style).not.toMatch(/sales dashboards|data model|How I would build|data-romva-footer/);
+    expect(fillStyle(style, { ...PARTS, letter: 'Hi Sam,\n\nA new letter.' })).toContain('A new letter.');
+    expect(styleFromEmail('<html><body><p>Nothing of the letter</p></body></html>', { letter, subject: null, bidder: null })).toBeNull();
   });
 
   it('the website look (2026-12-20): a hero with a background picture, the letter in sections, a milestone timeline', async () => {
@@ -123,6 +141,12 @@ describe('free design, hand edit, brands and Compose', () => {
     expect(email.edit.outOfDate).toBe(false);
     email = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/html/edit`).send({ html: null }).expect(200)).body;
     expect(email.edit.has).toBe(false);
+
+    // Send test to me: to the mailbox itself, or to the address picked (2026-12-20).
+    const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/test`).send({ mailboxId: box.id }).expect(200);
+    await user.agent.post(`/api/upwork/jobs/${id}/proposal/test`).send({ mailboxId: box.id, to: 'Me@Outlook.com' }).expect(200);
+    expect(sent.map((mail) => [mail.to, mail.subject])).toEqual([['alex@gmail.com', '[Test] Your dashboard'], ['me@outlook.com', '[Test] Your dashboard']]);
   });
 
   it('Compose: the AI writes the words; one email each with their name; a pause between them; the daily limit', async () => {
@@ -138,8 +162,14 @@ describe('free design, hand edit, brands and Compose', () => {
     await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 3000, interval: 30 });
     expect(sent[0]).toMatchObject({ to: 'danny@acme.com', subject: 'Quick hello' });
     expect(sent[0]!.html).toContain('Hi Danny,');
-    // The second waits 60–90 s; at its time it goes, with "there" for no name.
+    // The second waits for the mailbox's gap (PLAN.md §7: 5 min); at its time it goes, with "there" for no name.
     await sendDue(new Date(Date.now() + 100_000));
+    expect(sent).toHaveLength(1);
+    // 7 minutes: the gap is 5 ± 1 random minutes. Again until it goes: the queue skips a call while the Send's own run is busy.
+    await vi.waitFor(async () => {
+      await sendDue(new Date(Date.now() + 7 * 60_000));
+      expect(sent).toHaveLength(2);
+    }, { timeout: 3000, interval: 50 });
     expect(sent[1]).toMatchObject({ to: 'sophia@acme.com' });
     expect(sent[1]!.text).toContain('Hi there,');
     expect((await user.agent.get(`/api/upwork/mail/drafts/${draft.id}`).expect(200)).body).toMatchObject({ status: 'sent', queue: { sent: 2 } });
@@ -148,8 +178,8 @@ describe('free design, hand edit, brands and Compose', () => {
     await user.agent.put('/api/upwork/me/mail').send({ dailyLimit: 2 }).expect(200);
     const next = (await user.agent.post('/api/upwork/mail/drafts').send({ to: [{ email: 'ali@acme.com' }], subject: 'Hi', text: 'Hi {{name}},\n\nHello.', styleKey: 'us-cold' }).expect(200)).body;
     await user.agent.post(`/api/upwork/mail/drafts/${next.id}/send`).send({ mailboxId: box.id }).expect(200);
-    await sendDue(new Date());
+    await sendDue(new Date(Date.now() + 12 * 60_000));
     expect(sent).toHaveLength(2);
-    expect((await user.agent.get(`/api/upwork/mail/drafts/${next.id}`).expect(200)).body.queue.items[0].message).toMatch(/Daily limit \(2\)/);
+    await vi.waitFor(async () => expect((await user.agent.get(`/api/upwork/mail/drafts/${next.id}`).expect(200)).body.queue.items[0].message).toMatch(/Daily limit \(2\)/), { timeout: 3000, interval: 50 });
   });
 });

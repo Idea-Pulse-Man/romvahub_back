@@ -19,7 +19,7 @@
  * newer one, changes nothing when its answer comes late.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { BadRequestError, ConflictError, ForbiddenError } from '../http/errors.js';
+import { AppError, BadRequestError, ConflictError, ForbiddenError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { Prisma, type UpworkProposalStep } from '../generated/prisma/client.js';
@@ -167,7 +167,7 @@ const asJson = (history: HistoryEntry[]) => history as unknown as Prisma.InputJs
 // ------------------------------------------------------------------ prompts and portfolio (My profile)
 
 const settingsOf = (userId: string) =>
-  prisma.upworkUserSettings.findUnique({ where: { userId }, select: { proposalPrompts: true, portfolio: true, proposalBidders: true } });
+  prisma.upworkUserSettings.findUnique({ where: { userId }, select: { proposalPrompts: true, proposalDefaults: true, portfolio: true, proposalBidders: true } });
 
 const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -193,9 +193,10 @@ const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STE
  * Where a step's system prompt comes from (the user's names, 2026-12-17):
  * `job` this job's own (the card's ✎), `custom` the user's custom system
  * prompt, `default` the default system prompt an Upwork Admin saved, `builtin`
- * romva's built-in one (the default system prompt while no admin saved one).
+ * romva's built-in one (the default system prompt while no admin saved one),
+ * `missing` none yet: cards 1–3 of a user who fills in their own first (`OWN_FIRST`).
  */
-export type PromptSource = 'job' | 'custom' | 'default' | 'builtin';
+export type PromptSource = 'job' | 'custom' | 'default' | 'builtin' | 'missing';
 export interface PromptNow {
   text: string;
   /** The user's custom system prompt (My profile → Prompts). */
@@ -230,27 +231,40 @@ async function adminDefaults(): Promise<Partial<Record<PromptKey, string>>> {
 const defaultsOf = (admin: Partial<Record<PromptKey, string>>) =>
   Object.fromEntries(PROMPT_KEYS.map((key) => [key, admin[key] ?? BUILTIN_PROMPTS[key]])) as Record<PromptKey, string>;
 
-/** One system prompt for a user: their custom one (an admin's change never touches it), else the default (an admin's, else romva's). */
-function promptNow(key: PromptKey, own: Partial<Record<PromptKey, string>>, admin: Partial<Record<PromptKey, string>>): PromptNow {
+/**
+ * Cards 1–3 (user, 2026-12-22): their default system prompts are written for one account (`proposalDefaults`:
+ * its sites, its sign-off). Every other user fills in their own before the first run.
+ */
+const OWN_FIRST: readonly PromptKey[] = ['1', '2', '3'];
+
+/**
+ * One system prompt for a user: their custom one (an admin's change never touches it), else the default (an admin's,
+ * else romva's). `defaults` false: cards 1–3 have none until the user fills it in (`missing`, no text).
+ */
+function promptNow(key: PromptKey, own: Partial<Record<PromptKey, string>>, admin: Partial<Record<PromptKey, string>>, defaults: boolean): PromptNow {
   const custom = own[key];
   const byAdmin = admin[key];
   if (custom) return { text: custom, custom: true, source: 'custom' };
+  if (!defaults && OWN_FIRST.includes(key)) return { text: '', custom: false, source: 'missing' };
   if (byAdmin) return { text: byAdmin, custom: false, source: 'default' };
   return { text: BUILTIN_PROMPTS[key], custom: false, source: 'builtin' };
 }
 
 /** Each step's system prompt for a user. */
-export function promptsOf(saved: Prisma.JsonValue | null | undefined, admin: Partial<Record<PromptKey, string>> = {}): Record<ProposalStep, PromptNow> {
-  const own = savedTexts(saved);
+export function promptsOf(
+  settings: { proposalPrompts: Prisma.JsonValue; proposalDefaults: boolean } | null,
+  admin: Partial<Record<PromptKey, string>> = {},
+): Record<ProposalStep, PromptNow> {
+  const own = savedTexts(settings?.proposalPrompts);
   const out = {} as Record<ProposalStep, PromptNow>;
-  for (const step of PROPOSAL_STEPS) out[step] = promptNow(String(step) as StepKey, own, admin);
+  for (const step of PROPOSAL_STEPS) out[step] = promptNow(String(step) as StepKey, own, admin, settings?.proposalDefaults ?? false);
   return out;
 }
 
 /** The HTML email's system prompt for a user (the HTML Style tab's AI option). */
 export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' = 'html'): Promise<PromptNow> {
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
-  return promptNow(key, savedTexts(row?.proposalPrompts), admin);
+  return promptNow(key, savedTexts(row?.proposalPrompts), admin, true);
 }
 
 /** My profile → Prompts: the user's system prompts (the steps' and the HTML email's), the defaults, and whether they may edit those. */
@@ -258,7 +272,7 @@ export async function getPrompts(userId: string, canEditDefaults = false) {
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
   const own = savedTexts(row?.proposalPrompts);
   return {
-    prompts: Object.fromEntries(PROMPT_KEYS.map((key) => [key, promptNow(key, own, admin)])) as Record<PromptKey, PromptNow>,
+    prompts: Object.fromEntries(PROMPT_KEYS.map((key) => [key, promptNow(key, own, admin, row?.proposalDefaults ?? false)])) as Record<PromptKey, PromptNow>,
     /** The default system prompt per key now: the admins', else romva's built-in. */
     defaults: defaultsOf(admin),
     /** romva's built-in ones: an admin's Reset goes back to them. */
@@ -266,6 +280,8 @@ export async function getPrompts(userId: string, canEditDefaults = false) {
     /** The keys whose default system prompt an Upwork Admin saved. */
     adminSaved: Object.fromEntries(PROMPT_KEYS.map((key) => [key, Boolean(admin[key])])) as Record<PromptKey, boolean>,
     titles: PROMPT_TITLES,
+    /** The keys with no default for this user: they write their own (cards 1–3, 2026-12-22). */
+    ownFirst: row?.proposalDefaults ? [] : OWN_FIRST,
     canEditDefaults,
   };
 }
@@ -273,7 +289,7 @@ export async function getPrompts(userId: string, canEditDefaults = false) {
 /**
  * Saves the user's custom system prompts given; null, empty or the default
  * system prompt itself: back to following the default (an admin's later change
- * reaches it again).
+ * reaches it again). A user with no default on cards 1–3 keeps what they save, the default's text too.
  */
 export async function savePrompts(userId: string, input: Partial<Record<PromptKey, string | null>>, canEditDefaults = false) {
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
@@ -282,7 +298,8 @@ export async function savePrompts(userId: string, input: Partial<Record<PromptKe
   for (const key of PROMPT_KEYS) {
     if (!(key in input)) continue;
     const text = input[key]?.trim();
-    if (!text || text === defaults[key].trim()) delete next[key];
+    const follows = (row?.proposalDefaults ?? false) || !OWN_FIRST.includes(key);
+    if (!text || (follows && text === defaults[key].trim())) delete next[key];
     else next[key] = text;
   }
   const data = { proposalPrompts: Object.keys(next).length ? (next as Prisma.InputJsonObject) : Prisma.DbNull };
@@ -382,7 +399,7 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
     adminDefaults(),
   ]);
   const useLinks = own?.proposalUseLinks ?? false;
-  const prompts = promptsOf(settings?.proposalPrompts, admin);
+  const prompts = promptsOf(settings, admin);
   for (const [key, text] of Object.entries(stepTexts(own?.proposalPrompts))) prompts[Number(key) as ProposalStep] = { text, custom: false, source: 'job' };
   // Typed or edited by the user (2026-12-17): all of it goes to step 2, links or not.
   const referenceAll = first?.via === 'hand' && Boolean(first.text?.trim());
@@ -438,6 +455,8 @@ function whyOutOfDate(step: ProposalStep, row: StepRow | undefined, before: Step
   if (step > 1 && !byReference && isOutOfDate(row, before)) why.push(`step ${step - 1} changed`);
   if (saved) {
     const now = currentInputs(step, ctx);
+    // No prompt of their own yet (2026-12-22): a text made on the default before stays good until they fill one in.
+    if (ctx.prompts[step].source === 'missing') delete now['prompt'];
     for (const key of Object.keys(saved)) if (key in now && now[key] !== saved[key]) why.push(INPUT_WHY[key] ?? `${key} changed`);
   }
   return why;
@@ -812,7 +831,7 @@ export async function saveJobPrompt(actor: UpworkActor, id: string, step: Propos
   const key = String(step) as StepKey;
   const next: Record<string, string> = { ...stepTexts(own.proposalPrompts) };
   const value = text?.trim();
-  if (!value || value === promptsOf(settings?.proposalPrompts, admin)[step].text.trim()) delete next[key];
+  if (!value || value === promptsOf(settings, admin)[step].text.trim()) delete next[key];
   else next[key] = value;
   const data = { proposalPrompts: Object.keys(next).length ? (next as Prisma.InputJsonObject) : Prisma.DbNull };
   await prisma.upworkJobUser.update({ where: { id: link.id }, data });
@@ -878,6 +897,14 @@ export interface ProposalStarted {
  * task) or on a key (here, in the background). `auto`: a later step of Run
  * all, which betaU takes by itself in a window that does not take the focus.
  */
+/** Cards the user must fill in the prompt of first; the page asks for them and runs again (`data.steps`). */
+class PromptMissingError extends AppError {
+  constructor(steps: ProposalStep[]) {
+    const cards = steps.length === 1 ? `card ${steps[0]}` : `cards ${steps.slice(0, -1).join(', ')} and ${steps.at(-1)}`;
+    super(400, 'PROMPT_MISSING', `Fill in your prompt for ${cards} first (My profile → Prompts).`, undefined, { steps });
+  }
+}
+
 /** One run's choice from the page: another AI, the window or a key (`RouteInput`). */
 export type StepInput = RouteInput;
 
@@ -891,6 +918,7 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
   if (before && RUNNING.includes(before.status)) throw new ConflictError(`Step ${step - 1} is running: this one starts from its text.`);
 
   const ctx = await contextOf(link);
+  if (ctx.prompts[step].source === 'missing') throw new PromptMissingError([step]);
   const route = await routeFor(link.userId, stepMethod(step), { site: given.site, via: given.via, keyId: given.keyId });
   if (!route) throw new BadRequestError('No AI is set for this step on My profile.');
   if (route.via === 'api' && !route.key) throw new BadRequestError(`No ${AI_NAMES[route.site]} API key to use. Save one on My profile → Keys, or use the window.`);
@@ -1129,6 +1157,13 @@ export async function generateStep(actor: UpworkActor, id: string, step: Proposa
 export async function runAll(actor: UpworkActor, id: string, reference = true, applyFrom: string | null = null): Promise<ProposalStarted> {
   const link = await ownLink(actor, id);
   await expireStale(link, await stepRows(link.id));
+  // Every prompt Run all needs is asked for at once, before anything changes (2026-12-22): from the first card with
+  // no good text on (the ones after it run again too).
+  const had = byStep(await stepRows(link.id));
+  const now = { ...(await contextOf(link)), useLinks: reference };
+  const from = nextToRun(had, now);
+  const missing = PROPOSAL_STEPS.filter((step) => from !== undefined && step >= from && now.prompts[step].source === 'missing');
+  if (missing.length) throw new PromptMissingError(missing);
   // "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends.
   await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: reference, proposalApplyAfter: applyFrom } });
   const rows = byStep(await stepRows(link.id));

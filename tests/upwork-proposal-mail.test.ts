@@ -63,6 +63,7 @@ describe('Apply and the AI’s HTML', () => {
   beforeEach(async () => {
     user = await createUser();
     await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: 'USER', pageAccess: ['htmlStyle'] } });
+    await prisma.upworkUserSettings.create({ data: { userId: user.id, proposalDefaults: true } });
     await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
     sent = [];
     mailSenders.smtpCheck = async () => undefined;

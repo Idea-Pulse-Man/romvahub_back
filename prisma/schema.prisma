@@ -1129,6 +1129,9 @@ model UpworkUserSettings {
   /// The user's custom system prompts of the four proposal steps ({ "1": "…" }); a step missing: the
   /// default system prompt (an Upwork Admin's, else romva's built-in). An admin's change never touches these.
   proposalPrompts     Json?
+  /// Cards 1–3 may run on the default system prompts (2026-12-22: upwork@romva.space only). Off: the user fills
+  /// in their own before the first run.
+  proposalDefaults    Boolean      @default(false)
   /// The bidders used on proposals, newest first: [{ name, country, at }]. The first is the profile's last one.
   proposalBidders     Json?
   /// Proposal emails (US cold-email style, 2026-12-17): the sender's postal address and the "no more emails" line

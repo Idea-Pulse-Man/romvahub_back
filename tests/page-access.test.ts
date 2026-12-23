@@ -19,6 +19,10 @@ describe('page access', () => {
 
     expect((await user.agent.get('/api/auth/me').expect(200)).body.user.pages).toEqual([]);
     await style().expect(403);
+    // The HTML prompts of My profile → Prompts go with it (12-23).
+    const prompts = async () => Object.keys((await user.agent.get('/api/upwork/me/prompts').expect(200)).body.prompts);
+    expect(await prompts()).toEqual(['1', '2', '3', '4', 'followup']);
+    await user.agent.put('/api/upwork/me/prompts').send({ html: 'Mine.' }).expect(403);
 
     await remoteAdmin.agent.patch(`/api/admin/users/${user.id}`).send({ pages: ['htmlStyle'] }).expect(404);
     await admin.agent.patch(`/api/admin/users/${user.id}`).send({ pages: ['nope'] }).expect(400);
@@ -27,6 +31,7 @@ describe('page access', () => {
     const on = await admin.agent.patch(`/api/admin/users/${user.id}`).send({ pages: ['htmlStyle'] }).expect(200);
     expect(on.body.pages).toEqual(['htmlStyle']);
     expect((await style()).status).not.toBe(403);
+    expect(await prompts()).toEqual(['1', '2', '3', '4', 'html', 'website', 'followup']);
 
     await admin.agent.patch(`/api/admin/users/${user.id}`).send({ pages: [] }).expect(200);
     await style().expect(403);

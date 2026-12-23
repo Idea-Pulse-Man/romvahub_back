@@ -37,6 +37,15 @@ export function effectivePages(row: AccessRow & { pageAccess?: string[] | null }
   return PAGE_KEYS.filter((key) => stored.includes(key) || access[pageArea(key)] === 'admin');
 }
 
+/** Whether this account has the page now, read from the database. */
+export async function seesPage(userId: string, key: PageKey): Promise<boolean> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { pageAccess: true, role: true, remoteAccess: true, upworkRole: true, superAdmin: true },
+  });
+  return Boolean(user && effectivePages(user).includes(key));
+}
+
 /**
  * A page's routes: the account must have the page turned on. Read from the database on every call, so an admin's
  * change counts at once. Mount below `requireAuth`.
@@ -47,13 +56,9 @@ export function requirePage(key: PageKey): RequestHandler {
       next(new UnauthorizedError('Authentication required.'));
       return;
     }
-    prisma.user
-      .findUnique({
-        where: { id: req.user.id },
-        select: { pageAccess: true, role: true, remoteAccess: true, upworkRole: true, superAdmin: true },
-      })
-      .then((user) => {
-        if (!user || !effectivePages(user).includes(key)) {
+    seesPage(req.user.id, key)
+      .then((sees) => {
+        if (!sees) {
           const label = PAGES.find((page) => page.key === key)!.label;
           next(new ForbiddenError(`${label} is not turned on for this account. Ask an admin.`));
           return;

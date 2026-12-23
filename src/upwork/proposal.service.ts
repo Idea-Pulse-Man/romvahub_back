@@ -20,6 +20,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { AppError, BadRequestError, ConflictError, ForbiddenError } from '../http/errors.js';
+import { seesPage } from '../auth/pages.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { Prisma, type UpworkProposalStep } from '../generated/prisma/client.js';
@@ -269,19 +270,28 @@ export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'fo
   return promptNow(key, savedTexts(row?.proposalPrompts), admin, true);
 }
 
-/** My profile → Prompts: the user's system prompts (the steps' and the HTML email's), the defaults, and whether they may edit those. */
+/** The HTML prompts (user, 2026-12-23): only accounts with the HTML Style page (`auth/pages.ts`) see or change them. */
+const HTML_PROMPTS: readonly PromptKey[] = ['html', 'website'];
+
+/**
+ * My profile → Prompts: the user's system prompts (the steps' and the HTML email's), the defaults, and whether they
+ * may edit those. An account without the HTML Style page gets no HTML prompts.
+ */
 export async function getPrompts(userId: string, canEditDefaults = false) {
-  const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
+  const [row, admin, html] = await Promise.all([settingsOf(userId), adminDefaults(), seesPage(userId, 'htmlStyle')]);
   const own = savedTexts(row?.proposalPrompts);
+  const keys = PROMPT_KEYS.filter((key) => html || !HTML_PROMPTS.includes(key));
+  const each = <T>(value: (key: PromptKey) => T) => Object.fromEntries(keys.map((key) => [key, value(key)])) as Partial<Record<PromptKey, T>>;
+  const defaults = defaultsOf(admin);
   return {
-    prompts: Object.fromEntries(PROMPT_KEYS.map((key) => [key, promptNow(key, own, admin, row?.proposalDefaults ?? false)])) as Record<PromptKey, PromptNow>,
+    prompts: each((key) => promptNow(key, own, admin, row?.proposalDefaults ?? false)),
     /** The default system prompt per key now: the admins', else romva's built-in. */
-    defaults: defaultsOf(admin),
+    defaults: each((key) => defaults[key]),
     /** romva's built-in ones: an admin's Reset goes back to them. */
-    builtins: BUILTIN_PROMPTS,
+    builtins: each((key) => BUILTIN_PROMPTS[key]),
     /** The keys whose default system prompt an Upwork Admin saved. */
-    adminSaved: Object.fromEntries(PROMPT_KEYS.map((key) => [key, Boolean(admin[key])])) as Record<PromptKey, boolean>,
-    titles: PROMPT_TITLES,
+    adminSaved: each((key) => Boolean(admin[key])),
+    titles: each((key) => PROMPT_TITLES[key]),
     /** The keys with no default for this user: they write their own (cards 1–3, 2026-12-22). */
     ownFirst: row?.proposalDefaults ? [] : OWN_FIRST,
     canEditDefaults,
@@ -294,6 +304,9 @@ export async function getPrompts(userId: string, canEditDefaults = false) {
  * reaches it again). A user with no default on cards 1–3 keeps what they save, the default's text too.
  */
 export async function savePrompts(userId: string, input: Partial<Record<PromptKey, string | null>>, canEditDefaults = false) {
+  if (HTML_PROMPTS.some((key) => key in input) && !(await seesPage(userId, 'htmlStyle'))) {
+    throw new ForbiddenError('HTML Style is not turned on for this account. Ask an admin.');
+  }
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
   const defaults = defaultsOf(admin);
   const next: Record<string, string> = { ...savedTexts(row?.proposalPrompts) };

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptSecret } from '../src/crypto/secret-box.js';
 import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
+import type { Prisma } from '../src/generated/prisma/client.js';
 import { providers } from '../src/ai/web-search/index.js';
 import { EMPTY_CONTACT, companyByDomain, companyInTitle, goodEmail, goodPhone, isSharedHost, linkedinUrl, linkText, ownWebsite, plainSentence, readPage, realCompany, splitTitle, withoutFamous } from '../src/upwork/contact-text.js';
 import { addPeople, peopleOf } from '../src/upwork/people.js';
@@ -357,6 +358,32 @@ describe('Find contact info', () => {
     };
     const contact = await find(await addJob(), { service: 'icypeas' });
     expect(contact.info).toMatchObject({ name: 'Jane Doe', linkedin: 'https://www.linkedin.com/in/janedoe', email: 'jane@appsbuiltwithai.com', sources: ['Icypeas'] });
+  });
+
+  it('one man on three cards (12-23): "Said", "Arislanov" and "Saidakhmad Arislanov" on said-arislanov-… are one; Merge does the rest by hand', async () => {
+    const linkedin = 'https://www.linkedin.com/in/said-arislanov-65758bba';
+    const none = { status: 'none', message: null, at: null, by: null, info: null };
+    const on = (email: string) => ({ ...none, status: 'found', info: { ...EMPTY_CONTACT, linkedin, email, emails: [email] } }) as unknown as Prisma.InputJsonObject;
+    const poster = (cid: string, name: string, contact: Prisma.InputJsonObject = none, extra = {}) => ({ id: cid, name, role: 'poster', match: 'strong', reason: 'r', foundBy: 'Job page', addedAt: new Date().toISOString(), contact, ...extra });
+    const three = [poster('a', 'Arislanov', on('said@asosystems.com')), poster('b', 'Said'), poster('c', 'Saidakhmad Arislanov', on('stars3@asosystems.com'), { title: 'Founder' })];
+    for (const order of [three, [...three].reverse(), [three[1], three[2], three[0]]]) {
+      const people = peopleOf(structuredClone(order));
+      expect(people.map((p) => p.name)).toEqual(['Saidakhmad Arislanov']);
+      expect(people[0]!.contact.info!.emails).toEqual(expect.arrayContaining(['said@asosystems.com', 'stars3@asosystems.com']));
+    }
+    expect(peopleOf(structuredClone(three.slice(0, 2))).map((p) => p.name)).toEqual(['Said Arislanov']);
+    // Another first name on that LinkedIn is someone else.
+    expect(peopleOf([poster('a', 'Said Arislanov', on('said@asosystems.com')), poster('b', 'Olga')])).toHaveLength(2);
+
+    const id = await addJob({ clientName: 'Mike' });
+    const jobId = await jobOf(id);
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { people: [poster('m', 'Mike'), poster('w', 'Xin Wang', { ...none, status: 'found', info: { ...EMPTY_CONTACT, email: 'xin@wang.example', emails: ['xin@wang.example'] } as unknown as Prisma.InputJsonObject })] } });
+    await user.agent.post(`/api/upwork/jobs/${id}/people/m/merge`).send({ withId: 'nobody' }).expect(404);
+    const merged = (await user.agent.post(`/api/upwork/jobs/${id}/people/m/merge`).send({ withId: 'w' }).expect(200)).body.people;
+    expect(merged).toMatchObject([{ id: 'm', name: 'Xin Wang', aka: ['Mike'], contact: { info: { email: 'xin@wang.example' } } }]);
+    // Found under the old name again: still that card.
+    const again = peopleOf([...merged, poster('x', 'Mike')]);
+    expect(again.map((p) => p.name)).toEqual(['Xin Wang']);
   });
 
   it('Icypeas with only a LinkedIn: reads it, then asks for the email at the employer’s website it names', async () => {

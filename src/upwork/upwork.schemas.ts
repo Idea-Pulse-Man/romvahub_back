@@ -252,6 +252,8 @@ export const FindLinkedinSchema = z.object({
 
 export const PersonParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), personId });
 export const MarkPersonSchema = z.object({ right: z.boolean() });
+/** Merge: the other card, which goes into this one. */
+export const MergePersonSchema = z.object({ withId: personId });
 
 /** The client's person to show and contact: one of the names the reviews gave. */
 export const ClientPersonSchema = z.object({ name: z.string().trim().min(1).max(50) });

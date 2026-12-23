@@ -31,7 +31,7 @@
  * log (`study.ts`).
  */
 import { randomUUID } from 'node:crypto';
-import { BadRequestError, NotFoundError } from '../http/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -40,7 +40,7 @@ import { clientKey } from './client-key.js';
 import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Started } from './contact.service.js';
 import { clientNames, EMPTY_CONTACT, realCompany, withAll, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
-import { addPeople, byText, isRunning, jobWritten, peopleJson, peopleOf, sameProfile, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
+import { mergeCards, addPeople, byText, isRunning, jobWritten, peopleJson, peopleOf, sameProfile, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
 import { isRestricted, newValues, recordSearch, type Values } from './activity.js';
 import { FOUND_BEFORE, NOBODY_BEFORE, clientOfInput, fillFromClient, findClient, sameAccount } from './clients.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
@@ -780,6 +780,20 @@ export async function markPerson(jobId: string, personId: string, right: boolean
     if (!people.some((p) => p.id === personId)) throw new NotFoundError('No such person on this job.');
     for (const person of people) person.right = person.id === personId ? right : right ? false : person.right;
     await tx.upworkJob.update({ where: { id: jobId }, data: { people: peopleJson(people) } });
+  });
+}
+
+/** "Merge": the card `withId` goes into `personId`'s; the copies users keep of it (Person cards) go too. */
+export async function mergePerson(jobId: string, personId: string, withId: string): Promise<void> {
+  await withJobLock(jobId, async (tx, job) => {
+    const people = peopleOf(job.people);
+    if (people.some((p) => (p.id === personId || p.id === withId) && isRunning(p.contact))) {
+      throw new ConflictError('A search is running on one of the two cards. Wait for it, or press Stop.');
+    }
+    const merged = mergeCards(people, personId, withId);
+    if (!merged) throw new NotFoundError('No such person on this job.');
+    await tx.upworkJob.update({ where: { id: jobId }, data: { people: peopleJson(merged) } });
+    await tx.upworkSavedPerson.deleteMany({ where: { jobId, personId: withId } });
   });
 }
 

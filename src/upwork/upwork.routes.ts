@@ -86,6 +86,7 @@ import {
   MailToSchema,
   ListUpworkJobsQuerySchema,
   MarkPersonSchema,
+  MergePersonSchema,
   MyUpworkSchema,
   PersonContactSchema,
   PersonParamsSchema,
@@ -200,6 +201,7 @@ import { requirePage } from '../auth/pages.js';
  *   PUT    /jobs/:id/client-person    { name } shows and contacts another of the client's people
  *   PUT    /jobs/:id/client   { name?, company?, website?, city?, country? } the Client card corrected by hand
  *                             (empty: emptied); the client record follows. The page then searches again.
+ *   POST   /jobs/:id/people/:personId/merge    { withId } two cards of one person made one
  *   DELETE /jobs/:id/people/:personId          removes a suggested person
  *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
  *   GET    /person-cards   Person cards: { cards (own), fromJobs (the people on own jobs) }
@@ -439,6 +441,11 @@ upworkRouter.put(
     res.json(await upwork.saveJobClient(actor(req), valid.params.id, valid.body));
   },
 );
+
+upworkRouter.post('/jobs/:id/people/:personId/merge', validate({ params: PersonParamsSchema, body: MergePersonSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ withId: string }, { id: string; personId: string }>;
+  res.json(await upwork.mergeJobPerson(actor(req), valid.params.id, valid.params.personId, valid.body.withId));
+});
 
 upworkRouter.delete('/jobs/:id/people/:personId', validate({ params: PersonParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { id: string; personId: string }>;

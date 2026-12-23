@@ -107,6 +107,8 @@ export interface PersonContact {
 export interface UpworkPerson {
   id: string;
   name: string;
+  /** Other names of theirs, from cards merged into this one ("Said", 2026-12-23): found under one again, still this card. */
+  aka?: string[];
   title: string | null;
   /** The job's poster, or the company's CEO, founder, co-founder or owner (null: not said). */
   role: PersonRole | null;
@@ -164,10 +166,12 @@ export function peopleOf(json: unknown): UpworkPerson[] {
     const own = row['right'] === true || row['role'] === 'poster';
     if (atFamous && !own && FAMOUS_ROLES.has(str(row['role']) ?? '')) return [];
     const famous = atFamous && !str(row['linkedin']);
+    const aka = Array.isArray(row['aka']) ? row['aka'].map(str).filter((one): one is string => one !== null).slice(0, 10) : [];
     return [
       {
         id,
         name,
+        ...(aka.length ? { aka } : {}),
         title: str(row['title']),
         role: (PERSON_ROLES as readonly string[]).includes(str(row['role']) ?? '') ? (str(row['role']) as PersonRole) : null,
         company: famous ? null : company,
@@ -274,7 +278,11 @@ export function samePerson(a: string, b: string): boolean {
   return short.length === 2 && initial !== null && long.length >= 2 && long[long.length - 1]![0] === initial;
 }
 
-export const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'>) =>
+/** Merged before (by romva or the user): the other card's name is one of this person's. */
+const knownAs = (a: Pick<UpworkPerson, 'aka'>, name: string) => (a.aka ?? []).some((one) => squash(one) === squash(name));
+
+export const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'> & Pick<UpworkPerson, 'aka'>) =>
+  knownAs(a, b.name) || knownAs(b, a.name) ||
   Boolean(a.linkedin && b.linkedin && a.linkedin.toLowerCase() === b.linkedin.toLowerCase()) || samePerson(a.name, b.name);
 
 /** The fuller of two names of the same person ("Jorge" → "Jorge Conde-Berrocal"); "Roger" over "Rogers". */
@@ -282,6 +290,8 @@ const fuller = (a: string, b: string) => {
   const x = nameWords(a);
   const y = nameWords(b);
   if (y.length !== x.length) return y.length > x.length ? b : a;
+  // "Saidakhmad Arislanov" over "Said Arislanov" (2026-12-23); one letter more is a typo.
+  if (x.length > 1 && x[0]!.length >= 4 && y[0]!.length > x[0]!.length + 1 && y[0]!.startsWith(x[0]!) && x.at(-1) === y.at(-1)) return b;
   return x.length === 1 && withoutS(x[0]!) === y[0] ? b : a;
 };
 
@@ -291,7 +301,11 @@ const titleOf = (person: Pick<UpworkPerson, 'title' | 'role'>) => person.title ?
 
 /** Two cards of the same person made one (`into` keeps its id): nothing either knew is lost. */
 function mergeInto(into: UpworkPerson, other: UpworkPerson): void {
+  const names = [into.name, other.name, ...(into.aka ?? []), ...(other.aka ?? [])];
   into.name = fuller(into.name, other.name);
+  const aka = [...new Set(names)].filter((name) => !samePerson(name, into.name)).slice(0, 10);
+  if (aka.length) into.aka = aka;
+  else delete into.aka;
   // The job's poster stays the poster; a title ("CEO") says what else they are.
   if (into.role !== 'poster' && other.role === 'poster') {
     into.title = titleOf(into);
@@ -407,16 +421,45 @@ const nearNames = (a: string, b: string) => {
 const takenOffSlug = (person: UpworkPerson) =>
   /^The LinkedIn found for .+? \(linkedin\.com\/in\/([^)\s]+)\) is /.exec(person.contact.info?.warning ?? '')?.[1] ?? null;
 
+/** The card's LinkedIn address, on the card, found by a contact search, or taken off it before. */
+const slugOf = (person: UpworkPerson) => {
+  const url = person.linkedin ?? person.contact.info?.linkedin ?? null;
+  return url ? linkedinSlug(url) : takenOffSlug(person);
+};
+
+/** The first and last name a LinkedIn address spells: "said-arislanov-65758bba" → ["said", "arislanov"]; null: it spells none. */
+const namesInSlug = (slug: string | null): [string, string] | null => {
+  const words = (slug ?? '').split('-').filter((word) => /^\p{L}{3,}$/u.test(word)).map(squash);
+  return words.length === 2 ? [words[0]!, words[1]!] : null;
+};
+
+/** "Said" for "Saidakhmad": a first name cut short, 4 letters or more. */
+const cutShort = (short: string, long: string) => short.length >= 4 && long.startsWith(short);
+
+/**
+ * One of the client's people under half a name, and the card whose LinkedIn address spells both halves (real job,
+ * 2026-12-23: Upwork's "Said" and "Arislanov", and Gemini's "Saidakhmad Arislanov" on said-arislanov-65758bba, three
+ * cards of one man). Both are the job's posters, and the other card's own name must fit the address too.
+ */
+const halfNameCard = (a: UpworkPerson, b: UpworkPerson) => {
+  if (a.role !== 'poster' || b.role !== 'poster') return false;
+  const fits = (half: UpworkPerson, card: UpworkPerson) => {
+    const spelled = namesInSlug(slugOf(card));
+    const one = nameWords(half.name).map(squash);
+    // The half card has no LinkedIn of its own, or the same one.
+    if (!spelled || one.length !== 1 || !spelled.includes(one[0]!) || (slugOf(half) && slugOf(half) !== slugOf(card))) return false;
+    const own = nameWords(card.name).map(squash);
+    return own.every((word) => spelled.includes(word) || cutShort(spelled[0], word));
+  };
+  return fits(a, b) || fits(b, a);
+};
+
 /**
  * The same LinkedIn on two cards, saved on the card or found by a contact search (or taken off it before), whose
  * names fit it and each other (real job, 2026-12-09: the poster "Cameron" and ChatGPT's "Darnell Cameron", both with
  * linkedin.com/in/darnellcameron, shown as two cards): one person.
  */
 const sameLinkedinCard = (a: UpworkPerson, b: UpworkPerson) => {
-  const slugOf = (person: UpworkPerson) => {
-    const url = person.linkedin ?? person.contact.info?.linkedin ?? null;
-    return url ? linkedinSlug(url) : takenOffSlug(person);
-  };
   const slug = slugOf(a);
   if (!slug || slug !== slugOf(b) || !(wordsWithin(a.name, b.name) || nearNames(a.name, b.name))) return false;
   // Every name word in the address ("darnellcameron"): never "Jane Cameron" on Darnell's LinkedIn.
@@ -426,6 +469,9 @@ const sameLinkedinCard = (a: UpworkPerson, b: UpworkPerson) => {
   // 2026-12-16 (real job: "Mike" and 'Xinguo "Mike" Wang' on mike-wang-17320221, "Hyder" and "E M Moinuddin Hyder" on
   // emmhyder, asked twice): the last name in the address, with the first name, the nickname or the initials.
   if (nameInAddress(fuller(a.name, b.name), slug)) return true;
+  // 2026-12-23: "Saidakhmad Arislanov" on said-arislanov-…: the first name cut short, and the last name.
+  const spelled = namesInSlug(slug);
+  if (spelled && words.length >= 2 && cutShort(spelled[0], words[0]!) && words.at(-1) === spelled[1]) return true;
   // 2026-12-14 (real job: the poster "Berlin" and ChatGPT's "Daniel Berlin", both on linkedin.com/in/dirtygutdan):
   // an address without the name, the first name in an email on the cards (daniel@dirtygut.com).
   const first = words[0];
@@ -438,13 +484,21 @@ export function onceEach(people: UpworkPerson[]): UpworkPerson[] {
   const out: UpworkPerson[] = [];
   for (const person of people) {
     const byName = out.find((p) => sameProfile(p, person));
-    const known = byName ?? out.find((p) => sameLinkedinCard(p, person));
+    const half = byName ? undefined : out.find((p) => halfNameCard(p, person));
+    const known = byName ?? half ?? out.find((p) => sameLinkedinCard(p, person));
     if (!known) {
       out.push(person);
       continue;
     }
     const name = known.name;
+    // "Said" and "Arislanov": two halves of one name, put together in the LinkedIn's order.
+    const spelled = half && nameWords(name).length === 1 && nameWords(person.name).length === 1 ? namesInSlug(slugOf(known) ?? slugOf(person)) : null;
+    const halves = spelled ? spelled.map((word) => [name, person.name].find((one) => squash(one) === word)) : [];
     mergeInto(known, person);
+    if (halves.length === 2 && halves.every(Boolean)) {
+      known.name = halves.join(' ');
+      known.aka = [...new Set([name, person.name, ...(known.aka ?? [])])].filter((one) => !samePerson(one, known.name));
+    }
     // "…taken off this card" goes once the card is one with the LinkedIn's owner.
     const info = known.contact.info;
     const slug = takenOffSlug(known);
@@ -456,6 +510,21 @@ export function onceEach(people: UpworkPerson[]): UpworkPerson[] {
     }
   }
   return out;
+}
+
+/**
+ * Two cards the user says are one person (the Merge button, 2026-12-23): `keepId`'s card stays, with the fuller name
+ * and everything the other knew. Null: a card is not there. The other name is remembered (`aka`), so it never splits again.
+ */
+export function mergeCards(people: UpworkPerson[], keepId: string, otherId: string): UpworkPerson[] | null {
+  const keep = people.find((person) => person.id === keepId);
+  const other = people.find((person) => person.id === otherId);
+  if (!keep || !other || keep === other) return null;
+  mergeInto(keep, other);
+  const info = keep.contact.info;
+  // "…is X's, not Y's: taken off this card", "The same LinkedIn is on X's card too": X and Y are one now.
+  if (info?.warning && /^(?:The LinkedIn found for |The same LinkedIn \()/.test(info.warning)) info.warning = null;
+  return people.filter((person) => person !== other);
 }
 
 /**

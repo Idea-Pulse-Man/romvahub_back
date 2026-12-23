@@ -24,7 +24,7 @@ import { clientRetyped, companyReread, linkJob, noteNobody } from './clients.js'
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
 import { RULES_VERSION } from './client-rules.js';
 import { afterWatchSave } from './page-check.js';
-import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
+import { linkedinView, markPerson, mergePerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { contactInEnglish, jobWritten, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
@@ -841,6 +841,12 @@ export async function saveJobClient(actor: UpworkActor, id: string, input: Clien
   await prisma.upworkJob.update({ where: { id: link.jobId }, data });
   await clientRetyped(before, link.jobId);
   await jobWritten(link.jobId);
+  return getJob(actor, id);
+}
+
+export async function mergeJobPerson(actor: UpworkActor, id: string, personId: string, withId: string) {
+  const link = await findOwned(actor, id);
+  await mergePerson(link.jobId, personId, withId);
   return getJob(actor, id);
 }
 

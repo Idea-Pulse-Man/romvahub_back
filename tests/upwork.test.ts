@@ -189,6 +189,33 @@ describe('Upwork jobs', () => {
     await a.agent.get('/api/upwork/users').expect(403);
   });
 
+  it('finds a job by its proposal, and by a reply: the sender, the title and the text the inbox shows', async () => {
+    const bidder = await upworkUser();
+    const other = await upworkUser();
+    const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('21'), job('22')] }).expect(200);
+    await other.agent.post('/api/upwork/jobs').send({ jobs: [job('21')] }).expect(200);
+    const id = saved.body.jobs[0].id as string;
+    const { jobId } = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id } });
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { people: [{ id: 'p1', name: 'Marta Oliveira' }] } });
+    await prisma.upworkProposalStep.create({
+      data: { jobUserId: id, step: 4, subject: 'Warehouse stock screens', text: 'Hi Marta,\n\nI’ve built Shopify inventory tools for a grocer.' },
+    });
+    await prisma.upworkMailSent.create({ data: { jobUserId: id, fromAddress: 'me@x.com', toAddress: 'marta@acme.com', subject: 'Warehouse stock screens' } });
+    await prisma.upworkMailMark.create({
+      data: { userId: bidder.id, email: 'marta@acme.com', kind: 'replied', mailbox: 'me@x.com', jobUserId: id, subject: 'Re: Warehouse stock screens', snippet: 'Sounds good,\ncan we talk Tuesday?', via: 'imap', key: 'k1' },
+    });
+    const find = async (user: TestUser, q: string) =>
+      (await user.agent.get('/api/upwork/jobs').query({ q }).expect(200)).body.items.map((one: { id: string }) => one.id);
+    const words = ['inventory shopify', "Hi Marta, I've built Shopify inv…", 'RE: Warehouse stock screens', 'Oliveira', 'marta@acme.com', 'Sounds good, can we talk Tuesday?'];
+    for (const q of words) {
+      expect(await find(bidder, q), q).toEqual([id]);
+      // Another user's copy of the same job: not their proposal or emails.
+      expect(await find(other, q), q).toEqual([]);
+    }
+    expect(await find(bidder, 'shopify payroll')).toEqual([]);
+    expect(await find(bidder, 'React developer')).toHaveLength(2);
+  });
+
   it('moves an applied job from the Jobs tab to the Applied tab, and back', async () => {
     const bidder = await upworkUser();
     const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('11'), job('12')] }).expect(200);

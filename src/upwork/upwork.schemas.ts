@@ -159,7 +159,8 @@ export const UPWORK_SORT_DIR: Record<UpworkSort, 'asc' | 'desc'> = {
 };
 
 export const ListUpworkJobsQuerySchema = z.object({
-  q: z.string().trim().max(200).optional(),
+  /** Up to a reply's whole summary, pasted from the inbox. */
+  q: z.string().trim().max(2000).optional(),
   status: UpworkJobStatusSchema.optional(),
   payType: z.enum(['hourly', 'fixed']).optional(),
   /** Scraped on or after / before or on (the date, in `tz`). */

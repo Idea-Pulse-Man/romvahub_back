@@ -31,6 +31,7 @@ import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
 import { isRestricted, ownFinds, restrictJob } from './activity.js';
+import { jobSearch } from './job-search.js';
 import { questionsOf } from './proposal-text.js';
 import { reviewsToCopy } from './reviews.js';
 import { keepBeforeRemoving } from './saved-people.js';
@@ -569,17 +570,8 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     };
   }
   if (query.q) {
-    const q = query.q;
-    job.OR = [
-      { title: { contains: q, mode: 'insensitive' } },
-      { description: { contains: q, mode: 'insensitive' } },
-      { skills: { has: q } },
-      { clientCountry: { contains: q, mode: 'insensitive' } },
-      { clientCity: { contains: q, mode: 'insensitive' } },
-      { clientName: { contains: q, mode: 'insensitive' } },
-      { clientCompany: { contains: q, mode: 'insensitive' } },
-      { clientIndustry: { contains: q, mode: 'insensitive' } },
-    ];
+    // The job, its proposal and its emails (`job-search.ts`).
+    where.OR = await jobSearch(query.q, userId, isAdmin(actor) || !(await isRestricted(actor.id)));
   }
   // Every header sorts: its own way first (UPWORK_SORT_DIR), clicked once more the other way round.
   // A job with nothing in that column is always last; then the newest saved.

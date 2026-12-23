@@ -81,8 +81,10 @@ export function conflicts(client: Pick<ClientRow, 'city' | 'memberSince' | 'comp
   if (differ(client.memberSince, job.clientMemberSince)) return true;
   // The same place and join month: a company read otherwise from another post's text is no other client.
   if (squash(client.city) && squash(client.memberSince) && squash(job.clientCity) && squash(job.clientMemberSince)) return false;
+  // A wrong company still kept on the client ("Unity") tells nobody apart.
   const company = realCompany(job.clientCompany, job.title);
-  return Boolean(company && client.company && squashCompany(company) !== squashCompany(client.company));
+  const theirs = realCompany(client.company);
+  return Boolean(company && theirs && squashCompany(company) !== squashCompany(theirs));
 }
 
 /**

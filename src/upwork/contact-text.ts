@@ -183,6 +183,13 @@ const FAMOUS_HOSTS = new Set(
   tcs.com jnj.com pg.com t-mobile.com coca-cola.com godotengine.org huggingface.co mistral.ai notion.so perplexity.ai
   harvard.edu stanford.edu nasa.gov thewaltdisneycompany.com snap.com n8n.io make.com`.split(/\s+/),
 );
+/**
+ * A company saved before the rules knew better ("Unity", "ManyChat"): never shown, and no reason to keep the
+ * right one out. "Individual" is the user's own "no company" (Client card) and stays.
+ */
+export const wrongCompany = (company: string | null | undefined, title?: string | null): boolean =>
+  Boolean(company?.trim()) && company !== 'Individual' && !realCompany(company, title);
+
 /** "Unity", "Unity Technologies Inc.": a famous company's or product's own name. */
 export const isFamous = (company: string | null | undefined): boolean => FAMOUS.has(squashCompany(company));
 

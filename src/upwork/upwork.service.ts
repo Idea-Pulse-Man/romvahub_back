@@ -19,7 +19,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
-import { clientNames, companyByDomain, domainOf, isFamousHost, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
+import { clientNames, companyByDomain, domainOf, isFamousHost, MAX_EACH, ownWebsite, realCompany, wrongCompany } from './contact-text.js';
 import { clientRetyped, companyReread, linkJob, noteNobody } from './clients.js';
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
 import { RULES_VERSION } from './client-rules.js';
@@ -425,7 +425,8 @@ async function upsertJob(input: UpworkJobInput, betaUVersion: string | null) {
     where: { upworkId: job.upworkId },
     select: { ...(Object.fromEntries(FILLED_ONCE.map((key) => [key, true])) as Record<(typeof FILLED_ONCE)[number], true>), rulesVersion: true, rulesFacts: true },
   });
-  if (had) for (const key of FILLED_ONCE) if (!empty(had[key])) delete update[key];
+  // A company that is none ("Unity") counts as lacking: the right one takes its place.
+  if (had) for (const key of FILLED_ONCE) if (!empty(had[key]) && !(key === 'clientCompany' && wrongCompany(had.clientCompany, had.title))) delete update[key];
   // Newer rules may replace what older ones wrote (never what a user picked or an AI found).
   const rules = had ? newerRules(had, read) : { data: {}, stamp: true };
   const stamp = rules.stamp ? { rulesVersion: RULES_VERSION, rulesFacts: read as unknown as Prisma.InputJsonObject } : {};

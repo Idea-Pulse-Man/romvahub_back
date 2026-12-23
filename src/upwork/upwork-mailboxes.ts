@@ -25,6 +25,7 @@ import { microsoftApp, safeOrigin } from '../mail/mail.service.js';
 import { signState, type OAuthState } from '../mail/oauth-state.js';
 import { checkDomain, newMessageId, sentLastDay, unsubscribeHeaders, warmupOf, type DomainCheck, type ReplyTo } from './mail-inbox.js';
 import { connectedIn } from './betam.js';
+import { refuseBounced } from './mail-bounced.js';
 import { BROWSER_NAMES, startMailTask, type BrowserProvider, type MailTaskView } from './upwork-mail-tasks.js';
 
 /** The app-password services romva knows the server of. */
@@ -580,7 +581,8 @@ export async function finishGoogleConnect(state: OAuthState, query: Record<strin
 
 /**
  * Sends one email from the user's mailbox; the mailbox notes when, or why it failed. `unsubscribe`: a
- * List-Unsubscribe header to the mailbox itself (the US cold-email style; Graph cannot set it).
+ * List-Unsubscribe header to the mailbox itself (the US cold-email style; Graph cannot set it). Never to an address
+ * that bounced.
  */
 export async function sendFrom(
   userId: string,
@@ -589,6 +591,7 @@ export async function sendFrom(
 ): Promise<{ messageId: string | null; threadId: string | null; from: string; mailboxId: string }> {
   const row = await ownMailbox(userId, mailboxId);
   if (row.kind === 'browser') throw new BadRequestError(`${row.address} sends through betaU in your browser, not from romva.`);
+  await refuseBounced(userId, mail.to);
   const { fromName, unsubscribe, reply, ...rest } = mail;
   const outgoing: OutgoingMail = {
     ...rest,

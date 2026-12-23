@@ -4,7 +4,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
-import { addBrowserMailbox, mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { addBrowserMailbox, mailSenders, sendFrom, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { startMailTask } from '../src/upwork/upwork-mail-tasks.js';
 import { reportBrowser } from '../src/upwork/betam.js';
 import { isAutoReply, isBounce, isUnsubscribe, noteInbox } from '../src/upwork/mail-replies.js';
 import { followTime, tickAutoFollow } from '../src/upwork/auto-follow.js';
@@ -92,6 +93,25 @@ describe('PLAN.md §9', () => {
       expect(await choose(forced, true)).toBe('on');
       expect(await apply(forced)).toBe('waiting');
       expect(await choose(forced, false)).toBe('off');
+    });
+
+    it('Microsoft 365’s “Message blocked” (550 5.4.1) bans only the refused address, from every mailbox, until its mark is removed', async () => {
+      const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+      const mail = (to: string) => ({ fromName: null, to, subject: 'Website design', html: '<p>Hi</p>', text: 'Hi' });
+      await prisma.upworkMailSent.create({ data: { mailboxId: box.id, fromAddress: 'alex@gmail.com', toAddress: 'gone@acme.com, privacy@shop.com', subject: 'Website design' } });
+      const snippet =
+        '** Message blocked **\n\nYour message to gone@acme.com has been blocked. See technical details below for more information.\n\nThe response from the remote server was:\n550 5.4.1 Recipient address rejected: Access denied.';
+      const read = await noteInbox(user.id, [{ mailbox: 'alex@gmail.com', key: 'ms1', fromEmail: 'mailer-daemon@googlemail.com', fromName: 'Mail Delivery Subsystem', subject: 'Delivery Status Notification (Failure)', snippet, at: null }], 'imap');
+      expect(read.bounced).toEqual(['gone@acme.com']);
+      await expect(sendFrom(user.id, box.id, mail('privacy@shop.com, Gone@acme.com'))).rejects.toThrow(/gone@acme\.com came back before/);
+      const { fromName: _name, ...task } = mail('gone@acme.com');
+      await expect(startMailTask({ userId: user.id, jobUserId: null, mailbox: box, ...task })).rejects.toThrow(/came back before/);
+      expect(sent).toHaveLength(0);
+      await sendFrom(user.id, box.id, mail('privacy@shop.com'));
+      const mark = (await user.agent.get('/api/upwork/mail-marks').expect(200)).body.marks[0];
+      await user.agent.delete(`/api/upwork/mail-marks/${mark.id}`).expect(200);
+      await sendFrom(user.id, box.id, mail('gone@acme.com'));
+      expect(sent.map((one) => one.to)).toEqual(['privacy@shop.com', 'gone@acme.com']);
     });
 
     it('a bounce moves the auto follow-up to the person’s other email; an unsubscribe stops the whole person; a reply turns the job Reply', async () => {

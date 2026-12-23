@@ -25,7 +25,7 @@ export type ContactScope = (typeof CONTACT_SCOPES)[number];
 export const QUICK_FIND_DEFAULT: AiSite = 'gemini';
 
 /** The services that find an email, as the chain asks them (My profile → Contact services). */
-export const EMAIL_SERVICES = ['prospeo', 'icypeas', 'hunter', 'signalhire'] as const satisfies readonly ContactService[];
+export const EMAIL_SERVICES = ['prospeo', 'icypeas', 'hunter', 'signalhire', 'contactout'] as const satisfies readonly ContactService[];
 export type EmailService = (typeof EMAIL_SERVICES)[number];
 
 /**

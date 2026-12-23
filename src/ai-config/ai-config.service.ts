@@ -24,7 +24,7 @@ import {
 } from '../resume/providers/index.js';
 import { overPick, profileChoiceOf, remotePickOf, type RemotePick } from './remote-models.js';
 import { ServiceUnavailableError } from '../http/errors.js';
-import { keyToUse, markUsed } from '../keys/key-access.js';
+import { keysToTry, markUsed } from '../keys/key-access.js';
 import { AI_PROVIDERS } from '../resume/providers/index.js';
 import type { AiSettingsInput } from './ai-config.schemas.js';
 
@@ -189,12 +189,13 @@ export async function resolveAiConfigFor(
   const row = await readRow();
   const serverProvider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
   const model = defaultModelOf(provider, row);
-  const own = userId ? await keyToUse(userId, 'remote', provider).catch(() => null) : null;
+  const list = userId ? await keysToTry(userId, 'remote', provider).catch(() => []) : [];
+  const own = list[0];
   if (own) {
     // `peek`: only asking whether a key exists (the AI list's "key" / "tab"), not using it.
     if (!options.peek) await markUsed(own.id, userId!);
     const pick = (await ownChoice(userId!, options.profileId)).pick(provider);
-    return { provider, apiKey: own.key, model: pick.model ?? model, ...(pick.effort ? { effort: pick.effort } : {}), timeoutMs: env.AI_REQUEST_TIMEOUT_MS };
+    return { provider, apiKey: own.key, keys: { userId: userId!, list }, model: pick.model ?? model, ...(pick.effort ? { effort: pick.effort } : {}), timeoutMs: env.AI_REQUEST_TIMEOUT_MS };
   }
   const stored = provider === serverProvider ? decryptSecret(row?.apiKeyEncrypted) : undefined;
   const apiKey = stored ?? envKeyFor(provider);
@@ -218,13 +219,15 @@ async function userAiConfig(userId: string, row: Awaited<ReturnType<typeof readR
   const serverProvider = (row?.provider as AiProvider | null) ?? env.AI_PROVIDER;
   // The Profile's AI, else the user's (My API keys), else the server's.
   const provider = choice.ai ?? serverProvider;
-  const key = await keyToUse(userId, 'remote', provider).catch(() => null);
+  const list = await keysToTry(userId, 'remote', provider).catch(() => []);
+  const key = list[0];
   if (!key) return null;
   await markUsed(key.id, userId);
   const pick = choice.pick(provider);
   return {
     provider,
     apiKey: key.key,
+    keys: { userId, list },
     // The user's choice for this AI; else the server's model when it is the same AI, else that AI's own default.
     model: pick.model ?? defaultModelOf(provider, row),
     ...(pick.effort ? { effort: pick.effort } : {}),

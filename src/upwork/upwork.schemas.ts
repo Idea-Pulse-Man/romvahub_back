@@ -218,8 +218,8 @@ const linkedin = (kind: 'in' | 'company') =>
     .refine((value) => value === null || linkedinUrl(value, kind) !== null, `Not a LinkedIn link (linkedin.com/${kind}/…).`)
     .transform((value) => (value ? linkedinUrl(value, kind) : null));
 
-export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', ...AI_SITE_VALUES] as const;
-export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const;
+export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'contactout', ...AI_SITE_VALUES] as const;
+export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'contactout', 'openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const;
 
 const personId = z.string().trim().min(1).max(40);
 const via = z.enum(['api', 'tab']).nullish();
@@ -364,7 +364,7 @@ export const MyUpworkSchema = z.object({
   contactChain: z
     .object({
       on: z.boolean(),
-      order: z.array(z.enum(['prospeo', 'icypeas', 'hunter', 'signalhire'])).max(4),
+      order: z.array(z.enum(['prospeo', 'icypeas', 'hunter', 'signalhire', 'contactout'])).max(5),
     })
     .optional(),
   /**

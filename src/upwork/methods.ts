@@ -356,7 +356,10 @@ export async function routeFor(userId: string, method: Method, given: RouteInput
     return { ...base, via: 'api', key, backups: await backupsOf(keys) };
   }
   if (!same || setting.via !== 'key') return { ...base, via: 'tab', key: null, backups: [] };
-  const keys = setting.keyId ? await keysToTry(userId, 'upwork', service, setting.keyId).catch(() => []) : await ownKeys(userId, service);
+  let keys = setting.keyId ? await keysToTry(userId, 'upwork', service, setting.keyId).catch(() => []) : await ownKeys(userId, service);
+  // The method's own key failed before (its page says why): its owner's working keys go first until it is refreshed
+  // (2026-12-23), else every run would start on the failed key again.
+  if (keys[0]?.problem) keys = [...keys.filter((key) => !key.problem), ...keys.filter((key) => key.problem)];
   // The first key not at its cap: the method's own, else the next of the same owner.
   let start = -1;
   let capped: KeyCap | null = null;

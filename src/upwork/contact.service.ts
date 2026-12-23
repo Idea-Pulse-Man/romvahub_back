@@ -80,6 +80,8 @@ import {
   prospeoPlaces,
   prospeoSearch,
   readWebsite,
+  contactoutPeople,
+  contactoutPerson,
   signalhirePerson,
   signalhireSearch,
   webSearch,
@@ -88,6 +90,8 @@ import {
   type ProspeoLead,
   type ProspeoPlace,
   type ProspeoPlaceName,
+  type ContactoutExtra,
+  type ContactoutLead,
   type SignalhireExtra,
   type SignalhireLead,
 } from './contact-sources.js';
@@ -448,6 +452,11 @@ function missing(service: ContactService, search: Search, where: { domain: strin
     if (c.linkedin) return null;
     return where.domain || where.company ? null : 'SignalHire needs the person’s LinkedIn, or the company or its website.';
   }
+  if (service === 'contactout') {
+    // As SignalHire: their LinkedIn alone, else the full name (or the top) at the company.
+    if (c.linkedin) return null;
+    return where.domain || where.company ? null : 'ContactOut needs the person’s LinkedIn, or the company or its website.';
+  }
   if (service === 'tavily') return where.company || isFullName(name) ? null : 'Tavily needs the client’s company or a full name.';
   // Icypeas reads a LinkedIn alone (user, 2026-12-09): who it is and where they work, then their email there.
   if (service === 'icypeas' && c.linkedin) return null;
@@ -464,7 +473,7 @@ function nothingToAdd(service: ContactService, c: UpworkContact): boolean {
   if (service === 'hunter') return email;
   if (service === 'tavily') return Boolean(c.linkedin);
   if (service === 'prospeo') return false;
-  if (service === 'signalhire') return Boolean(email && c.phone && c.linkedin);
+  if (service === 'signalhire' || service === 'contactout') return Boolean(email && c.phone && c.linkedin);
   return Boolean(email && c.linkedin);
 }
 
@@ -1220,6 +1229,107 @@ async function signalhireStep(search: Search, userId: string, where: { domain: s
   keepSignalhire(search, person, true, `${missedText}${asked} found ${who}`);
 }
 
+/** What ContactOut found, taken: every email and phone kept, the best shown. Says what it found, or why nothing. */
+function keepContactout(search: Search, person: FoundPerson & ContactoutExtra, intro: string) {
+  const c = search.contact;
+  const phones = person.noPhoneCredits ? ' The key has no phone credits left, so only the email was asked.' : '';
+  // Asked by the LinkedIn alone, its answer has no name: the card's own.
+  const found = { ...person, name: person.name || c.name || search.person?.name || '' };
+  if (!person.email && !person.phone) {
+    if (person.linkedin && !c.linkedin) take(search, { name: found.name, linkedin: person.linkedin }, 'ContactOut', true, true);
+    search.note = `${intro}, without an email${person.noPhoneCredits ? '' : ' or phone'}.${phones}`;
+    return;
+  }
+  take(search, found, 'ContactOut', true, true);
+  withAll(c, { emails: person.emails, phones: person.phones });
+  search.note = `${intro}.${phones}`;
+}
+
+/**
+ * ContactOut (2026-12-23): by the person's LinkedIn; else by the full name at the company (its website, then its
+ * name, then the job's when the card's is another); else, with no full name, its people search there (the first
+ * name, or the top), and the one picked by their LinkedIn.
+ */
+async function contactoutStep(search: Search, userId: string, where: Where) {
+  const c = search.contact;
+  // ContactOut looks again now: an old doubt, if any, goes.
+  c.warning = null;
+  const problemsBefore = search.problems.length;
+  const failed = () => search.problems.length > problemsBefore;
+  const wanted = search.person?.name ?? c.name ?? search.lookup.name;
+  const full = wholeName(c.name) && search.person && sameFirstName(c.name, search.person.name) ? c.name : wholeName(wanted) ? wanted : null;
+  const at = where.company ?? where.domain ?? '';
+  let missed = '';
+  if (c.linkedin) {
+    const linkedin = c.linkedin;
+    const person = await attempt(search, userId, 'contactout', (key) => contactoutPerson(key, { linkedin, named: Boolean(full) }));
+    if (failed()) return;
+    if (person) {
+      if (at && person.employers.length && !atEither(search, person.employers, where)) {
+        c.warning = `ContactOut says this LinkedIn is ${person.name} at ${person.employers[0]}, not ${at}. It may be another person.`;
+      }
+      // Their own LinkedIn spells out the card's short name ("Ab" → "Abby Harris").
+      if (person.name && shortFormOf(c.name, person.name)) c.name = person.name;
+      keepContactout(search, person, `ContactOut found ${person.name || full || 'the person'} by this LinkedIn`);
+      return;
+    }
+    missed = 'ContactOut has no match for this LinkedIn. ';
+  }
+  const places = [
+    ...(where.domain ? [{ domain: where.domain, company: null }] : []),
+    ...(where.company ? [{ domain: null, company: where.company }] : []),
+    ...(search.also?.domain || search.also?.company ? [{ domain: search.also.domain, company: search.also.domain ? null : search.also.company }] : []),
+  ];
+  if (!places.length) {
+    search.note = missed.trim() || 'ContactOut needs the person’s LinkedIn, or the company or its website.';
+    return;
+  }
+  if (full) {
+    for (const place of places) {
+      const person = await attempt(search, userId, 'contactout', (key) => contactoutPerson(key, { name: full, ...place }));
+      if (failed()) return;
+      // Another name at that company is another person.
+      if (!person || !(sameName(full, person.name) || shortFormOf(full, person.name))) continue;
+      if (!place.domain) c.sure = false;
+      keepContactout(search, person, `${missed}ContactOut found ${person.name} at ${place.domain ?? place.company}`);
+      return;
+    }
+    search.note = `${missed}ContactOut has no match for ${full} at ${places.map((place) => place.domain ?? place.company).join(', then ')}.`;
+    return;
+  }
+  // No full name: a card's first name there, or (the job's own contact) the poster's, else the top.
+  const first = nameParts(wanted).first || null;
+  const onlyWanted = Boolean(search.person) || Boolean(c.name);
+  const place = { domain: where.domain, company: where.company };
+  let leads: ContactoutLead[] = [];
+  if (first) leads = (await attempt(search, userId, 'contactout', (key) => contactoutPeople(key, place, first))) ?? [];
+  if (failed()) return;
+  leads = leads.filter((lead) => sameFirstName(lead.name, wanted));
+  const named = leads.length > 0;
+  if (!named && !onlyWanted) leads = (await attempt(search, userId, 'contactout', (key) => contactoutPeople(key, place, null))) ?? [];
+  if (failed()) return;
+  const lead = leads
+    .filter((l) => !l.employers.length || worksAt(l.employers, where))
+    .sort((a, b) => titleRank(b.title) - titleRank(a.title))[0];
+  const asked = `ContactOut’s people search at ${at}`;
+  if (!lead) {
+    search.note = `${missed}${asked} found nobody${onlyWanted && first ? ` named ${first}` : ' at the top'}.`;
+    return;
+  }
+  const person = await attempt(search, userId, 'contactout', (key) => contactoutPerson(key, { linkedin: lead.linkedin, named: true }));
+  if (failed()) return;
+  const who = `${lead.name}${lead.title ? `, ${lead.title}` : ''}`;
+  if (!person) {
+    search.note = `${missed}${asked} lists ${who}, but ContactOut has no contact details for them.`;
+    return;
+  }
+  c.sure = false;
+  if (search.person && (person.email || person.phone)) {
+    c.warning = `Possible match: ${asked} found ${who}: only the first name “${first}” and the company fit. It may be another person.`;
+  }
+  keepContactout(search, { ...person, name: lead.name, title: lead.title, linkedin: lead.linkedin }, `${missed}${asked} found ${who}`);
+}
+
 async function serviceStep(search: Search, userId: string, service: ContactService, where: Where) {
   const c = search.contact;
   // A full name a service before this one found for them ("Markos" → "Markos Pappas") is the one to ask with.
@@ -1248,6 +1358,8 @@ async function serviceStep(search: Search, userId: string, service: ContactServi
       return tavilyStep(search, userId, where);
     case 'signalhire':
       return signalhireStep(search, userId, where);
+    case 'contactout':
+      return contactoutStep(search, userId, near);
     case 'icypeas': {
       const cardName = search.person?.name ?? c.name ?? null;
       // A full name to ask the email with (2026-12-16): a card's short name ("Markos") or a brand ("Oxit") gets the
@@ -2162,7 +2274,7 @@ async function runService(
     } else {
       // Said, not left blank (real card, 2026-12-09: "Found · Icypeas" with nothing under it on Walter Craven's card).
       const has =
-        service === 'hunter' ? 'an email' : service === 'tavily' ? 'a LinkedIn' : service === 'signalhire' ? 'an email, a phone and a LinkedIn' : 'an email and a LinkedIn';
+        service === 'hunter' ? 'an email' : service === 'tavily' ? 'a LinkedIn' : service === 'signalhire' || service === 'contactout' ? 'an email, a phone and a LinkedIn' : 'an email and a LinkedIn';
       message = `${SERVICE_NAMES[service]} was not asked: ${person ? 'this card' : 'the contact'} already has ${has}, all it finds. Nothing spent.`;
     }
     await settle(search, userId, service);

@@ -11,6 +11,9 @@ function translate(error: unknown, model: string): Error {
   if (error instanceof OpenAI.AuthenticationError) return new AiKeyError('OpenAI refused the API key.');
   if (error instanceof OpenAI.PermissionDeniedError) return new AiKeyError('This OpenAI API key may not be used for this.');
   if (error instanceof OpenAI.NotFoundError) return new AiKeyError(`This OpenAI API key cannot use ${model}.`);
+  if (error instanceof OpenAI.BadRequestError && /billing.{0,20}limit/i.test(`${error.code ?? ''} ${error.message}`)) {
+    return new AiKeyError('The OpenAI API account has reached its billing limit.', 'credits');
+  }
   if (error instanceof OpenAI.RateLimitError) {
     return /quota|billing|insufficient/i.test(`${error.code ?? ''} ${error.message}`)
       ? new AiKeyError('The OpenAI API account has no credit left.', 'credits')

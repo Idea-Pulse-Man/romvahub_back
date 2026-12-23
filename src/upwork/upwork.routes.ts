@@ -740,8 +740,15 @@ upworkRouter.get('/contact-services', async (req, res) => {
   // Own, provided by an admin, or chosen: any key a search would use.
   const id = actor(req).id;
   const has = (service: keys.KeyService) => hasKey(id, 'upwork', service);
-  const [hunter, tavily, prospeo, icypeas, signalhire] = await Promise.all([has('hunter'), has('tavily'), has('prospeo'), has('icypeas'), has('signalhire')]);
-  res.json({ website: true, hunter, tavily, prospeo, icypeas, signalhire });
+  const [hunter, tavily, prospeo, icypeas, signalhire, contactout] = await Promise.all([
+    has('hunter'),
+    has('tavily'),
+    has('prospeo'),
+    has('icypeas'),
+    has('signalhire'),
+    has('contactout'),
+  ]);
+  res.json({ website: true, hunter, tavily, prospeo, icypeas, signalhire, contactout });
 });
 
 // ------------------------------------------------------------------ My profile (the website's sign-in only)

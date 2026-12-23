@@ -18,6 +18,7 @@ import {
 import { PromptsMissingError, type MakeMethod } from '../profiles/profile-prompts.service.js';
 import { aiProblem, aiWorks, inBackground, needYouResume, profileOfBid } from '../telegram/alerts.js';
 import { draftMarks, FINISHED_TEXT, INVALID_JSON, JSON_ONLY, jsonIn, nameSkillGroups, withDraftsPointedOut } from './texts.js';
+import { chatOnKeys, keyUnusable } from '../ai/config-keys.js';
 import { ownAiConfig } from '../ai-config/ai-config.service.js';
 import { profileChoiceOf } from '../ai-config/remote-models.js';
 import { env } from '../env.js';
@@ -256,14 +257,6 @@ async function keyMakeFor(worker: string, bidId: string): Promise<AiConfig | nul
 /** What the AI is told besides the step's message (the browser pastes the message alone into a new chat). */
 const KEY_SYSTEM = 'Answer the message below exactly as it asks.';
 
-/** A key that cannot be used now (refused, no credit): every application would fail the same way. */
-function keyProblem(error: unknown): boolean {
-  const status = (error as { status?: unknown })?.status;
-  if (status === 401 || status === 402 || status === 403) return true;
-  const text = error instanceof Error ? error.message : String(error);
-  return /refused the API key|no credit|no balance|insufficient|quota|billing|api key not valid|invalid api key|may not use/i.test(text);
-}
-
 const keyRuns = new Set<Promise<void>>();
 
 function startKeyRun(actor: Actor, worker: string, taskId: string, message: string, config: AiConfig): void {
@@ -284,7 +277,7 @@ async function runWithKey(actor: Actor, worker: string, taskId: string, message:
   let answer = '';
   try {
     const platform = await loadProvider(config.provider);
-    for await (const piece of platform.chat(config, { system: KEY_SYSTEM, messages: [{ role: 'user', content: message }] })) answer += piece;
+    for await (const piece of chatOnKeys(platform, config, { system: KEY_SYSTEM, messages: [{ role: 'user', content: message }] })) answer += piece;
     if (!answer.trim()) throw new Error(`${name} (API) answered nothing.`);
   } catch (error) {
     const timedOut = error instanceof Error && /timed? ?out|timeout|abort/i.test(`${error.name} ${error.message}`);
@@ -292,7 +285,8 @@ async function runWithKey(actor: Actor, worker: string, taskId: string, message:
       ? `${name} (API, ${config.model}) did not answer within ${Math.round(config.timeoutMs / 60_000)} minutes. Choose a lower thinking effort or a faster model.`
       : `${name} API key: ${error instanceof Error ? error.message : String(error)}`;
     logger.info({ taskId, worker, provider: config.provider, model: config.model, reason }, 'Maker: a step with an API key failed');
-    if (keyProblem(error)) {
+    // Every key of the owner was tried (`chatOnKeys`): this is the last one's failure.
+    if (keyUnusable(error)) {
       const task = await prisma.makerTask.findUnique({ where: { id: taskId }, select: { bidId: true, status: true } });
       if (!task || task.status !== 'server') return;
       // Not the application's fault: it goes back uncounted, and the computer stops until the key is fixed.

@@ -198,6 +198,8 @@ model User {
   upworkMailAi          UpworkMailAi[]
   upworkMailDrafts      UpworkMailDraft[]
   upworkMailQueue       UpworkMailQueue[]
+  /// The CV templates and facts, one per bidder (2026-12-23, `upwork/proposal-cv.ts`).
+  upworkCvTemplates     UpworkCvTemplate[]
   /// Every search this user ran and the credits it cost (the admin's Activity page, `upwork/activity.ts`).
   upworkActivity        UpworkActivity[]
   /// The lines of this user's betaU logs, kept 30 days (`upwork/betau-logs.ts`).
@@ -421,6 +423,8 @@ model UpworkMailQueue {
   fromName   String?
   /// Inbox first (PLAN.md §6): a plain letter while the job has a designed email.
   heldDesign Boolean          @default(false)
+  /// The CV that goes with it: { json, sha256, name } (`upwork/proposal-cv.ts` CvBuild); null: none.
+  cv         Json?
   mailboxId  String           @db.Uuid
   toEmail    String
   toName     String?
@@ -778,6 +782,8 @@ model UpworkJobUser {
   /// "Use value" on step 1 (2026-12-08): step 2 gets the links of the works ticked there, only the links.
   /// Off (not clicked): step 2 gets nothing from step 1.
   proposalUseLinks      Boolean              @default(false)
+  /// "CV" ticked (2026-12-23): Run all makes the bidder's CV for this job too, and the email carries it as a PDF.
+  proposalCv            Boolean              @default(false)
   /// The bidder this proposal goes out as (2026-12-17, PLAN.md §1): the name and country on the Proposal tab.
   proposalBidderName    String?
   proposalBidderCountry String?
@@ -876,7 +882,7 @@ model UpworkAiTask {
 }
 
 /// One step of one user's proposal for one job (the job page's Proposal tab): 1 reference work,
-/// 2 write, 3 hand-written, 4 spam clean. Each step works on the text of the step before.
+/// 2 write, 3 hand-written, 4 spam clean (5: the HTML email, 6: the CV's JSON). Each step works on the text of the step before.
 model UpworkProposalStep {
   id         String        @id @default(uuid()) @db.Uuid
   /// The user's own copy of the job: a proposal is one user's, never shared.
@@ -918,6 +924,25 @@ model UpworkProposalStep {
 
   @@unique([jobUserId, step])
   @@map("upwork_proposal_steps")
+}
+
+/// A bidder's CV template (2026-12-23, `upwork/proposal-cv.ts`): the Word file's name and hash (its bytes are in
+/// `resume_template_versions`), and the facts the CV may say.
+model UpworkCvTemplate {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bidder    String
+  /// The bidder's name in small letters.
+  bidderKey String
+  fileName  String
+  sha256    String
+  facts     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, bidderKey])
+  @@map("upwork_cv_templates")
 }
 
 /// One Upwork search a user ran, or the credits a contact service's key lost after one (2026-12-21,

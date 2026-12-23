@@ -43,6 +43,8 @@ const targetOf = (task: JobTask) => ({ jobId: task.jobId, personId: task.personI
 export function methodOfTask(task: Pick<TaskRow, 'kind' | 'level' | 'step'>): Method {
   // Step 5 is the HTML email of the HTML Style tab's AI option (2026-12-17).
   if (task.kind === 'proposal' && task.step === 5) return 'proposalHtml';
+  // Step 6 is the CV (2026-12-23).
+  if (task.kind === 'proposal' && task.step === 6) return 'proposalCv';
   if (task.kind === 'proposal') return stepMethod((task.step ?? 1) as ProposalStep);
   if (task.kind === 'contact') return 'contactAi';
   return task.level === 'light' ? 'quickFind' : 'findPeople';
@@ -203,13 +205,16 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
   const site = task.site as AiSite;
   if (task.kind === 'proposal' || !forJob(task)) {
     const model = (await windowChoice(userId, methodOfTask(task), site)).window.model ?? null;
-    const { text } = forJob(task) ? await (await proposalService()).proposalTaskAnswer(task, answer, model) : await (await mailAi()).mailAiAnswer(task, answer, model);
+    const read: { text: string | null; again?: string; failed?: string } = forJob(task)
+      ? await (await proposalService()).proposalTaskAnswer(task, answer, model)
+      : await (await mailAi()).mailAiAnswer(task, answer, model);
+    const { text } = read;
     if (!text && task.attempt < 2) {
       await prisma.upworkAiTask.update({ where: { id }, data: { attempt: 2 } });
-      return { again: true, question: [task.question, AGAIN_QUESTION].join('\n\n') };
+      return { again: true, question: [task.question, read.again ?? AGAIN_QUESTION].join('\n\n') };
     }
     if (!text) {
-      const message = `${AI_NAMES[site] ?? site} gave no ${forJob(task) ? 'proposal text' : 'usable answer'}. Try again.`;
+      const message = read.failed ?? `${AI_NAMES[site] ?? site} gave no ${forJob(task) ? 'proposal text' : 'usable answer'}. Try again.`;
       if (forJob(task)) await (await proposalService()).proposalTaskFailed(task, message);
       else await (await mailAi()).mailAiFailed(task, message);
       await close(task, 'failed', message);

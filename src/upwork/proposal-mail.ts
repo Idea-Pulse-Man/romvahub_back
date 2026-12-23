@@ -22,14 +22,17 @@ import { prisma } from '../prisma.js';
 import { savedContact } from './contact.service.js';
 import { peopleOf, samePerson } from './people.js';
 import { followUpQuestion, htmlQuestion } from './proposal-text.js';
+import { cvFile, type CvBuild } from './proposal-cv.js';
 import {
   biddersOf,
   clientOf,
+  cvForEmail,
   htmlPromptOf,
   htmlRowOf,
   ownLink,
   portfolioOf,
   proposalView,
+  refuseCvInBrowser,
   startHtmlRun,
   type ProposalLink,
   type ProposalStarted,
@@ -864,6 +867,8 @@ export async function sendTest(actor: UpworkActor, id: string, mailboxId: string
   const box = await ownMailbox(link.userId, mailboxId);
   const to = toGiven?.trim().toLowerCase() || box.address;
   await refuseBanned(link.userId, to);
+  const cv = await cvForEmail(link);
+  if (cv) await refuseCvInBrowser(link.userId, box.id);
   const now = await emailView(link, link.userId, box.address, null);
   if (!now.subject || !now.html || !now.text) throw new BadRequestError(now.problems[0] ?? 'The email is not ready yet.');
   const subject = `[Test] ${now.subject}`;
@@ -873,7 +878,7 @@ export async function sendTest(actor: UpworkActor, id: string, mailboxId: string
     const testTask = await startMailTask({ userId: link.userId, jobUserId: null, mailbox: box, to, subject, html, text: now.text });
     return { ...now, testTask };
   }
-  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text: now.text, unsubscribe: true });
+  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text: now.text, unsubscribe: true, ...(cv ? { attachments: [await cvFile(cv, 'pdf')] } : {}) });
   return now;
 }
 
@@ -901,6 +906,9 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
   const blocking = now.problems.filter((problem) => !problem.startsWith('Add a mailbox'));
   if (blocking.length) throw new BadRequestError(blocking[0]!);
   if (!now.subject || !now.html || !now.text || !now.to.length) throw new BadRequestError('The email is not ready yet.');
+  // The CV ticked on the Proposal tab (2026-12-23) goes with it, as a PDF.
+  const cv = await cvForEmail(link);
+  if (cv) await refuseCvInBrowser(link.userId, box.id);
   await checkWarmup(box, (await mailSettings(link.userId)).dailyLimit);
   const to = now.to.join(', ');
   // Inbox first (PLAN.md §6): the plain letter; the designed email waits for the Follow up.
@@ -915,8 +923,9 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
   }
   const subject = now.subject;
   const text = now.text;
-  await sendOrQueue(link, box, 'proposal', { to, subject, html, text, fromName: link.proposalBidderName, heldDesign }, async () => {
-    const sent = await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text, unsubscribe: true });
+  await sendOrQueue(link, box, 'proposal', { to, subject, html, text, fromName: link.proposalBidderName, heldDesign, cv }, async () => {
+    const attachments = cv ? [await cvFile(cv, 'pdf')] : undefined;
+    const sent = await sendFrom(link.userId, mailboxId, { attachments, fromName: link.proposalBidderName, to, subject, html, text, unsubscribe: true });
     await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject, messageId: sent.messageId, threadId: sent.threadId, heldDesign });
   });
 }
@@ -929,7 +938,7 @@ async function sendOrQueue(
   link: ProposalLink,
   box: { id: string; sendGapMinutes: number; sendGapRandom: boolean },
   kind: SentKind,
-  mail: { to: string; subject: string; html: string; text: string; fromName: string | null; heldDesign?: boolean },
+  mail: { to: string; subject: string; html: string; text: string; fromName: string | null; heldDesign?: boolean; cv?: CvBuild | null },
   sendNowWork: () => Promise<void>,
 ): Promise<void> {
   await inMailboxTurn(box.id, async () => {
@@ -949,6 +958,7 @@ async function sendOrQueue(
         html: mail.html,
         text: mail.text,
         heldDesign: mail.heldDesign ?? false,
+        ...(mail.cv ? { cv: { ...mail.cv } } : {}),
         sendAfter: slot,
       },
     });

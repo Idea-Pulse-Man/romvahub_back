@@ -7,6 +7,8 @@ import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } fro
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import {
   AiTaskAnswerSchema,
+  CvFileQuerySchema,
+  CvOnSchema,
   MailActSchema,
   MailBoxDraftSchema,
   MailBoxParamsSchema,
@@ -156,6 +158,7 @@ import { modelsForUser } from '../ai/key-models.js';
 import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type MethodInput } from './methods.js';
 import * as proposal from './proposal.service.js';
 import * as proposalMail from './proposal-mail.js';
+import { CV_FACTS_MAX, cvTemplateFile, exampleTemplate } from './proposal-cv.js';
 import * as mailboxes from './upwork-mailboxes.js';
 import * as mailTasks from './upwork-mail-tasks.js';
 import * as betam from './betam.js';
@@ -577,6 +580,50 @@ upworkRouter.put('/jobs/:id/proposal/prompts', validate({ params: UpworkJobIdPar
 upworkRouter.put('/jobs/:id/proposal/bidder', validate({ params: UpworkJobIdParamsSchema, body: BidderSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof BidderSchema>, { id: string }>;
   res.json(await proposal.saveBidder(actor(req), valid.params.id, valid.body));
+});
+
+// The CV with the proposal (2026-12-23, proposal-cv.ts): the tick, the bidder's Word template and facts, the run, the files.
+const cvUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024, files: 1, fieldSize: CV_FACTS_MAX * 4 } });
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+upworkRouter.put('/jobs/:id/proposal/cv', validate({ params: UpworkJobIdParamsSchema, body: CvOnSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof CvOnSchema>, { id: string }>;
+  res.json(await proposal.saveCvOn(actor(req), valid.params.id, valid.body.on));
+});
+
+/** Multipart: `facts`, and `template` (a .docx; left out: the one there stays). */
+upworkRouter.post('/jobs/:id/proposal/cv/template', cvUpload.single('template'), validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  const file = (req as typeof req & { file?: Express.Multer.File }).file;
+  const facts = (req.body as { facts?: unknown } | undefined)?.facts;
+  res.json(await proposal.saveCv(actor(req), valid.params.id, { file: file ? { name: file.originalname, bytes: file.buffer } : null, facts: typeof facts === 'string' ? facts : '' }));
+});
+
+upworkRouter.get('/jobs/:id/proposal/cv/template', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  const { name, bytes } = await cvTemplateFile(await proposal.cvTemplateFor(actor(req), valid.params.id));
+  res.setHeader('Content-Type', DOCX);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', name));
+  res.send(bytes);
+});
+
+upworkRouter.get('/cv-example', async (_req, res) => {
+  res.setHeader('Content-Type', DOCX);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', 'CV example.docx'));
+  res.send(await exampleTemplate());
+});
+
+upworkRouter.post('/jobs/:id/proposal/cv/generate', validate({ params: UpworkJobIdParamsSchema, body: GenerateStepSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof GenerateStepSchema>, { id: string }>;
+  res.json(startedView(await proposal.generateCv(actor(req), valid.params.id, valid.body)));
+});
+
+upworkRouter.get('/jobs/:id/proposal/cv/file', validate({ params: UpworkJobIdParamsSchema, query: CvFileQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }, z.infer<typeof CvFileQuerySchema>>;
+  const file = await proposal.downloadCv(actor(req), valid.params.id, valid.query.format);
+  res.setHeader('Content-Type', file.contentType);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', file.filename));
+  res.send(file.content);
 });
 
 // The proposal by email (PLAN.md §1 phase 2): the email as it would go out, its style, the AI's HTML, Apply.

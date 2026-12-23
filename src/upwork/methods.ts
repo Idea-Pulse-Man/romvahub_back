@@ -30,7 +30,7 @@ import { keysToTry, usableKeys, withFallback, type ResolvedKey, type UsableKey }
 import { apiOf, obj, resolveModels, windowOf, type ApiEffort, type ApiPick, type WindowPick } from './ai-models.js';
 import { reportProblem } from './problems.js';
 
-export const METHODS = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml'] as const;
+export const METHODS = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv'] as const;
 export type Method = (typeof METHODS)[number];
 
 export const PROPOSAL_STEPS = [1, 2, 3, 4] as const;
@@ -47,6 +47,7 @@ export const METHOD_NAMES: Record<Method, string> = {
   proposal3: 'Proposal 3 · Hand-written',
   proposal4: 'Proposal 4 · Anti-spam',
   proposalHtml: 'Proposal · HTML email',
+  proposalCv: 'Proposal · CV',
 };
 
 /** How hard each method's AI works unless the user chose models: the quick find and the anti-spam step are light. */
@@ -61,6 +62,8 @@ export const METHOD_LEVEL: Record<Method, SearchLevel> = {
   proposal4: 'light',
   // The HTML email (2026-12-17): the letter is written; the AI only lays it out.
   proposalHtml: 'light',
+  // The CV (2026-12-23): chooses and words the facts for the job.
+  proposalCv: 'deep',
 };
 
 /** The quick find's AI when the user chose none: Gemini (its own Google Search). */

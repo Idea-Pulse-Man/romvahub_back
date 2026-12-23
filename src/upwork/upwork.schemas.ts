@@ -386,7 +386,7 @@ export const MyUpworkSchema = z.object({
 });
 // ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
 
-export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml'] as const;
+export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv'] as const;
 
 const methodModels = {
   window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
@@ -566,6 +566,9 @@ export const GenerateHtmlSchema = z.object({
   mode: z.enum(['ai', 'website', 'free']).nullish(),
   designs: z.number().int().min(1).max(3).nullish(),
 });
+/** The CV with the proposal (2026-12-23): the tick, and the file asked for. */
+export const CvOnSchema = z.object({ on: z.boolean() });
+export const CvFileQuerySchema = z.object({ format: z.enum(['pdf', 'docx']).default('pdf') });
 export const HtmlEditSchema = z.object({ html: z.string().max(600_000).nullish(), keep: z.boolean().optional() });
 const hex = z.string().regex(/^#[0-9a-f]{6}$/i, 'A color is #rrggbb.');
 export const RecolorSchema = z.object({ map: z.record(hex, hex).nullish(), brand: z.string().max(64).nullish() });

@@ -105,7 +105,7 @@ export interface OutgoingMail {
   threadId?: string | null;
   /** List-Unsubscribe and List-Unsubscribe-Post (PLAN.md §6: one click). */
   headers?: Record<string, string>;
-  /** A mailbox draft's files (PLAN.md §12). */
+  /** A mailbox draft's files (PLAN.md §12), or the proposal's CV (2026-12-23). */
   attachments?: MailAttachment[];
 }
 

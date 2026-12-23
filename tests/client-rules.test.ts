@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { companyFromDescription, companyFromHistory, namesFromDescription, namesFromHistory, namesFromReviews, readClient } from '../src/upwork/client-rules.js';
+import { historyOf, titledHistory } from '../src/upwork/client-read.js';
 import { ownWebsite } from '../src/upwork/contact-text.js';
 
 // Moved from betaU 2.5.0 (test/parse.test.mjs, test/study-cases.test.mjs) with the rules (PLAN.md §3 B).
@@ -148,5 +149,56 @@ describe('client rules: the website (study log of 12-18)', () => {
     // Someone else's: a reference, a tool.
     expect(ownWebsite('Make it look like https://www.airbnb-clone.com, a marketplace.', null)).toBeNull();
     expect(ownWebsite('Integrate stripe.com, a payment platform.', null)).toBeNull();
+  });
+});
+
+describe('client rules: the study log of 12-23', () => {
+  it('reads more companies, names and sites', () => {
+    const companies: Array<[string, string | null]> = [
+      ['WHO WE ARE\n\nDVISIONMEDIA - a Danish e-commerce growth agency scaling Shopify brands.', 'DVISIONMEDIA'],
+      ['Meta Power Solutions is a U.S. manufacturer of custom power transformers.', 'Meta Power Solutions'],
+      ['Remote | Rate Negotiable\n\nGrassfed (grsfd.ai) runs email campaigns for agents.', 'Grassfed'],
+      ['We from MOED Pizza Ovens are looking for a designer.', 'MOED Pizza Ovens'],
+      ['A store for our upcoming automotive brand, Form/One.', 'Form/One'],
+      ['Update my existing WordPress site for Natural Journey to Health, a natural health business.', 'Natural Journey to Health'],
+      // Parts of a job, someone else's site.
+      ['Backend - a Node application.', null],
+      ['Job Summary - the company sells shoes.', null],
+      ['Example (example-site.com) shows the style we like.', null],
+      ['Data Entry Specialist handles invoices.', null],
+    ];
+    for (const [text, company] of companies) expect(companyFromDescription(text), text).toBe(company);
+
+    const review = (words: string) => `Client's recent history\nHelp\nJul 2026\n${words}`;
+    expect(companyFromHistory(review('A pleasure to work with Peter from AdeptPlus on this audit.'))).toBe('AdeptPlus');
+    expect(companyFromHistory(review('Gabriela and Kala Agency are wonderful clients!'), ['Gabriela'])).toBe('Kala Agency');
+    expect(companyFromHistory(review('Fine.\nTo freelancer: Sunil K.\nHe did an outstanding job on the VECCRAM website.'))).toBe('VECCRAM');
+    expect(companyFromHistory('Urgent: Test 24 Browser-Based Games\nNov 2026')).toBeNull();
+    expect(readClient({ title: 'Keller Henson additional features', description: 'Add a filter: https://kellerhenson.com/unit' }).clientCompany).toBe('Keller Henson');
+
+    expect(namesFromReviews(['Tracy and her team were great to work with.', 'It was a pleasure to work with Charles and ElderTree again.'])).toEqual(['Tracy', 'Charles']);
+    expect(namesFromDescription('Already deployed. Owner/Founder: Divyam Chopra. Location: Calgary.')).toEqual(['Divyam Chopra']);
+    expect(namesFromDescription('CEO: Strong leadership wanted')).toEqual([]);
+
+    const sites: Array<[string, string | null]> = [
+      ['It needs a fresh look. The platform is available at perdiemconnect.com', 'perdiemconnect.com'],
+      ['The website 600monkeys.com is created in the Divi 4 platform.', '600monkeys.com'],
+      ['Help grow qubebi.io through merchant acquisition.', 'qubebi.io'],
+      ['Allow customers to visit GetATS.io, register and subscribe.', 'getats.io'],
+      ['migrate this website " https://foodtrack.me/ " to wordpress', 'foodtrack.me'],
+      ['Align our seven distinct websites (saa-recovery.org, saa-iso.org).', 'saa-recovery.org'],
+      ['Automate Monday.com and Apollo.io for us. Our CRM: monday.com', null],
+      ['Please test rival.com and tell us what they do better.', null],
+    ];
+    for (const [text, site] of sites) expect(ownWebsite(text, null), text).toBe(site);
+    expect(ownWebsite('X', 'Player 3', null, review('Really enjoyed working on the Player3.gg controller skin project.'))).toBe('player3.gg');
+  });
+
+  it('keeps the history with the past jobs’ titles for a watch’s job', () => {
+    const reviews = "Client's recent history\nWeb content writing for www.izonemart.com\nJul 2018 - Dec 2026\nGood.";
+    const untitled = "Client's recent history\nA job\nJan 2000 - Jan 2000\nGood.\nBilled: -";
+    expect(titledHistory({ clientHistory: untitled, clientReviewText: reviews })).toBe(reviews);
+    expect(titledHistory({ clientHistory: 'As the page shows it', clientReviewText: reviews })).toBe('As the page shows it');
+    expect(historyOf({ context: { reviews, historyItems: [{ review: 'Good.' }] } } as never)).toBe(reviews);
   });
 });

@@ -139,10 +139,12 @@ const NOT_A_COMPANY =
   /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?|iphone|ipad|ios|android|macos|mac|windows|linux|web|mobile|desktop)$/i;
 /** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company, "LLM" as rational.is's). */
 const SHORT_FORM =
-  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp|uiux|aeo|aov|apd|arpu|bom|cac|capex|opex|cctv|cdn|cissp|cpa|cpc|cpm|crud|dhcp|dmca|ebs|ec2|ehr|emr|eks|esg|f2p|fcm|fmcg|ftp|ga4|gtm|gfx|vfx|ghl|grc|hoa|hsa|hvac|isms|iso|jwt|ltv|mep|mlm|mls|moba|moq|msp|mvc|mvvm|obj|okrs?|ooh|orm|otp|p2p|p&l|pdpl|pkce|pmp|pos|ppe|ppo|pwa|qbo|rbac|rest|rfq|rpa|rpg|rtl|rtk|scada|sdr|bdr|sip|sku|sms|mms|soc ?2|ssr|stl|swot|tms|wms|usb|utm|uae|vat|gst|voip|wcag|wifi|wi-fi|sre|ats|aso|aem|ceo|cto|cfo|coo|cmo)$/i;
+  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html5?|css3?|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp|uiux|aeo|aov|apd|arpu|bom|cac|capex|opex|cctv|cdn|cissp|cpa|cpc|cpm|crud|dhcp|dmca|ebs|ec2|ehr|emr|eks|esg|f2p|fcm|fmcg|ftp|ga4|gtm|gfx|vfx|ghl|grc|hoa|hsa|hvac|isms|iso|jwt|ltv|mep|mlm|mls|moba|moq|msp|mvc|mvvm|obj|okrs?|ooh|orm|otp|p2p|p&l|pdpl|pkce|pmp|pos|ppe|ppo|pwa|qbo|rbac|rest|rfq|rpa|rpg|rtl|rtk|scada|sdr|bdr|sip|sku|sms|mms|soc ?2|ssr|stl|swot|tms|wms|usb|utm|uae|vat|gst|voip|wcag|wifi|wi-fi|sre|ats|aso|aem|ceo|cto|cfo|coo|cmo)$/i;
 /** Fields and technologies written like a brand, nobody's company (12-22: "DevOps"). */
 const TECH_WORD =
   /^(?:(?:dev|devsec|sec|ml|llm|ai|fin|rev|data|git|sys|no)ops|(?:fin|ed|prop|health|med|insur|legal|mar|ad|ag|bio|clean|hr)tech|(?:java|type|coffee|app)script|(?:my|no|postgre|t-|pl\/)sql|postgres|graphql|mongodb|dynamodb|mariadb|sqlite|redis|kubernetes|fastapi|laravel|django|node\.?js|next\.?js|react\.?js|vue\.?js|three\.?js|langchain|langgraph|pytorch|tensorflow|opencv|webgl|webrtc|websockets?|oauth|json-?ld|restful|power ?bi|powerpoint|sharepoint|cloudfront|cloudformation|crewai|digitalocean|filemaker|flashlist|jetbrains|onesignal|posthog|powershell|roblox|servicenow|swiftui|syncfusion|tanstack|testflight|youtubers?|terraform|openapi|tailwind(?: ?css)?|jquery|nestjs|vite|numpy|scikit-?learn|labview|matlab|plc|zbrush|cinema ?4d|indesign|lightroom|autocad|sketchup|solidworks|appsheet|github|gitlab|chatgpt|e-?learning|e-?books?|e-?commerce|phd|mba|paas|iaas)$/i;
+/** "Django provides…": a technology, nobody's name either (12-23). */
+export const isTechWord = (name: string): boolean => TECH_WORD.test(name);
 /** Tools and sites a post works with, never the client (12-22: "ManyChat"): as `squash` writes them. Only names no small company shares. */
 export const TOOL_NAMES = new Set(
   `manychat chatfuel botpress voiceflow dialogflow landbot tidio zendesk freshdesk freshworks gorgias helpscout livechat tawkto callrail
@@ -155,7 +157,7 @@ export const TOOL_NAMES = new Set(
   coreldraw archicad unrealengine quickbooks freshbooks netsuite servicetitan housecallpro buildertrend bamboohr docusign pandadoc calendly
   typeform jotform surveymonkey metamask doordash ubereats airbnb tripadvisor trustpilot linktree onlyfans pinterest snapchat soundcloud
   tiktok youtube whatsapp linkedin cloudflare godaddy lookerstudio googlemerchantcenter merchantcenter gorilladesk veracore shipwise
-  securitybridge`.split(/\s+/),
+  securitybridge freepbx expofp`.split(/\s+/),
 );
 /**
  * Famous companies and products (2026-12-22: a Unity job of Salim's, $0 spent, showed the company "Unity" and
@@ -183,7 +185,8 @@ const FAMOUS = new Set(
 const FAMOUS_HOSTS = new Set(
   `unity3d.com ea.com hp.com hpe.com aboutamazon.com squareup.com booking.com ge.com gm.com ey.com pwc.com
   tcs.com jnj.com pg.com t-mobile.com coca-cola.com godotengine.org huggingface.co mistral.ai notion.so perplexity.ai
-  harvard.edu stanford.edu nasa.gov thewaltdisneycompany.com snap.com n8n.io make.com`.split(/\s+/),
+  harvard.edu stanford.edu nasa.gov thewaltdisneycompany.com snap.com n8n.io make.com monday.com apollo.io clay.com instantly.ai
+  close.com cal.com lovable.dev bolt.new replit.com supabase.com`.split(/\s+/),
 );
 /**
  * A company saved before the rules knew better ("Unity", "ManyChat"): never shown, and no reason to keep the
@@ -434,7 +437,7 @@ export const isSharedHost = (domain: string) => SHARED_HOSTS.test(domain) || isF
 
 /** Written before a link: it is the client's own website. What follows it, up to the link, has to agree. */
 const OWN_BEFORE =
-  /\b(about (?:us|the company|our company|the client)|(?:our|my) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|this (?:web ?site|site|store|shop)\s*:|(?:the |company |business )?(?:web ?site|homepage) is|we are|we['’]re|who we are|(?:company|client) ?(?:web ?site|site|url|name)?\s*[:–-]|(?:web ?site|homepage)(?: url| link)?\s*[:–-]|(?:visit|find|check) us(?: out)?|(?:learn|read|see|find out) more(?: about us)?|(?:we|i) (?:need|want|have|run|own|operate)(?: an?| our| my)? (?:[\p{L}'’-]+ ){0,3}(?:web ?site|site|store|shop)|(?:existing|current) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|store|shop))(?![\p{L}])([^.!?\n]{0,40}|\s*[:–-]?\s*\n\s*)$/iu;
+  /\b(about (?:us|the company|our company|the client)|(?:our|my) (?:[\p{L}'’-]+ ){0,2}(?:web ?sites?|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|this (?:web ?site|site|store|shop)\s*:|(?:the |company |business )?(?:web ?site|homepage) is|we are|we['’]re|who we are|(?:company|client) ?(?:web ?site|site|url|name)?\s*[:–-]|(?:web ?site|homepage)(?: url| link)?\s*[:–-]|(?:visit|find|check) us(?: out)?|(?:learn|read|see|find out) more(?: about us)?|(?:we|i) (?:need|want|have|run|own|operate)(?: an?| our| my)? (?:[\p{L}'’-]+ ){0,3}(?:web ?site|site|store|shop)|(?:existing|current) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|store|shop))(?![\p{L}])([^.!?\n]{0,40}|\s*[:–-]?\s*\n\s*)$/iu;
 /** Written near a link: someone else's (a reference project, an example, a competitor, a tool). */
 const OTHER =
   /\b(like|similar|same (?:as|like|style|design|look|layout)|examples?|samples?|inspir\w*|competitors?|references?|reference[ds]|clones?|cop(?:y|ies) of|replicat?\w*|based on|model+ed|look and feel|design of|style of|such as|e\.?g|using|use|integrat\w*|api|scrap\w*|crawl\w*|extract\w*|data from|check out|from|via|migrat\w*|docs?|documentation|tools?|templates?|themes?|plugins?|demo|portfolio|love|admire|(?:built|made|designed|developed|powered|hosted) (?:by|on|with|in)|(?:previous|past|recent|earlier|finished|completed) (?:projects?|work|clients?|builds?))\b/i;
@@ -461,9 +464,25 @@ const OWN_SUBJECT = /^\s*(?:is|are|was|needs|has|sells|offers|provides|helps|bui
 /** The words a domain adds to a company's name: getopensocial.com for "Open Social", tanzaniaeducationcorp.org (2026-12-18). */
 const DOMAIN_PREFIX = /^(?:get|try|use|join|go|my|the|hello|meet|with)/;
 const DOMAIN_SUFFIX = /(?:hq|app|ai|inc|co|io|labs?|online|group|corp|usa|global|official|team)$/;
+/**
+ * 12-23: words right before a link that make it the job's own site: "The website 600monkeys.com is…", "The platform is
+ * available at perdiemconnect.com", "help grow qubebi.io", "migrate this website "https://foodtrack.me/"", "customers to
+ * visit GetATS.io", "Here is site: https://…", "SITE 2: DWDIGNITY.COM".
+ */
+const OWN_RIGHT_BEFORE = [
+  /(?:^|[.!?\n]\s*)(?:the|this) (?:web ?site|site|store|app|platform)(?: url)?:? ["“]?\s*$/i,
+  /\b(?:the|this|our|my) (?:[\p{L}-]+ )?(?:web ?site|site|store|app|platform|product|mvp) is (?:currently |already |now )?(?:available|live|hosted|running|online) (?:at|on):? ["“]?\s*$/iu,
+  /\b(?:grow|promote|redesign|revamp|rebuild|refresh|relaunch|launch|overhaul|optimi[sz]e|improve|update|maintain|modernize|migrate)(?:ing)? (?:(?:our|my|this) (?:[\p{L}-]+ )?(?:web ?site|site|store|app|platform) )?["“]?\s*$/iu,
+  /\b(?:customers?|users?|visitors?) (?:to|can|will|should) (?:visit|go to|open) $/i,
+  /\bhere(?:['’]s| is) (?:the |our |my )?(?:web ?site|site|store|link to (?:our|my) (?:web ?site|site|store)):? ?$/i,
+  /(?:^|\n)\W*site(?: \d)?\s*: *$/i,
+];
+/** Words of a name before a link in brackets, or before a dash, that say it is a part of the job or someone else's site (12-23). */
+export const NOT_SITE_NAME =
+  /\b(?:examples?|samples?|competitors?|references?|phase|stage|step|part|partners?|clients?|options?|page|inspiration|job|project|role|position|summary|overview|requirements?|responsibilities|candidate|budget|scope|deliverables?|remote)\b/i;
 /** Links in a job's text; bare ones only with these endings (a country's second level, ".com.au", too). */
 const LINKS =
-  /\bhttps?:\/\/[^\s<>"')\]*]+|\bwww\.[^\s<>"')\]*]+|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|ai|app|dev|tech|agency|studio|shop|store|us|uk|ca|au|de|fr|nl|eu|tv|me|xyz|info|biz|online|site|life|live|health|media|design|art|world|global|digital|cloud|solutions|consulting|expert|space|fm|gg|se|dk|fi|ch|es|pl|ie|nz|sg|ae|za|so|legal|pt|mx|br)(?:\.[a-z]{2}(?![a-z]))?\b(?![@\w-])(?:\/[^\s<>"')\]*]*)?/gi;
+  /\bhttps?:\/\/[^\s<>"')\]*]+|\bwww\.[^\s<>"')\]*]+|(?<![\w@/-])(?<!\S\.)(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|ai|app|dev|tech|agency|studio|shop|store|us|uk|ca|au|de|fr|nl|eu|tv|me|xyz|info|biz|online|site|life|live|health|media|marketing|finance|travel|be|design|art|world|global|digital|cloud|solutions|consulting|expert|space|fm|gg|se|dk|fi|ch|es|pl|ie|nz|sg|ae|za|so|legal|pt|mx|br)(?:\.[a-z]{2}(?![a-z]))?\b(?![@\w-])(?:\/[^\s<>"')\]*]*)?/gi;
 
 /** "RoboSkill Inc. (FacilityOps AI)" → ["roboskill", "facilityopsai"]: each name a company goes by. */
 const companyNames = (company: string | null | undefined) =>
@@ -570,6 +589,7 @@ export function ownWebsite(description: string, company?: string | null, title?:
     // "Website: …" at the line's start, and nothing after it on that line says the link is someone else's.
     const labelled = WEBSITE_LINE.test(line) && !OTHER_BEFORE.test(line.replace(WEBSITE_LINE, ''));
     const sentence = after.split(/[.!?\n]/)[0] ?? '';
+    const rightBefore = !OTHER.test(sentence.slice(0, 40)) && OWN_RIGHT_BEFORE.some((re) => re.test(before));
     // The link opens a sentence and is what it is about: "Alliedcultures.org needs an upgrade".
     const subject = /(?:^|[.!?\n])\s*$/.test(before) && OWN_SUBJECT.test(after) && !OTHER.test(sentence);
     // 12-21: or alone on the very first line, as a heading ("Missionlabs.so").
@@ -578,7 +598,14 @@ export function ownWebsite(description: string, company?: string | null, title?:
     let bare = false;
     // The company's own name, or one of its names ("RoboSkill Inc. (FacilityOps AI)" and facilityops.ai).
     if ((name.length >= 3 && core === name) || namesDomain(core, names) || names.some((part) => part === squash(domain))) score = 4;
-    else if (others) score = 0;
+    // 12-23: "Grassfed (grsfd.ai) runs…": a sentence opening with a name, its site in brackets and what it does.
+    else if (/(?:^|[.!?\n]\s*)\p{Lu}[\p{L}\d&'’-]*(?: \p{Lu}[\p{L}\d&'’-]*){0,4} \($/u.test(before) && /^\/?\) \p{Ll}+s\b/u.test(after) && !NOT_SITE_NAME.test(line)) {
+      score = 2;
+      bare = true;
+    } else if (rightBefore) {
+      score = 2;
+      bare = true;
+    } else if (others) score = 0;
     else if (own && (said || !(OTHER_BEFORE.test(line) || underOther))) score = 3;
     else if (labelled && !underOther) score = 3;
     else if (OTHER_BEFORE.test(before) || underOther) score = 0;
@@ -590,6 +617,8 @@ export function ownWebsite(description: string, company?: string | null, title?:
       score = 2;
       bare = true;
     } else if (headings.some((heading) => OWN_HEADING.test(heading))) score = 1;
+    // 12-23: "We are a U.S. company specializing in trade exhibitions.\nwww.tntexpo.com".
+    else if (line.trim() === '' && /^\/?\s*(?:\n|$)/.test(after) && /(?:^|\n)\s*(?:we are|we['’]re|our company) [^\n]*\n\s*$/i.test(before)) score = 2;
     // A link alone on one of the last lines, as under a signature ("www.jackpotjock.com").
     else if (alone) score = 1;
     // Without "https://" only where a label stands right before it, since "Node.js" and "Socket.io" look the same.
@@ -611,6 +640,13 @@ export function ownWebsite(description: string, company?: string | null, title?:
         best = { domain, score: 2 };
         break;
       }
+    }
+  }
+  // 12-23: "working on the Player3.gg controller skin project" in a review, and the client is Player 3.
+  if ((!best || best.score < 2) && names.length && history) {
+    for (const link of history.matchAll(LINKS)) {
+      const domain = domainOf(link[0].replace(/[.,;:!?'’]+$|['’]s$/g, ''));
+      if (domain && !isSharedHost(domain) && namesDomain(domainName(domain), names)) return rootDomain(domain);
     }
   }
   // 12-21: the titles of the client's own past jobs ("Website updates - theresortscollection.com").

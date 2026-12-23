@@ -8,7 +8,7 @@
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import { newerRules } from './client-read.js';
+import { newerRules, titledHistory } from './client-read.js';
 import { wrongCompany } from './contact-text.js';
 import { readClient, RULES_VERSION } from './client-rules.js';
 import { companyReread, linkJob } from './clients.js';
@@ -40,18 +40,19 @@ export async function rereadJobs(limit = BATCH): Promise<number> {
     },
   });
   for (const row of rows) {
+    const history = titledHistory(row);
     const read = readClient({
       title: row.title,
       description: row.description,
       // What the job has is kept as it is; the rules read the company from the description.
-      history: row.clientHistory,
+      history,
       reviewsText: row.clientReviewText,
       freelancerReviews: row.freelancerReviewText,
     });
     const { data } = newerRules(row, read);
     const written = await prisma.upworkJob.update({
       where: { id: row.id },
-      data: { ...data, rulesVersion: RULES_VERSION, rulesFacts: read as unknown as Prisma.InputJsonObject },
+      data: { ...data, ...(history !== row.clientHistory ? { clientHistory: history } : {}), rulesVersion: RULES_VERSION, rulesFacts: read as unknown as Prisma.InputJsonObject },
     });
     if (Object.keys(data).length === 0) continue;
     if (data.clientCompany) await companyReread(written, row.clientCompany).catch(() => undefined);

@@ -4,15 +4,16 @@
  * (where the description says it outright). betaU (2.6.0+) only reads the page and sends the raw texts;
  * these rules stay on romva, so users never get them. Moved from betaU's `lib/upwork-parse.js` (2.5.0),
  * then improved from the study log of 2026-12-18 (70 cases) and of 2026-12-21 (151 cases: version 2 reads
- * the company from the client's own past job titles and from the freelancers' reviews too).
+ * the company from the client's own past job titles and from the freelancers' reviews too), and of 2026-12-23
+ * (63 cases: version 3).
  *
  * `RULES_VERSION` goes up when the rules change: romva then reads old jobs again with them
  * (`client-reread.ts`), and the study log says which version missed a fact.
  */
-import { historyTitles, plainWords, realCompany, TOOL_NAMES } from './contact-text.js';
+import { historyTitles, isTechWord, NOT_SITE_NAME, plainWords, realCompany, TOOL_NAMES } from './contact-text.js';
 import { notAName } from './not-a-name.js';
 
-export const RULES_VERSION = 2;
+export const RULES_VERSION = 3;
 
 const clean = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
 const words = (name: string) => name.toLowerCase().split(/\s+/);
@@ -39,11 +40,11 @@ const NAME = `(${NAME_RAW})`;
 /** "Mr Clayton", "Dr. Ali", "Mrs, Stevie" (12-21): left off the name. */
 const HONORIFIC = '(?:(?:Mr|Mrs|Ms|Miss|Dr)\\.?,? )?';
 const ABOUT_A_PERSON =
-  /client|person|people|boss|employer|manager|mentor|leader|partner|owner|founder|guys|genius|gem\b|delight|visionary|gentleman|lady|to work (?:with|for)|working with|professional|responsive|communicat|friendly|kind|patient|understanding|helpful|respectful|polite|supportive|briefs?\b|instructions|requirements|expectations|\b(?:he|she|his|her)\b/i;
+  /client|person|people|boss|employer|manager|mentor|leader|partner|owner|founder|guys|genius|gem\b|delight|visionary|gentleman|lady|to work (?:with|for)|working with|professional|responsive|communicat|friendly|kind|patient|understanding|helpful|respectful|polite|supportive|attentive|generous|honest|punctual|pleasant|SOPs?\b|briefs?\b|instructions|requirements|expectations|\b(?:he|she|his|her)\b/i;
 /** Ways a review says it worked with someone: "working with", "work again with", "working on this project with" (12-21). */
 const WORKED_WITH = '(?:[Ww]orking|[Ww]orked|[Ww]ork|[Cc]ollaborating|[Cc]ollaborated|[Cc]ollaborate)(?: \\p{Ll}+){0,3} (?:[Ww]ith|for)';
 /** "experience with Ron", "conversation with Denys and Valentina" (12-21). */
-const MET_WITH = '(?:[Ee]xperience|[Cc]onversation|[Cc]all|[Mm]eeting|[Cc]ollaboration) (?:working )?[Ww]ith';
+const MET_WITH = '(?:[Ee]xperience|[Cc]onsult(?:ation)?|[Cc]onversation|[Cc]all|[Mm]eeting|[Cc]ollaboration) (?:working )?[Ww]ith';
 /** One account, two people or more: "Jorge and Carlos are amazing mentors", "working with Cherie, Jessica and Cameron". */
 const LIST = `((?:${NAME_RAW}, ){0,3}${NAME_RAW},? (?:and|&) ${NAME_RAW})`;
 const NAMING_PAIR: Array<[RegExp, number]> = [
@@ -57,7 +58,7 @@ const NAMING_PAIR: Array<[RegExp, number]> = [
   [new RegExp(`(?:supported|guided|helped|appreciated|managed|led|mentored) by ${LIST}`, 'gu'), 1],
 ];
 /** "Jorge" in "Jorge and Carlos": a name that belongs to a pair, not alone. */
-const IN_PAIR_AFTER = /^\s*(?:and|&)\s+\p{Lu}\p{Ll}/u;
+const IN_PAIR_AFTER = /^\s*(?:and|&)\s+\p{Lu}\p{Ll}+(?!\p{L})/u;
 const IN_PAIR_BEFORE = /\p{Lu}\p{Ll}+\s+(?:and|&)\s*$/u;
 /** "Bare International", "Dovetail Developments", "Webi Innovation": a word that makes the name before it a company's (12-21). */
 const COMPANY_TAIL =
@@ -67,14 +68,17 @@ const BEFORE_COMPANY_TAIL = new RegExp(`^ (?:${COMPANY_TAIL})(?![\\p{L}])`, 'u')
 const NAMING: Array<[RegExp, number, boolean?]> = [
   [new RegExp(`${WORKED_WITH} ${HONORIFIC}${NAME}`, 'gu'), 2],
   [new RegExp(`${MET_WITH} ${HONORIFIC}${NAME}`, 'gu'), 2],
-  [new RegExp(`(?:[Tt]hanks|[Tt]hank [Yy]ou)(?: so much| very much| a lot)?,? ${HONORIFIC}${NAME}`, 'gu'), 2],
+  [new RegExp(`(?:[Tt]hanks|[Tt]hank [Yy]ou|Thnaks|[Tt]hanx|[Tt]hx)(?: so much| very much| a lot)?,? ${HONORIFIC}${NAME}`, 'gu'), 2],
   // "Thank you so much for the opportunity, Felipe."
   [new RegExp(`(?:[Tt]hanks|[Tt]hank [Yy]ou) [^.!?,\\n]{1,60}, ${HONORIFIC}${NAME}(?=\\s*(?:[.!,]|$))`, 'gmu'), 2],
   // 12-21: "Thanks for everything Jimmy, great boss", "Thank you so much for everything Rafiu I enjoyed…".
   [new RegExp(`(?:[Tt]hanks|[Tt]hank [Yy]ou)(?: so much| very much| a lot)? for (?:everything|all|your \\p{Ll}+|the \\p{Ll}+),? ${HONORIFIC}${NAME}`, 'gu'), 2],
   [new RegExp(`(?<![\\p{L}])To ${NAME}:`, 'gu'), 3],
   [new RegExp(`(?:[Rr]ecommend|[Rr]ecommended) (?:working with )?${HONORIFIC}${NAME}`, 'gu'), 2],
-  [new RegExp(`(?<![\\p{L}])${NAME} (?:is|was|has|provides|provided|gave|gives|communicates|communicated)(?![\\p{L}])(?=([^.!?\\n]*))`, 'gu'), 1, true],
+  // 12-23: "Tracy and her team were great", "Anthony and team were a pleasure to work with".
+  [new RegExp(`(?<![\\p{L}])${NAME} and (?:her|his) (?:\\p{Ll}+ )?team(?![\\p{L}])`, 'gu'), 2, true],
+  [new RegExp(`(?<![\\p{L}])${NAME} and (?:the |their )?team (?:is|are|was|were)(?![\\p{L}])(?=([^.!?\\n]*))`, 'gu'), 1, true],
+  [new RegExp(`(?<![\\p{L}])${NAME} (?:is|was|has|provides?|provided|gave|gives|communicates|communicated)(?![\\p{L}])(?=([^.!?\\n]*))`, 'gu'), 1, true],
   // 12-21: "Mike knows his business inside out", "Frank likes quality": only a person does that.
   [new RegExp(`(?<![\\p{L}])${NAME} (?:knows|likes|wants|understands|cares|treats|paid|pays)(?![\\p{L}])`, 'gu'), 2, true],
   [new RegExp(`(?<![\\p{L}])${NAME}['’]s (?:communication|instructions|feedback|project|guidance|team)`, 'gu'), 1, true],
@@ -92,7 +96,7 @@ export function namesFromReviews(reviews: string[], freelancers: Array<string | 
   const others = new Set(
     freelancers.flatMap((name) => String(name ?? '').toLowerCase().split(/[^\p{L}-]+/u)).filter((w) => w.length > 1),
   );
-  const ok = (name: string) => !NOT_NAMES.has(name.toLowerCase()) && !NOT_COMPANY.has(name.toLowerCase()) && !notAName(name) && !others.has(name.toLowerCase());
+  const ok = (name: string) => !NOT_NAMES.has(name.toLowerCase()) && !NOT_COMPANY.has(name.toLowerCase()) && !notAName(name) && !isTechWord(name) && !others.has(name.toLowerCase());
   // "Allan is one of the best clients" is a person; "Docker was installed" is not.
   const sureOf = (after: string | undefined, weight: number) => (after !== undefined && ABOUT_A_PERSON.test(after) ? 2 : weight);
   const score = new Map<string, number>();
@@ -150,8 +154,8 @@ export function namesFromHistory(text: string | null | undefined): string[] {
   const history = all.slice(at).replace(/Rating is [\d.]+ out of \d\.?/gi, ' 5.0 ');
   const freelancers = [...history.matchAll(/To freelancer:?\s*([^\n]{1,60}?)\s*(?:No feedback|Rating is|\d\.\d|\n|$)/gi)].map((m) => m[1]);
   const reviews = history
-    .replace(/To freelancer:?[\s\S]*?(?=\n\s*[A-Z][a-z]{2} \d{4}\s*[-–]|Billed:|\n\s*View more|$)/gi, '\n')
-    .split(/\n\s*[A-Z][a-z]{2} \d{4}\s*[-–][^\n]*|Billed:[^\n]*/);
+    .replace(/To freelancer:?[\s\S]*?(?=\n\s*[A-Z][a-z]{2} \d{4}[^\S\n]*(?:[-–]|\r?\n)|Billed:|\n\s*View more|$)/gi, '\n')
+    .split(/\n\s*[A-Z][a-z]{2} \d{4}[^\S\n]*(?:[-–][^\n]*|(?=\n))|Billed:[^\n]*/);
   return namesFromReviews(reviews, freelancers);
 }
 
@@ -187,7 +191,9 @@ const LEGAL = '(?:,? (?:Inc|LLC|L\\.L\\.C|Ltd|Limited|Corp|Corporation|GmbH|Pty\
 const COMPANY = `(${CO_WORD}(?: (?:(?:of|for|by|de|la|del|du|von|van) )?(?:${CO_WORD}|&|\\d+(?:\\.\\d+)?(?![\\p{L}\\d]))){0,6}${LEGAL})`;
 /** What a company is: "Stedastra is a privacy-first platform", "WattStar Electric is a … contractor". */
 const KIND =
-  '(?:company|start-?up|agency|firm|brand|label|studio|business|platform|marketplace|app|podcast|website|service|provider|consultancy|contractor|dealer|dealership|manufacturer|distributor|supplier|wholesaler|retailer|store|shop|practice|clinic|school|academy|club|restaurant|hotel|salon|gym|retreat|cent(?:er|re)|non-?profit|charity|foundation|organi[sz]ation|network|community|channel|magazine|publication|newsletter|saas|software|product|tool|group|labs?|developer|publisher|leader|operating system)';
+  '(?:company|start-?up|agency|firm|brand|label|studio|business|platform|marketplace|app|podcast|website|service|provider|consultancy|contractor|dealer|dealership|manufacturer|distributor|supplier|wholesaler|retailer|store|shop|practice|clinic|school|academy|club|restaurant|hotel|salon|gym|retreat|cent(?:er|re)|non-?profit|charity|foundation|organi[sz]ation|network|community|channel|magazine|publication|newsletter|saas|software|product|tool|group|labs?|developer|publisher|leader|operating system|application|wearable|bracelet|AI (?:coach|assistant|agent|companion))';
+/** What stands between "is a" and the kind: "U.S. manufacturer" goes over its dots (12-23). */
+const UP_TO_KIND = '((?:\\bU\\.[SK]\\.|[^.\\n]){0,80}?)';
 const STARTS = '(?:^|[.!?\\n]\\s*)';
 /** "app|logo" → "(?:[Aa]pp|[Ll]ogo)": a word in a title is capitalised; the name after it must stay so. */
 const anyCase = (list: string) => `(?:${list.split('|').map((w) => `[${w[0]!.toUpperCase()}${w[0]}]${w.slice(1)}`).join('|')})`;
@@ -233,6 +239,8 @@ const branded = (word: string) => /\p{Ll}\p{Lu}/u.test(word) || /^[\p{Lu}\d]{3,}
  */
 type Sure = 'strict' | 'loose' | 'heading' | 'start';
 
+/** 12-23: "Meta Power Solutions": a tool's name may open a company's of three words, said outright. */
+const OWN_NAME_END = /^\S+ \S+(?: \S+)* (?:Solutions|Group|Studios?|Labs|Agency|Holdings|Industries|Consulting|Partners)$/;
 /** A name a rule found that is no company: a tool, a common word, a kind of people. */
 function companyOk(name: string, sure: Sure): boolean {
   // "CAD", "Individual": the next rule is tried.
@@ -241,7 +249,7 @@ function companyOk(name: string, sure: Sure): boolean {
   // "The Tech Tribe", "The Sales Coaching Institute": "The" opens a name of three words or more.
   const first = list[0] === 'the' && list.length >= 3 ? list[1]! : list[0]!;
   // "American Heiress": a people's name may open a company's of two words or more.
-  if ((NOT_NAMES.has(first) && !(NATIONS.has(first) && list.length >= 2)) || NOT_COMPANY.has(first)) return false;
+  if ((NOT_NAMES.has(first) && !(NATIONS.has(first) && list.length >= 2)) || (NOT_COMPANY.has(first) && !(sure === 'strict' && OWN_NAME_END.test(name)))) return false;
   if (list.length === 1 && GENERIC_FIRST.has(first)) return false;
   if (sure === 'strict' || sure === 'start') return true;
   if (GENERIC_FIRST.has(first) || GENERIC_LAST.has(list.at(-1)!)) return false;
@@ -301,7 +309,7 @@ const COMPANY_SAID: Rule[] = [
   // 12-21: "Pacific Health Group (PHG) is a rapidly growing healthcare organization".
   {
     re: new RegExp(
-      `${STARTS}${COMPANY}(?: \\([^)\\n]{1,40}\\))? is (?:(?:\\p{Ll}+ly|first and foremost|now|also|still|truly|simply|primarily|mainly) )?(?:an?|the) ([^.\\n]{0,80}?)${KIND}(?![\\p{L}])`,
+      `${STARTS}${COMPANY}(?: \\([^)\\n]{1,40}\\))? is (?:(?:\\p{Ll}+ly|first and foremost|now|also|still|truly|simply|primarily|mainly) )?(?:an?|the) ${UP_TO_KIND}${KIND}(?![\\p{L}])`,
       'u',
     ),
     sure: 'strict',
@@ -309,6 +317,22 @@ const COMPANY_SAID: Rule[] = [
     check: (match) =>
       !/\b(?:example|like|similar|such|clone|copy|version|demo)\b/i.test(match[2] ?? '') &&
       (!PERSON_KIND.test(match[0]) || words(match[1] ?? '').length >= 2),
+  },
+  // 12-23: "WHO WE ARE\n\nDVISIONMEDIA - a Danish e-commerce growth agency".
+  {
+    re: new RegExp(`(?:^|\\n)[^\\S\\n]*${COMPANY} [-–—] (?:an?|the) ${UP_TO_KIND}${KIND}(?![\\p{L}])`, 'u'),
+    sure: 'loose',
+    // Not "Backend - a Node application", "Job Summary - the company sells…".
+    check: (match) =>
+      !PERSON_KIND.test(match[0]) && !NOT_SITE_NAME.test(match[1]!) && (/\s/.test(match[1]!) ? !plainWords(match[1]!) : branded(match[1]!)),
+  },
+  // 12-23: "We from MOED Pizza Ovens are looking for".
+  { re: new RegExp(`${STARTS}We (?:from|at) ${COMPANY},? (?:are|have|need|want)(?![\\p{L}])`, 'u'), sure: 'strict' },
+  // 12-23: "Grassfed (grsfd.ai) runs…": a name, its site in brackets, and what it does.
+  {
+    re: new RegExp(`${STARTS}${COMPANY} \\((?:https?:\\/\\/)?(?:www\\.)?[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.[a-z]{2,}\\/?\\) \\p{Ll}+s(?![\\p{L}])`, 'u'),
+    sure: 'strict',
+    check: (match) => !NOT_SITE_NAME.test(match[1]!),
   },
   // 12-21: "I'm Amer from IMPROVE FOR GLASS AND FACADE WORKS." (one plain word may be a place: "I'm Sarah from London").
   { re: new RegExp(`(?:I am|I['’]m|This is|[Mm]y name is) ${'\\p{Lu}\\p{Ll}+(?: \\p{Lu}\\p{Ll}+)?'} (?:from|at|with) (?:the )?${COMPANY}`, 'u'), sure: 'loose' },
@@ -358,7 +382,11 @@ const COMPANY_SAID: Rule[] = [
   // "About Shoperator" over "Shoperator turns…".
   { re: new RegExp(`(?:^|\\n)\\s*About ${COMPANY}\\s*\\n+\\s*\\1(?![\\p{L}])`, 'u'), sure: 'strict' },
   // "our existing … services marketplace, PickPro UAE, and…".
+  // 12-23: "our upcoming automotive brand, Form/One."
+  { re: new RegExp(`\\b[Oo]ur (?:[\\p{L}\\d-]+ ){0,6}(?:brand|company|startup|label|store|shop), (\\p{Lu}\\p{Ll}+\\/\\p{Lu}\\p{Ll}+)(?=[,.]|\\s|$)`, 'u'), sure: 'strict' },
   { re: new RegExp(`\\b[Oo]ur (?:[\\p{L}\\d-]+ ){0,6}${KIND}, ${COMPANY}(?=,| \\(| and\\b| [-–—]|\\.)`, 'u'), sure: 'strict' },
+  // 12-23: "my existing WordPress site for Natural Journey to Health, a natural health and wellness business".
+  { re: new RegExp(`\\b(?:site|website|store|app|brand|logo) for (?:the )?(${CO_WORD}(?: ${CO_WORD}){0,3} to ${CO_WORD}(?: ${CO_WORD}){0,2})(?=, (?:an?|the|our|my) )`, 'u'), sure: 'loose' },
   // "app for Colombianos Londres,", "images for SOUR ENERGY products", "identity for Heavy Music Index (HMI)".
   {
     re: new RegExp(
@@ -378,7 +406,7 @@ const COMPANY_SAID: Rule[] = [
   // "ModFX Media runs paid media…", "Machinery Hunters vende…", "Open Social (Enschede, the Netherlands) makes…".
   {
     re: new RegExp(
-      `${STARTS}${COMPANY}(?: \\([^)\\n]{1,60}\\))? (?:sells|builds|develops|helps|provides|offers|turns|connects|runs|operates|makes|manufactures|distributes|designs|creates|delivers|serves|supplies|supports|specializes|specialises|does|vende|ofrece|ayuda|fabrica|distribuye|desarrolla|construye)(?![\\p{L}])`,
+      `${STARTS}${COMPANY}(?: \\([^)\\n]{1,60}\\))? (?:sells|builds|develops|helps|provides|offers|turns|connects|runs|operates|makes|manufactures|distributes|designs|creates|delivers|serves|supplies|supports|specializes|specialises|does|sets up|automates|empowers|enables|vende|ofrece|ayuda|fabrica|distribuye|desarrolla|construye)(?![\\p{L}])`,
       'u',
     ),
     sure: 'loose',
@@ -434,7 +462,7 @@ const ABOUT_FIRST = new RegExp(
 const SHARED_SITE =
   /(?:^|\.)(?:upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|figma|notion|dropbox|apple|microsoft|medium|reddit|wikipedia|amazon|etsy|ebay|airtable|calendly|typeform|trello|slack|discord|t|wa|bit|tinyurl|patreon|behance|dribbble|pinterest|vimeo|canva|miro|openai|chatgpt|myshopify|wixsite|wordpress|blogspot|webflow|vercel|netlify)\.[a-z.]{2,6}$/i;
 const LINK =
-  /\bhttps?:\/\/[^\s<>"')\]]+|\bwww\.[^\s<>"')\]]+|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|ai|app|dev|tech|agency|studio|shop|store|us|uk|ca|au|de|fr|nl|eu)\b(?![@\w-])/gi;
+  /\bhttps?:\/\/[^\s<>"')\]]+|\bwww\.[^\s<>"')\]]+|(?<![\w@/-])(?<!\S\.)(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|ai|app|dev|tech|agency|studio|shop|store|us|uk|ca|au|de|fr|nl|eu)\b(?![@\w-])/gi;
 const squash = (text: string) => String(text ?? '').normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
 
 /** "https://www.Acme.co.uk/x" → ["acme.co.uk", "acme"]; null when it is no client's own site. */
@@ -456,7 +484,7 @@ function companyByLink(text: string): string | null {
       for (let start = 0; start < list.length; start += 1) {
         for (let count = 1; count <= 6 && start + count <= list.length; count += 1) {
           const phrase = list.slice(start, start + count).join(' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-          if (/[/@]|\w\.\w/.test(phrase) || !/^\p{Lu}/u.test(phrase)) continue;
+          if (/[/@]|\w\.\w|\s[-–—|]\s/.test(phrase) || !/^\p{Lu}/u.test(phrase)) continue;
           if (squash(phrase) === found[1] && !NOT_COMPANY.has(words(phrase)[0]!)) return phrase;
         }
       }
@@ -501,7 +529,9 @@ export function companyFromDescription(description: string | null | undefined): 
     const matches = check ? [...text.matchAll(new RegExp(re.source, `${re.flags}g`))] : [text.match(re)];
     for (const match of matches) {
       if (!match || (check && !check(match, text))) continue;
-      const name = withoutTools(tidyCompany(tidy ? tidy(match[1]!) : match[1]!));
+      const said = withoutTools(tidyCompany(tidy ? tidy(match[1]!) : match[1]!));
+      // 12-23: "redesign BlueBerryMarketing.co, our …": the name without its ending.
+      const name = /^\p{Lu}[\p{L}\d-]+\.(?:com|co|net|org)$/u.test(said) ? withoutTld(said) : said;
       // A phrase rule on the description's very first words: one plain word is a name there ("Pinwheel makes…").
       // 12-21: so is one the description writes again and again ("Ortholink connects families…").
       const how: Sure = sure === 'loose' && (match.index === 0 || writtenAgain(text, name)) ? 'start' : sure;
@@ -554,6 +584,8 @@ function surelyCompany(name: string, sure: 'strong' | 'team'): boolean {
   const list = words(name);
   if (!companyOk(name, 'loose') && !(sure === 'team' && list.length === 1 && companyOk(name, 'strict'))) return false;
   if (TITLE_GENERIC.has(list.at(-1)!) || TITLE_GENERIC.has(list[0]!) || plainWords(name)) return false;
+  // 12-23: "Test 24 Browser-Based Games", "Post-Promotion Recap Development", "Complete Turnkey Software Package": the task.
+  if (/^(?:test|testing|complete|turnkey|post-\p{L}+|pre-\p{L}+)$/u.test(list[0]!) || /-based\b/i.test(name) || /^(?:package|development)$/.test(list.at(-1)!)) return false;
   if (LEGAL_END.test(name) || (list.length >= 2 && ENDS_LIKE_COMPANY.test(name)) || (list.length === 1 && nameLike(name))) return true;
   return sure === 'team';
 }
@@ -571,7 +603,8 @@ function companyInTitles(titles: string[]): string | null {
   };
   const ending = new RegExp(`(?:\\s(?:[Ff]or|[Aa]t|@)\\s+|\\s[-–—|:]\\s+(?:[Ff]or\\s+)?|\\()["“]?${COMPANY}["”]?\\)?[.!]?\\s*$`, 'u');
   const legal = new RegExp(`(?<![\\p{L}\\d])((?:${CO_WORD} ){1,5}(?:Inc|LLC|Ltd|Limited|Corp|GmbH|PLC|LLP|SARL|SRL)\\.?)(?![\\p{L}])`, 'u');
-  const opening = new RegExp(`^["“]?(${CO_WORD})["”]?(?=\\s|$)`, 'u');
+  // 12-23: "FaceUp Software Website Development": the company word right after the brand is its name too.
+  const opening = new RegExp(`^["“]?(${CO_WORD}(?: (?:Software|Studios?|Labs?|Group|Solutions|Technologies|Health|Agency)(?= \\p{Lu}))?)["”]?(?=\\s|$)`, 'u');
   for (const title of titles) {
     const end = title.match(ending);
     if (end) add(end[1]!, 'strong');
@@ -580,7 +613,7 @@ function companyInTitles(titles: string[]): string | null {
     // "PimplePlan Social Media Growth", "SMEDTEC Med Dev Blog", "LisoVenture.com Website…": a brand opens it.
     // (A plain word that opens several titles is a topic as often: "Cannabis copywriter", "Recruiting Filipino users".)
     const start = title.match(opening);
-    if (start && nameLike(start[1]!) && !ASKS_A_WORKER.test(title.slice(start[0].length).split(/:|\s[-–—|]\s/)[0]!)) add(start[1]!, 'strong');
+    if (start && nameLike(start[1]!.split(' ')[0]!) && !ASKS_A_WORKER.test(title.slice(start[0].length).split(/:|\s[-–—|]\s/)[0]!)) add(start[1]!, 'strong');
   }
   return [...found].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
@@ -589,22 +622,29 @@ function companyInTitles(titles: string[]): string | null {
 const IN_REVIEW: Array<[RegExp, 'strong' | 'team']> = [
   [new RegExp(`(?:[Ww]ith|[Ff]or|[Tt]hank you,?|[Tt]hanks,?) (?:${NAME_RAW} (?:and|&) )?(?:the )?${COMPANY}(?= team\\b| crew\\b)`, 'gu'), 'team'],
   [new RegExp(`(?:[Ww]ith|[Ff]or|[Aa]t|[Tt]hank you,?|[Tt]hanks,?) (?:${NAME_RAW} (?:and|&) )?(?:the )?${COMPANY}(?=[\\s.,!;:)]|$)`, 'gu'), 'strong'],
-  [new RegExp(`(?:^|[.!?]\\s+)${COMPANY} (?:was|is|has been|were|are) (?:now live|an?|the|very|always|truly|such|great|amazing|excellent|wonderful|fantastic)\\b`, 'gmu'), 'strong'],
+  // 12-23: "Gabriela and Kala Agency are wonderful clients".
+  [new RegExp(`(?:^|[.!?]\\s+)(?:${NAME_RAW} (?:and|&) )?${COMPANY} (?:was|is|has been|were|are) (?:now live|an?|the|very|always|truly|such|great|amazing|excellent|wonderful|fantastic)\\b`, 'gmu'), 'strong'],
+  // 12-23: "work with Peter from AdeptPlus".
+  [new RegExp(`(?:[Ww]ith|[Ff]or|[Tt]hanks,?) ${NAME_RAW} (?:from|at|of) (?:the )?${COMPANY}(?=[\\s.,!;:)]|$)`, 'gu'), 'strong'],
+  // 12-23: "working with Jabali AI, and": not a field ("with Voice AI").
+  [new RegExp(`(?:[Ww]orking|[Ww]orked|[Ww]ork) (?:with|for) (?:the )?((?!(?:Generative|Gen|Conversational|Voice|Agentic|Applied|Open|Vertex|Azure|Google|Meta|Claude|Chat|Modern|New|Latest)\\b)${CO_WORD} AI)(?=[\\s.,!;:)]|$)`, 'gu'), 'team'],
   // "working together on the Colourdom brand identity", "across the Jiffi delivery team".
   [new RegExp(`\\bthe ${COMPANY} (?:\\p{Ll}+ )?(?:brand|team)\\b`, 'gu'), 'team'],
 ];
 /** In the client's own words about a freelancer, only "for"/"at" says whose company it is. */
 const IN_CLIENT_REVIEW = new RegExp(`(?:[Ff]or|[Aa]t) (?:the )?${COMPANY}(?=[\\s.,!;:)]|$)`, 'gu');
+/** 12-23: "developing the VECCRAM website". */
+const THE_SITE = new RegExp(`\\bthe ${COMPANY} (?:web ?site|site|app|platform|store|project)\\b`, 'gu');
 const DEPARTMENT = /^(?:marketing|sales|design|dev|development|support|engineering|product|tech|creative|content|social|leadership|management|operations|whole|entire|project)$/i;
 
 function companyInReviews(reviews: string, people: string[], clients = false): string | null {
   const found = new Map<string, number>();
   const persons = new Set(people.map((name) => name.toLowerCase().split(' ')[0]!));
-  for (const [re, sure] of clients ? ([[IN_CLIENT_REVIEW, 'strong']] as const) : IN_REVIEW) {
+  for (const [re, sure] of clients ? ([[IN_CLIENT_REVIEW, 'strong'], [THE_SITE, 'strong']] as const) : [...IN_REVIEW, [THE_SITE, 'strong'] as const]) {
     for (const match of reviews.matchAll(re)) {
       const name = withoutTools(tidyCompany(match[1]!));
       const list = words(name);
-      if (DEPARTMENT.test(name) || persons.has(list[0]!) || !surelyCompany(name, sure)) continue;
+      if (DEPARTMENT.test(name) || (persons.has(list[0]!) && list.at(-1) !== 'ai') || !surelyCompany(name, sure)) continue;
       found.set(name, (found.get(name) ?? 0) + 1);
     }
   }
@@ -617,7 +657,7 @@ export function companyFromHistory(history: string | null | undefined, people: s
   if (!text.trim()) return null;
   // The freelancers' words about the client first: from "To freelancer:" on, the client writes about the freelancer,
   // where only the client's own company is said with "for" or "at" ("closing sales for QX Immigration").
-  const reviews = text.replace(/To freelancer:?[\s\S]*?(?=\n\s*[A-Z][a-z]{2} \d{4}\s*[-–]|Billed:|\n\s*View more|$)/gi, '\n');
+  const reviews = text.replace(/To freelancer:?[\s\S]*?(?=\n\s*[A-Z][a-z]{2} \d{4}[^\S\n]*(?:[-–]|\r?\n)|Billed:|\n\s*View more|$)/gi, '\n');
   return companyInTitles(historyTitles(text)) ?? companyInReviews(reviews, people) ?? companyInReviews(text, people, true);
 }
 
@@ -638,6 +678,8 @@ const POSTER_SAID = [
   // 12-21: "I'm Greg Riley, a 69-year-old meditation teacher", "I'm Fawaz. I make…", "I'm Lynfurd, and I oversee…", "I'm Amer from…".
   new RegExp(`${STARTS}(?:I am|I['’]m) ${PERSON}(?=\\.\\s|, (?:an?|and I|the) | (?:from|at|with|and I)\\b)`, 'u'),
 ];
+/** 12-23: "Owner/Founder: Divyam Chopra." */
+const LEADER_LINE = new RegExp(`(?:^|[.!?\\n]\\s*)(?:(?:Owner|Founder|Co-?[Ff]ounder|CEO)(?:\\s*(?:\\/|&|and)\\s*)?){1,3}\\s*:\\s*${PERSON}(?=[.,;(]|\\s*(?:\\n|$))`, 'u');
 /** 12-21: "Reports to: Jasmine Fares and Dawoud Harb": the client's people. */
 const REPORTS_TO = new RegExp(`\\b[Rr]eports? to:?\\s+${PERSON}(?:,? (?:and|&) ${PERSON})?`, 'u');
 /** 12-21: "…visa mig hur den blir? Mvh Maria Lindgren": signed at the end of the last line. */
@@ -663,6 +705,8 @@ export function namesFromDescription(description: string | null | undefined): st
     const people = [reports[1], reports[2]].filter(ok);
     if (people.length) return people;
   }
+  const leader = text.match(LEADER_LINE);
+  if (leader && ok(leader[1])) return [leader[1]];
   const inline = text.trimEnd().match(SIGNED_INLINE);
   if (inline && ok(inline[1])) return [inline[1]];
   const lines = text.split('\n').map(clean).filter(Boolean).slice(-4);
@@ -737,8 +781,11 @@ export function readClient(input: ClientTexts): ClientRead {
   const company =
     realCompany(input.upworkCompany, input.title) ??
     companyFromDescription(input.description) ??
+    companyByLink(`${input.title}\n${input.description}`) ??
     companyInJobTitle(input.title) ??
-    companyFromHistory(history, names);
+    companyFromHistory(history, names) ??
+    // 12-23: "Tribooth Instagram Specialist" and "SEO for tribooth.co.uk" among the client's own past jobs.
+    companyByLink(historyTitles(history).join('\n'));
   const firstOf = (name: string) => name.toLowerCase().split(' ')[0]!;
   // "Working with Acme was great", "Thank you Dovetail Developments": the company, not a person.
   const companyWords = new Set(words(company ?? '').filter((word) => word.length >= 3));

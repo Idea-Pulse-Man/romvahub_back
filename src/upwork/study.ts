@@ -17,7 +17,7 @@
 import type { Prisma } from '../generated/prisma/client.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
-import { clientNames, domainOf, ownWebsite, squash, squashCompany } from './contact-text.js';
+import { clientNames, companyForms, domainOf, ownWebsite, squash, squashCompany } from './contact-text.js';
 import type { PeopleAnswer } from './questions.js';
 
 type JobRow = NonNullable<Awaited<ReturnType<typeof prisma.upworkJob.findUnique>>>;
@@ -129,7 +129,10 @@ export function missedFacts(job: StudyJob, answer: PeopleAnswer): { missed: stri
 
   const company = answer.client.company;
   const companyKey = squashCompany(company);
-  if (company && companyKey.length >= 3 && squashed.includes(squash(company)) && squashCompany(rules.clientCompany) !== companyKey) {
+  // 12-23: "NUADIRNA (نوادرنا) — HOUSE OF RARE PERFUMERY" is NUADIRNA: the AI's name with its tagline is no miss.
+  const ruleKey = squashCompany(rules.clientCompany);
+  const sameCompany = ruleKey === companyKey || (ruleKey.length >= 3 && companyForms(company).some((form) => squashCompany(form) === ruleKey));
+  if (company && companyKey.length >= 3 && squashed.includes(squash(company)) && !sameCompany) {
     miss('company', (words) => squashedAt(words, company));
   }
 

@@ -135,29 +135,154 @@ export const squashCompany = (text: string | null | undefined) =>
 /** Upwork's "Individual", what people write for "no company", and a platform a rule read as one ("an app for iPhone and Android", 12-21). */
 const NOT_A_COMPANY =
   /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?|iphone|ipad|ios|android|macos|mac|windows|linux|web|mobile|desktop)$/i;
-/** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company). */
+/** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company, "LLM" as rational.is's). */
 const SHORT_FORM =
-  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc)$/i;
+  /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html|css|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp|uiux|aeo|aov|apd|arpu|bom|cac|capex|opex|cctv|cdn|cissp|cpa|cpc|cpm|crud|dhcp|dmca|ebs|ec2|ehr|emr|eks|esg|f2p|fcm|fmcg|ftp|ga4|gtm|gfx|vfx|ghl|grc|hoa|hsa|hvac|isms|iso|jwt|ltv|mep|mlm|mls|moba|moq|msp|mvc|mvvm|obj|okrs?|ooh|orm|otp|p2p|p&l|pdpl|pkce|pmp|pos|ppe|ppo|pwa|qbo|rbac|rest|rfq|rpa|rpg|rtl|rtk|scada|sdr|bdr|sip|sku|sms|mms|soc ?2|ssr|stl|swot|tms|wms|usb|utm|uae|vat|gst|voip|wcag|wifi|wi-fi|sre|ats|aso|aem|ceo|cto|cfo|coo|cmo)$/i;
+/** Fields and technologies written like a brand, nobody's company (12-22: "DevOps"). */
+const TECH_WORD =
+  /^(?:(?:dev|devsec|sec|ml|llm|ai|fin|rev|data|git|sys|no)ops|(?:fin|ed|prop|health|med|insur|legal|mar|ad|ag|bio|clean|hr)tech|(?:java|type|coffee|app)script|(?:my|no|postgre|t-|pl\/)sql|postgres|graphql|mongodb|dynamodb|mariadb|sqlite|redis|kubernetes|fastapi|laravel|django|node\.?js|next\.?js|react\.?js|vue\.?js|three\.?js|langchain|langgraph|pytorch|tensorflow|opencv|webgl|webrtc|websockets?|oauth|json-?ld|restful|power ?bi|powerpoint|sharepoint|cloudfront|cloudformation|crewai|digitalocean|filemaker|flashlist|jetbrains|onesignal|posthog|powershell|roblox|servicenow|swiftui|syncfusion|tanstack|testflight|youtubers?|terraform|openapi|tailwind(?: ?css)?|jquery|nestjs|vite|numpy|scikit-?learn|labview|matlab|plc|zbrush|cinema ?4d|indesign|lightroom|autocad|sketchup|solidworks|appsheet|github|gitlab|chatgpt|e-?learning|e-?books?|e-?commerce|phd|mba|paas|iaas)$/i;
+/** Tools and sites a post works with, never the client (12-22: "ManyChat"): as `squash` writes them. Only names no small company shares. */
+export const TOOL_NAMES = new Set(
+  `manychat chatfuel botpress voiceflow dialogflow landbot tidio zendesk freshdesk freshworks gorgias helpscout livechat tawkto callrail
+  ringcentral aircall dialpad twilio vonage sendgrid mailgun mailchimp mailerlite omnisend getresponse sendinblue brevo constantcontact
+  leadpages unbounce instapage systemeio samcart thrivecart surecart memberpress learndash buddyboss learnpress lifterlms tutorlms
+  wpbakery beaverbuilder crocoblock jetengine wordpress woocommerce elementor clickfunnels gohighlevel hubspot klaviyo activecampaign
+  convertkit rankmath surferseo screamingfrog semrush ahrefs similarweb googleads googleanalytics googletagmanager googlesheets bigquery
+  powerapps powerautomate glideapps flutterflow outsystems uipath integromat zapier pabbly phantombuster zoominfo salesloft smartlead
+  lemlist heyreach elevenlabs heygen synthesia midjourney stablediffusion comfyui runwayml capcut davinciresolve aftereffects premierepro
+  coreldraw archicad unrealengine quickbooks freshbooks netsuite servicetitan housecallpro buildertrend bamboohr docusign pandadoc calendly
+  typeform jotform surveymonkey metamask doordash ubereats airbnb tripadvisor trustpilot linktree onlyfans pinterest snapchat soundcloud
+  tiktok youtube whatsapp linkedin cloudflare godaddy lookerstudio googlemerchantcenter merchantcenter gorilladesk veracore shipwise
+  securitybridge`.split(/\s+/),
+);
+/**
+ * Famous companies and products (2026-12-22: a Unity job of Salim's, $0 spent, showed the company "Unity" and
+ * unity.com). A post works with them, they never post it: no company, no website, no one's employer to search at.
+ * As `squash` writes them, whole names only ("Unity Wellness" stays); no everyday word a small company may be named.
+ */
+const FAMOUS = new Set(
+  `unity unity3d unityengine unitytechnologies unreal unrealengine epicgames godot godotengine roblox robloxcorporation steam valve
+  nintendo playstation xbox sony ubisoft electronicarts eagames activision blizzard riotgames rockstargames fortnite minecraft mojang
+  google alphabet youtube android apple microsoft azure amazon amazonwebservices aws meta metaplatforms facebook instagram whatsapp tiktok bytedance
+  snapchat snapinc twitter xcorp linkedin pinterest reddit discord telegram slack zoom skype dropbox spotify netflix disney waltdisney hulu
+  hbo twitch openai anthropic deepmind googledeepmind perplexity perplexityai huggingface mistralai nvidia intel amd qualcomm samsung
+  huawei xiaomi lenovo dell hewlettpackard ibm oracle sap salesforce adobe autodesk vmware cisco servicenow workday snowflake databricks palantir
+  shopify wix squarespace webflow godaddy cloudflare vercel netlify github gitlab atlassian figma canva notion airtable stripe paypal
+  klarna mastercard americanexpress squareinc revolut coinbase binance kraken robinhood jpmorgan jpmorganchase goldmansachs morganstanley
+  wellsfargo bankofamerica citibank citigroup hsbc barclays blackrock tesla spacex toyota honda bmw mercedes mercedesbenz volkswagen
+  audi porsche ferrari hyundai nissan generalmotors uber lyft airbnb bookingcom expedia tripadvisor doordash ubereats instacart walmart costco
+  homedepot ikea ebay etsy alibaba aliexpress temu shein nike adidas gucci louisvuitton loreal sephora cocacola pepsi pepsico
+  nestle unilever proctergamble mcdonalds starbucks kfc burgerking siemens bosch philips generalelectric boeing airbus lockheedmartin
+  deloitte pwc kpmg ernstyoung accenture mckinsey mckinseycompany infosys wipro cognizant capgemini tataconsultancyservices verizon
+  tmobile vodafone comcast fedex dhl pfizer novartis astrazeneca johnsonjohnson bloomberg reuters nytimes newyorktimes washingtonpost
+  forbes wikipedia harvard harvarduniversity stanford stanforduniversity upwork fiverr freelancercom toptal udemy coursera nasa fifa nfl nba`.split(/\s+/),
+);
+/** Their sites that are not "<name>.com". */
+const FAMOUS_HOSTS = new Set(
+  `unity3d.com ea.com hp.com hpe.com aboutamazon.com squareup.com booking.com ge.com gm.com ey.com pwc.com
+  tcs.com jnj.com pg.com t-mobile.com coca-cola.com godotengine.org huggingface.co mistral.ai notion.so perplexity.ai
+  harvard.edu stanford.edu nasa.gov thewaltdisneycompany.com snap.com n8n.io make.com`.split(/\s+/),
+);
+/**
+ * A company saved before the rules knew better ("Unity", "ManyChat"): never shown, and no reason to keep the
+ * right one out. "Individual" is the user's own "no company" (Client card) and stays.
+ */
+export const wrongCompany = (company: string | null | undefined, title?: string | null): boolean =>
+  Boolean(company?.trim()) && company !== 'Individual' && !realCompany(company, title);
+
+/** "Unity", "Unity Technologies Inc.": a famous company's or product's own name. */
+export const isFamous = (company: string | null | undefined): boolean => FAMOUS.has(squashCompany(company));
+
+/** A famous company's or a tool's own site: "unity.com", "assetstore.unity.com", "manychat.com". */
+export function isFamousHost(domain: string | null | undefined): boolean {
+  const host = domainOf(domain);
+  if (!host) return false;
+  const root = rootDomain(host);
+  if (FAMOUS_HOSTS.has(root)) return true;
+  return root.endsWith('.com') && (FAMOUS.has(domainName(root)) || TOOL_NAMES.has(domainName(root)));
+}
+
+/**
+ * A contact found before 2026-12-22 (or by an AI) for a famous company: the company, its site and its details go,
+ * and so does an email there: they are never this client's. One typed in by hand stays as it is, and so does a
+ * person's own email at a famous employer (Nasir Raza at barclays.com, 12-09), found with no such company here.
+ */
+export function withoutFamous(contact: UpworkContact): UpworkContact {
+  if (contact.mode === 'manual') return contact;
+  const at = (email: string) => isFamousHost(email.split('@')[1]);
+  if (!isFamous(contact.company) && !isFamousHost(contact.website)) return contact;
+  const phone = contact.companyPhone;
+  const out: UpworkContact = {
+    ...contact,
+    email: contact.email && at(contact.email) ? null : contact.email,
+    company: null,
+    website: null,
+    companyEmail: null,
+    companyPhone: null,
+    companyLinkedin: null,
+    phone: phone && samePhone(contact.phone, phone) ? null : contact.phone,
+  };
+  out.emails = (contact.emails ?? []).filter((email) => !at(email) && email !== contact.companyEmail);
+  out.phones = (contact.phones ?? []).filter((one) => !phone || !samePhone(one, phone));
+  return out;
+}
+
 /** Upwork's company size, not a name: "Small company (2-9 people)", "Mid-sized company", "Large company", "Enterprise". */
 const COMPANY_SIZE =
   /^(?:an? )?(?:(?:very )?(?:small|mid-?sized?|medium(?:-sized)?|large|big|tiny)(?: (?:company|business|team|firm|agency|organi[sz]ation))?|enterprise|startup|start-up|smb|sme)(?:\s*\(.*\))?$/i;
 /** A head count, not a name: "2 people" (betaU's Upwork API watch writes a size so), "2-9 people", "10-99 employees", "1,000+ people". */
 const HEADCOUNT = /^\d[\d,]*(?:\s*[-–]\s*\d[\d,]*)?\+?\s*(?:people|persons?|employees|staff|members)$/i;
+/** What a piece of work is, as the last word of "Backend Development", "Trading Software", "Web Design Services". */
+const WORK = new Set(
+  `development design marketing engineering programming testing software photography videography production editing management
+  security analytics learning media advertising localization proofreading transcription accounting bookkeeping recruiting automation integration research writing translation support services agency team devops
+  engineer engineers developer developers designer designers`.split(/\s+/),
+);
+/** What the work is about. A name with any other word in it ("Dovetail", "Webi", "LLC") stays a company's. */
+const WORK_FIELD = new Set(
+  `backend frontend fullstack back front end full stack web website mobile app apps application software game games desktop platform
+  product api cloud data database ai ml machine deep digital online social media content brand branding graphic visual ui ux logo print
+  packaging white label paid marketplace prototype creative healthcare it information native cross game story smart contract landing page
+  pages interior exterior architectural industrial mechanical electrical video audio music photo motion 3d 2d email seo search
+  affiliate influencer performance growth marketing sales business lead customer technical custom ecommerce commerce e shopify
+  wordpress laravel php python react node javascript java ios android embedded firmware blockchain crypto trading fashion travel food
+  devops aws azure gcp senior junior lead
+  real estate wedding event portrait cyber network system project community and`.split(/\s+/),
+);
+/** "Backend Development" (12-22, out of a past job "… Laravel Developer for Backend Development"): only words of work, nobody's name. */
+const kindOfWork = (name: string) => {
+  const list = name.toLowerCase().split(/[\s/&-]+/).filter(Boolean);
+  return WORK.has(list.at(-1) ?? '') && list.every((word) => WORK.has(word) || WORK_FIELD.has(word));
+};
+/** Trades and endings that may close a company's name, but not one with nothing else in it ("Healthcare IT Solutions"). */
+const TRADE = new Set(
+  `solutions systems technology technologies health medical scientific financial finance legal insurance education construction energy
+  fitness wellness beauty films events networks office logistics manufacturing recreation art studio studios direction all in one powered
+  weekly daily monthly segmented information cleaning landscaping plumbing roofing need new`.split(/\s+/),
+);
+/** Only everyday words of work and trade, no word of its own: too little to be a company when read out of a past job's title. */
+export const plainWords = (name: string): boolean =>
+  name
+    .toLowerCase()
+    .split(/[\s/&-]+/)
+    .filter(Boolean)
+    .every((word) => WORK.has(word) || WORK_FIELD.has(word) || TRADE.has(word) || LEGAL_FORM.test(word));
 /** Words of a task, not of a company's name ("Compact Wearable Product Prototype"). */
 const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|engineer|freelancer|expert|redesign|fix|help|build|setup)\b/i;
 
 /**
  * The client's company, or null when it is none: Upwork's "Individual", a
- * placeholder, the job's title, or a part of the title that reads as a task
+ * placeholder, a kind of work, the job's title, or a part of the title that reads as a task
  * ("Consumer Electronics Engineer Needed — Compact Wearable Product Prototype").
  * A betaU rule or an AI may take those for a company.
  */
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
   const bare = name.replace(/[.!]+$/, '');
-  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare)) return null;
+  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || TECH_WORD.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
   const key = squashCompany(name);
-  if (key.length < 2) return null;
+  // "Pty Ltd", "LLC": a legal form alone.
+  if (key.length < 2 || TOOL_NAMES.has(key) || FAMOUS.has(key) || bare.split(/\s+/).every((word) => LEGAL_FORM.test(word))) return null;
   if (title) {
     if (squash(title) === key) return null;
     const parts = title.split(/\s+[—–-]\s+|\s*[:|()]\s*/).map(squash);
@@ -235,7 +360,7 @@ export function namedLike(domain: string | null | undefined, company: string | n
 
 /** Mail anyone can open: an email there is the person's own, not a company's. */
 export const FREE_MAIL =
-  /^(?:gmail|googlemail|yahoo|ymail|rocketmail|outlook|hotmail|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|yandex|zoho|qq|163|126|web|t-online|orange|free|libero|seznam|wp|o2|btinternet|comcast|verizon|att|sbcglobal)\./i;
+  /^(?:gmail|googlemail|yahoo|ymail|rocketmail|outlook|hotmail|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|yandex|zoho|qq|163|126|web|t-online|orange|free|libero|seznam|wp|o2|btinternet|comcast|verizon|att|sbcglobal)\.|^(?:murena\.io|e\.email)$/i;
 
 /** What tells whose company an email is at: the person's company (and the job's), their websites, their name, the page it was found on. */
 export interface EmailContext {
@@ -254,7 +379,7 @@ export interface EmailContext {
  */
 export function otherCompanyEmail(email: string | null | undefined, at: EmailContext): boolean {
   const host = domainOf((email ?? '').split('@')[1] ?? '');
-  if (!host || FREE_MAIL.test(host) || isSharedHost(host)) return false;
+  if (!host || FREE_MAIL.test(host) || SHARED_HOSTS.test(host)) return false;
   const companies = (at.companies ?? []).filter((c): c is string => Boolean(c && realCompany(c)));
   const domains = (at.domains ?? []).map((d) => domainOf(d ?? '')).filter((d): d is string => Boolean(d));
   if (!companies.length && !domains.length) return false;
@@ -302,7 +427,8 @@ export function rootDomain(domain: string): string {
 const SHARED_HOSTS =
   /(^|\.)(upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|bitbucket|figma|notion|dropbox|apple|microsoft|live|office|sharepoint|medium|reddit|wikipedia|amazon|amazonaws|ebay|etsy|airtable|calendly|typeform|trello|slack|discord|telegram|t|whatsapp|wa|bit|tinyurl|drive|gmail|yahoo|outlook|hotmail|icloud|proton|protonmail|aol|fiverr|freelancer|behance|dribbble|pinterest|vimeo|crunchbase|glassdoor|indeed|stackoverflow|npmjs|vercel|netlify|herokuapp|webflow|wixsite|myshopify|wordpress|blogspot|canva|miro|muse|openai|anthropic|chatgpt|claude)\.(com|org|net|io|co|be|gl|me|ly|app|ai|so|us|do|gg|site|dev)$/i;
 
-export const isSharedHost = (domain: string) => SHARED_HOSTS.test(domain);
+/** Never one client's own website: a place many share, or a famous company's or a tool's site (12-22). */
+export const isSharedHost = (domain: string) => SHARED_HOSTS.test(domain) || isFamousHost(domain);
 
 /** Written before a link: it is the client's own website. What follows it, up to the link, has to agree. */
 const OWN_BEFORE =

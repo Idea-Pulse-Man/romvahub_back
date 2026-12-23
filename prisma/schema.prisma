@@ -200,12 +200,14 @@ model User {
   upworkMailQueue       UpworkMailQueue[]
   /// Every search this user ran and the credits it cost (the admin's Activity page, `upwork/activity.ts`).
   upworkActivity        UpworkActivity[]
+  /// The lines of this user's betaU logs, kept 30 days (`upwork/betau-logs.ts`).
+  upworkBetauLogs       UpworkBetauLog[]
 
   @@map("users")
 }
 
 /// A mailbox an Upwork user sends proposals from (2026-12-17, PLAN.md §1 part D): an app password (SMTP:
-/// Gmail, Yahoo, iCloud, Zoho or another server) or Outlook (the Microsoft sign-in, Mail.Send). The
+/// Gmail, Yahoo, iCloud, Zoho, Murena or another server) or Outlook (the Microsoft sign-in, Mail.Send). The
 /// password or refresh token is encrypted (`crypto/secret-box.ts`).
 model UpworkMailbox {
   id               String           @id @default(uuid()) @db.Uuid
@@ -214,7 +216,7 @@ model UpworkMailbox {
   /// `smtp` (an app password), `outlook` (Microsoft Graph) or `browser` (betaU sends from the mail signed in in the
   /// browser, phase 3: no secret).
   kind             String
-  /// gmail, yahoo, icloud, zoho, other (smtp); outlook; or, for `browser`, gmail, outlook (outlook.live.com) or
+  /// gmail, yahoo, icloud, zoho, murena, other (smtp); outlook; or, for `browser`, gmail, outlook (outlook.live.com) or
   /// office (Outlook for work or school, outlook.office.com).
   provider         String
   address          String
@@ -290,7 +292,7 @@ model UpworkMailSent {
   /// Inbox first (PLAN.md §6): the proposal went as a plain letter while the job has a designed email; the
   /// follow-up carries the designed one.
   heldDesign    Boolean        @default(false)
-  /// `proposal` (Apply) or `followup` (Follow up, 2026-12-20).
+  /// `proposal` (Apply), `followup` (Follow up, 2026-12-20) or `reply` (a Reply or a draft sent on Upwork → Mail, §12: no job).
   kind          String         @default("proposal")
   /// Who bid, as the email went out (2026-12-20): a follow-up goes out as the same bidder, from the same mailbox.
   bidderName    String?
@@ -350,7 +352,7 @@ model UpworkMailAi {
   id        String   @id @db.Uuid
   userId    String   @db.Uuid
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  /// brand | block | compose | design
+  /// brand | block | compose | design | reply
   purpose   String
   /// waiting | working | done | failed
   status    String   @default("working")
@@ -954,6 +956,31 @@ model UpworkActivity {
   @@map("upwork_activity")
 }
 
+/// A line of betaU's own log (betaU 3.1.0+, 2026-12-22), kept 30 days; only the Super Admin downloads them.
+model UpworkBetauLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The token it came with (no relation).
+  tokenId   String?  @db.Uuid
+  /// The browser (betaU makes an id once) and the line's number there: a batch sent twice is kept once.
+  install   String   @db.Uuid
+  n         Int
+  version   String?
+  /// When it happened, by that computer's clock.
+  at        DateTime
+  /// info, ai, saved, error or mail.
+  kind      String
+  text      String
+  url       String?
+  createdAt DateTime @default(now())
+
+  @@unique([install, n])
+  @@index([userId, at])
+  @@index([createdAt])
+  @@map("upwork_betau_logs")
+}
+
 /// How often an Upwork method ran on an API key in a month (My profile → Keys: "used by"),
 /// and what a key's monthly cap counts. One row per key, user, method and month.
 model UpworkKeyUse {
@@ -1102,6 +1129,9 @@ model UpworkUserSettings {
   /// The user's custom system prompts of the four proposal steps ({ "1": "…" }); a step missing: the
   /// default system prompt (an Upwork Admin's, else romva's built-in). An admin's change never touches these.
   proposalPrompts     Json?
+  /// Cards 1–3 may run on the default system prompts (2026-12-22: upwork@romva.space only). Off: the user fills
+  /// in their own before the first run.
+  proposalDefaults    Boolean      @default(false)
   /// The bidders used on proposals, newest first: [{ name, country, at }]. The first is the profile's last one.
   proposalBidders     Json?
   /// Proposal emails (US cold-email style, 2026-12-17): the sender's postal address and the "no more emails" line

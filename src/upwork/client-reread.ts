@@ -9,6 +9,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { newerRules } from './client-read.js';
+import { wrongCompany } from './contact-text.js';
 import { readClient, RULES_VERSION } from './client-rules.js';
 import { companyReread, linkJob } from './clients.js';
 
@@ -58,16 +59,71 @@ export async function rereadJobs(limit = BATCH): Promise<number> {
   return rows.length;
 }
 
+/**
+ * Once at each start (2026-12-22, Salim's "Unity"): a job whose saved company is none by today's rules gets the
+ * one its own texts name (title, description, reviews), else the one its client has from another job. Only
+ * romva's own data: no AI, nothing asked of Upwork. Nothing better known: the job stays as it is (the wrong
+ * company is never shown). How many got one.
+ */
+export async function healCompanies(): Promise<number> {
+  let cursor: string | null = null;
+  let healed = 0;
+  for (;;) {
+    const page: { id: string; title: string; clientCompany: string | null }[] = await prisma.upworkJob.findMany({
+      where: { clientCompany: { not: null } },
+      select: { id: true, title: true, clientCompany: true },
+      orderBy: { id: 'asc' },
+      take: 500,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    for (const { id, title, clientCompany } of page) {
+      if (!wrongCompany(clientCompany, title)) continue;
+      try {
+        const row = await prisma.upworkJob.findUnique({ where: { id } });
+        if (!row || row.clientCompany !== clientCompany) continue;
+        const read = readClient({
+          title: row.title,
+          description: row.description,
+          history: row.clientHistory,
+          reviewsText: row.clientReviewText,
+          freelancerReviews: row.freelancerReviewText,
+        });
+        if (read.clientCompany) {
+          // Only while it is as it was read: one typed meanwhile wins. Kept as the rules' own answer, for newer rules.
+          await prisma.upworkJob.updateMany({
+            where: { id, clientCompany },
+            data: { clientCompany: read.clientCompany, rulesFacts: { ...((row.rulesFacts ?? {}) as Prisma.InputJsonObject), clientCompany: read.clientCompany } },
+          });
+        }
+        const linked = await linkJob((await prisma.upworkJob.findUnique({ where: { id } })) ?? row);
+        if (!wrongCompany(linked.clientCompany, linked.title)) healed += 1;
+      } catch (err) {
+        logger.warn({ err, jobId: id }, 'Upwork: a wrong company was not read again');
+      }
+    }
+    if (page.length < 500) return healed;
+    cursor = page[page.length - 1]!.id;
+  }
+}
+
 /** In the background from the server's start: a batch every 10 seconds while there are jobs to read. */
 export function startClientReread(): void {
   let running = false;
   let idleUntil = 0;
+  let toHeal = true;
   const tick = async () => {
     if (running || Date.now() < idleUntil) return;
     running = true;
     try {
       const count = await rereadJobs();
-      if (count < BATCH) idleUntil = Date.now() + IDLE_MS;
+      if (count < BATCH) {
+        if (toHeal) {
+          toHeal = false;
+          const healed = await healCompanies();
+          if (healed) logger.info({ healed }, 'Upwork: wrong companies replaced from the jobs’ own texts');
+        }
+        idleUntil = Date.now() + IDLE_MS;
+      }
     } catch (err) {
       logger.warn({ err }, 'Upwork: old jobs were not read again by the rules');
       idleUntil = Date.now() + 60_000;

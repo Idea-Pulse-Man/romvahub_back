@@ -84,6 +84,27 @@ describe('website look, the cleaner, colors and designs', () => {
     expect(html).toContain('Plan and milestones');
     expect(html).toContain('>$3,500</span>');
     expect(html.match(/Alex Smith<\/p>/g)).toHaveLength(1);
+    // 2026-12-22: no long "How I'd build it": a card per topic, steps, and the time and price with the figure big.
+    const long = [
+      'Hi Guillaume,',
+      'I would move the dashboard.',
+      "For authentication, I'd use Entra ID.",
+      'Security would include encrypted transfers.',
+      "I'd start by reviewing the dashboard. Then I'd move one workflow.",
+      'Estimated delivery is 5–7 weeks, with 2–3 integrations.',
+      'The project cost is $7,000–$9,500 USD.',
+      'Hosting should be around $60–$200/month. Maintenance would be $250/month.',
+      "I'm available 30 hours a week.",
+      'Could we have a call about the first milestone?',
+    ].join('\n\n');
+    expect(splitLetter(long).sections.map((one) => [one.kind, one.paragraphs.length])).toEqual([['approach', 2], ['plan', 1], ['terms', 4], ['next', 1]]);
+    // The work is the first section wherever the letter has it, also when it is only the work cards (2026-12-22).
+    expect(splitLetter(letter.replace('I previously worked on On My Way.', "I'd reuse the API.")).sections.map((one) => one.kind)).toEqual(['work', 'approach', 'plan', 'next']);
+    const cards = fillStyle(BUILTIN_STYLES.find((style) => style.key === 'web-landing')!.html, { ...PARTS, letter: long });
+    expect(/<h2[^>]*>([^<]*)</.exec(cards)?.[1]).toBe('Work');
+    for (const title of ['Authentication', 'Security', 'Timeline, price and availability', 'Running costs', 'Plan']) expect(cards).toMatch(new RegExp(`<h[23][^>]*>${title}</h`));
+    for (const figure of ['5–7 weeks', '$7,000–$9,500 USD', '$60–$200/month', '30 hours a week']) expect(cards).toContain(`>${figure}</div>`);
+    expect(cards).toContain('Then I&#39;d move one workflow.');
     const picture = await heroPicture('123456-654321.jpg');
     expect(picture?.subarray(0, 2).toString('hex')).toBe('ffd8');
   });

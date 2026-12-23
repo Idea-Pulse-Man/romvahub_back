@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
-import { rereadJobs } from '../src/upwork/client-reread.js';
+import { healCompanies, rereadJobs } from '../src/upwork/client-reread.js';
 import { RULES_VERSION } from '../src/upwork/client-rules.js';
 import { checkPage, pageHooks } from '../src/upwork/page-check.js';
 import { createUser, type TestUser } from './helpers.js';
@@ -73,6 +73,25 @@ describe('betaU 2.6.0: the client read on romva', () => {
     expect(await after(old.id)).toMatchObject({ clientCompany: 'THS Concepts Ltd', rulesVersion: RULES_VERSION });
     expect(await after(byRules.id)).toMatchObject({ clientCompany: 'AFK Algo', rulesVersion: RULES_VERSION });
     expect(await after(byAi.id)).toMatchObject({ clientCompany: 'AFK Trading', rulesVersion: RULES_VERSION });
+  });
+});
+
+describe('a wrong company saved before ("Unity", 2026-12-22)', () => {
+  it('is replaced from the job’s own text, or from the client’s other job, and never keeps the right one out', async () => {
+    const user = await upworkUser();
+    const add = (upworkId: string, data: Record<string, unknown> = {}) =>
+      prisma.upworkJob.create({ data: { upworkId, url: `https://www.upwork.com/jobs/${upworkId}`, title: 'Unity developer', description: 'Build a game in Unity.', clientCompany: 'Unity', rulesVersion: RULES_VERSION, ...data } });
+    const client = await prisma.upworkClient.create({ data: { company: 'Haddad Games', keys: [] } });
+    const own = await add(job().upworkId, { description: 'I run Fieldbook, a home services platform in Dallas. We need a Unity app.' });
+    const shared = await add(job().upworkId, { clientId: client.id });
+    const none = await add(job().upworkId);
+    const emptied = await add(job().upworkId, { clientCompany: 'Individual', description: 'I run Fieldbook, a home services platform in Dallas.' });
+    expect(await healCompanies()).toBe(2);
+    const company = async (id: string) => (await prisma.upworkJob.findUniqueOrThrow({ where: { id } })).clientCompany;
+    expect([await company(own.id), await company(shared.id), await company(none.id), await company(emptied.id)]).toEqual(['Fieldbook', 'Haddad Games', 'Unity', 'Individual']);
+    // Saved again with the company known now: it takes the wrong one's place.
+    await user.agent.post('/api/upwork/jobs').set('x-betau-version', '2.6.0').send({ jobs: [job({ upworkId: none.upworkId, clientCompany: 'Salim Studios' })] }).expect(200);
+    expect(await company(none.id)).toBe('Salim Studios');
   });
 });
 

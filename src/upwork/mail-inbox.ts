@@ -317,7 +317,7 @@ export async function noteUnsubscribe(claim: UnsubscribeClaim): Promise<boolean>
 // ------------------------------------------------------------------ domain check
 
 const FREE_MAIL =
-  /^(gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|icloud|me|mac|aol|zoho|zohomail|proton|protonmail|pm|gmx|yandex|mail|fastmail)\.[a-z.]+$/i;
+  /^((gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|icloud|me|mac|aol|zoho|zohomail|proton|protonmail|pm|gmx|yandex|mail|fastmail)\.[a-z.]+|murena\.io|e\.email)$/i;
 
 const DKIM_SELECTORS = ['google', 'selector1', 'selector2', 'default', 'k1', 'k2', 's1', 's2', 'dkim', 'mail', 'smtp', 'zoho', 'zmail', 'mxvault', 'fm1', 'protonmail', 'mailo'];
 

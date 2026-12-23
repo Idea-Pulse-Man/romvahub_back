@@ -3,7 +3,9 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
 import { providers } from '../src/ai/web-search/index.js';
-import { EMPTY_CONTACT, companyByDomain, companyInTitle, goodEmail, goodPhone, linkedinUrl, linkText, ownWebsite, plainSentence, readPage, realCompany, splitTitle } from '../src/upwork/contact-text.js';
+import { EMPTY_CONTACT, companyByDomain, companyInTitle, goodEmail, goodPhone, isSharedHost, linkedinUrl, linkText, ownWebsite, plainSentence, readPage, realCompany, splitTitle, withoutFamous } from '../src/upwork/contact-text.js';
+import { addPeople, peopleOf } from '../src/upwork/people.js';
+import { parseLinkedinAnswer } from '../src/upwork/questions.js';
 import { icypeasWait, markdownToHtml, prospeoPace, signalhireWait, web } from '../src/upwork/contact-sources.js';
 import { signalhireAddress } from '../src/upwork/signalhire-callback.js';
 import { nearness, sizeClass, startContact, type StartContactInput } from '../src/upwork/contact.service.js';
@@ -47,6 +49,34 @@ describe('reading the description', () => {
     for (const size of ['2 people', '2-9 people', '10 - 99 employees', '1,000+ people', '1 person']) {
       expect(realCompany(size)).toBeNull();
     }
+    // Nor a short form (12-22: "CAD", then "LLM" with the website rational.is).
+    for (const word of ['CAD', 'LLM', 'LLMs', 'AI', 'AI/ML', 'RAG']) expect(realCompany(word)).toBeNull();
+    expect(realCompany('LLM Labs')).toBe('LLM Labs');
+    // Nor a kind of work (12-22: "Backend Development", from a past job's title).
+    for (const work of ['Backend Development', 'Full-Stack Development', 'Trading Software', 'Web Design Services', 'DevOps', 'DevOps Engineer', 'TypeScript', 'PostgreSQL', 'FinTech', 'ManyChat', 'VoIP', 'Pty Ltd', 'White-Label Agency']) expect(realCompany(work)).toBeNull();
+    for (const name of ['Dovetail Development', 'Backend Development LLC', 'OnIndus', 'DevOps Labs', 'Bright Digital Marketing']) expect(realCompany(name)).toBe(name);
+    // Nor a famous company the job works with (12-22: "Unity" and unity.com on Salim's job).
+    for (const name of ['Unity', 'Unity Technologies', 'Shopify', 'Google LLC']) expect(realCompany(name), name).toBeNull();
+    for (const name of ['Unity Wellness', 'Appleton Homes']) expect(realCompany(name)).toBe(name);
+    for (const site of ['unity.com', 'assetstore.unity.com', 'manychat.com', 'huggingface.co']) expect(isSharedHost(site), site).toBe(true);
+    for (const site of ['unitywellness.com', 'unity.de', 'decodingmoneyserenity.com']) expect(isSharedHost(site), site).toBe(false);
+    expect(ownWebsite('We are building a game. Our website: https://unity.com/games', 'Unity')).toBeNull();
+    const answer = parseLinkedinAnswer(
+      JSON.stringify({
+        poster_name: 'Salim',
+        company: { name: 'Unity', website: 'https://unity.com', email: { value: 'press@unity.com', source: 'https://unity.com/contact' } },
+        people: [
+          { name: 'Matt Bromberg', role: 'ceo', title: 'CEO', company: 'Unity', reason: 'CEO of Unity', match: 'strong', source: 'https://unity.com/about' },
+          { name: 'Salim Haddad', role: 'other', title: 'Studio lead', company: 'Haddad Games', reason: 'Same name', match: 'strong', source: 'https://haddad.example/about' },
+        ],
+      }),
+    )!;
+    expect(answer.client).toMatchObject({ posterName: 'Salim', company: null, website: null, companyEmail: null });
+    expect(peopleOf(addPeople([], answer.people, 'Gemini')).map((person) => person.name)).toEqual(['Salim Haddad']);
+    // One saved before, without a new search; typed by hand stays.
+    const old = { ...EMPTY_CONTACT, company: 'Unity', website: 'https://unity.com', companyEmail: 'press@unity.com', email: 'salim@haddad.example', emails: ['salim@haddad.example', 'press@unity.com'] };
+    expect(withoutFamous(old)).toMatchObject({ company: null, website: null, companyEmail: null, email: 'salim@haddad.example', emails: ['salim@haddad.example'] });
+    expect(withoutFamous({ ...old, mode: 'manual' }).company).toBe('Unity');
     expect(realCompany('2 People Media')).toBe('2 People Media');
     expect(realCompany('Small Batch Coffee')).toBe('Small Batch Coffee');
     expect(realCompany('Large Media Group LLC')).toBe('Large Media Group LLC');

@@ -1,0 +1,173 @@
+/**
+ * PLAN.md §12: Upwork → Mail shows and changes the folders of the user's own password mailboxes. No real mail
+ * server: `folderCalls.open` hands in a small mailbox kept in memory, `mailSenders` is faked.
+ */
+import { Readable } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { prisma } from '../src/prisma.js';
+import { closeMailFolders, folderCalls, headerOf, keepSentCopy, partsOf, wordsOf, type ImapClient } from '../src/upwork/mail-folders.js';
+import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { createUser, type TestUser } from './helpers.js';
+
+interface FakeMail {
+  uid: number;
+  flags: Set<string>;
+  from: string;
+  subject: string;
+  text: string;
+  messageId: string;
+}
+
+/** Gmail-like folders, one plain email each. */
+class FakeBox {
+  boxes: Record<string, FakeMail[]> = { INBOX: [], '[Gmail]/Spam': [], '[Gmail]/Sent Mail': [], '[Gmail]/Trash': [] };
+  usable = true;
+  capabilities = new Map<string, boolean>();
+  mailbox: { exists: number; uidValidity: bigint } | false = false;
+  private open = 'INBOX';
+  private next = 100;
+
+  put(path: string, mail: Partial<FakeMail>) {
+    const uid = this.next++;
+    this.boxes[path]!.push({ uid, flags: new Set(), from: 'danny@acme.com', subject: 'Re: Your dashboard', text: 'Can we talk tomorrow?', messageId: `<in${uid}@acme.com>`, ...mail });
+    return uid;
+  }
+  private get now() {
+    return this.boxes[this.open]!;
+  }
+  private view = (mail: FakeMail) => ({
+    uid: mail.uid,
+    flags: mail.flags,
+    internalDate: new Date(1_790_000_000_000 + mail.uid * 60_000),
+    envelope: { from: [{ name: 'Danny Ross', address: mail.from }], to: [{ address: 'alex@gmail.com' }], subject: mail.subject, messageId: mail.messageId },
+    bodyStructure: { type: 'text/plain', size: mail.text.length },
+    headers: Buffer.from(`References: <first@gmail.com>\r\n\t<second@acme.com>\r\nMessage-ID: ${mail.messageId}\r\n\r\n`),
+  });
+  private pick(range: string | number[]) {
+    const uids = Array.isArray(range) ? range : range.split(',').map(Number);
+    return this.now.filter((mail) => uids.includes(mail.uid));
+  }
+  list = async () => [
+    { path: 'INBOX', flags: new Set() },
+    { path: '[Gmail]/Spam', specialUse: '\\Junk', flags: new Set() },
+    { path: '[Gmail]/Sent Mail', specialUse: '\\Sent', flags: new Set() },
+    { path: '[Gmail]/Trash', specialUse: '\\Trash', flags: new Set() },
+  ];
+  status = async (path: string) => ({ messages: this.boxes[path]!.length, unseen: this.boxes[path]!.filter((mail) => !mail.flags.has('\\Seen')).length });
+  noop = async () => undefined;
+  getMailboxLock = async (path: string) => {
+    this.open = path;
+    this.mailbox = { exists: this.now.length, uidValidity: 7n };
+    return { release: () => undefined };
+  };
+  search = async (query: { text?: string }) => this.now.filter((mail) => mail.text.includes(query.text!)).map((mail) => mail.uid);
+  fetchAll = async (range: string | number[], _query: unknown, options?: { uid?: boolean }) => {
+    if (options?.uid) return this.pick(range).map(this.view);
+    const [from, to] = String(range).split(':').map(Number);
+    return this.now.slice(from! - 1, to).map(this.view);
+  };
+  fetchOne = async (range: string) => this.pick(range).map(this.view)[0] ?? false;
+  download = async (range: string) => ({ content: Readable.from([this.pick(range)[0]!.text]) });
+  messageFlagsAdd = async (range: string, flags: string[]) => this.pick(range).forEach((mail) => flags.forEach((flag) => mail.flags.add(flag)));
+  messageFlagsRemove = async (range: string, flags: string[]) => this.pick(range).forEach((mail) => flags.forEach((flag) => mail.flags.delete(flag)));
+  messageMove = async (range: string, path: string) => {
+    const moved = this.pick(range);
+    this.boxes[this.open] = this.now.filter((mail) => !moved.includes(mail));
+    moved.forEach((mail) => this.boxes[path]!.push({ ...mail, uid: this.next++ }));
+    return { path };
+  };
+  append = async (path: string) => ({ uid: this.put(path, {}) });
+  logout = async () => undefined;
+  close = () => undefined;
+}
+
+describe('PLAN.md §12: the mailbox folders', () => {
+  const senders = { ...mailSenders };
+  const calls = { ...folderCalls };
+  let user: TestUser;
+  let boxId: string;
+  let imap: FakeBox;
+  let sent: OutgoingMail[];
+
+  beforeEach(async () => {
+    user = await createUser();
+    await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: 'USER' } });
+    await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
+    imap = new FakeBox();
+    sent = [];
+    folderCalls.open = async () => imap as unknown as ImapClient;
+    mailSenders.smtpCheck = async () => undefined;
+    mailSenders.smtp = async (_login, mail) => {
+      sent.push(mail);
+      return { messageId: '<reply@gmail.com>' };
+    };
+    boxId = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0].id;
+  });
+  afterEach(() => {
+    closeMailFolders();
+    Object.assign(mailSenders, senders);
+    Object.assign(folderCalls, calls);
+  });
+
+  const url = (path: string) => `/api/upwork/mail/boxes/${boxId}/${path}`;
+
+  it('finds an email’s words and attachments, and reads a folded header', () => {
+    const parts = partsOf({
+      type: 'multipart/mixed',
+      childNodes: [
+        { type: 'multipart/alternative', part: '1', childNodes: [{ part: '1.1', type: 'text/plain' }, { part: '1.2', type: 'text/html' }] },
+        { part: '2', type: 'application/pdf', disposition: 'attachment', dispositionParameters: { filename: 'brief.pdf' }, encoding: 'base64', size: 1000 },
+        { part: '3', type: 'message/rfc822', childNodes: [{ part: '3', type: 'text/plain' }] },
+      ],
+    });
+    expect([parts.text, parts.html, parts.files.map((file) => file.name)]).toEqual([['1.1'], ['1.2'], ['brief.pdf', 'attachment-3.eml']]);
+    expect(headerOf('X: 1\r\nReferences: <a@x>\r\n\t<b@x>\r\n', 'references')).toBe('<a@x> <b@x>');
+    expect(wordsOf('<style>p{}</style><p>Hi&nbsp;Alex,</p><p>call<br>me</p><script>x()</script>')).toBe('Hi Alex,\ncall\nme');
+  });
+
+  it('lists, opens (read in the mailbox too), and moves out of Spam; another user is refused', async () => {
+    const uid = imap.put('INBOX', {});
+    const junk = imap.put('[Gmail]/Spam', { subject: 'In spam' });
+    await prisma.upworkPersonCard.create({ data: { userId: user.id, name: 'Danny Ross', contact: { email: 'Danny@acme.com' } } });
+    const folders = (await user.agent.get(url('folders')).expect(200)).body.folders as Array<{ key: string; unread: number; found: boolean }>;
+    expect(folders.map((one) => `${one.key}:${one.found ? one.unread : '-'}`)).toEqual(['inbox:1', 'spam:1', 'sent:0', 'drafts:-', 'trash:0']);
+    const [row] = (await user.agent.get(url('messages')).expect(200)).body.messages;
+    expect(row).toMatchObject({ uid, unread: true, from: { name: 'Danny Ross', email: 'danny@acme.com' } });
+    const mail = (await user.agent.get(url('message')).query({ folder: 'inbox', uid, validity: '7' }).expect(200)).body;
+    expect(mail).toMatchObject({ text: 'Can we talk tomorrow?', replyTo: ['danny@acme.com'], unread: false, links: { cards: [{ name: 'Danny Ross' }] } });
+    expect(imap.boxes['INBOX']![0]!.flags.has('\\Seen')).toBe(true);
+    await user.agent.get(url('message')).query({ folder: 'inbox', uid, validity: '8' }).expect(409);
+
+    await user.agent.post(url('act')).send({ folder: 'spam', validity: '7', uids: [junk], action: 'notspam' }).expect(200);
+    const all = (await user.agent.get('/api/upwork/mail/boxes/all/messages').query({ folder: 'inbox' }).expect(200)).body;
+    expect(all.messages.map((one: { subject: string }) => one.subject)).toEqual(['In spam', 'Re: Your dashboard']);
+
+    const other = await createUser();
+    await prisma.user.update({ where: { id: other.id }, data: { upworkRole: 'ADMIN' } });
+    await other.agent.post('/api/auth/login').send({ email: other.email, password: other.password }).expect(200);
+    await other.agent.get(url('messages')).expect(404);
+    expect((await other.agent.get('/api/upwork/mail/boxes/all/messages').expect(200)).body.messages).toEqual([]);
+  });
+
+  it('a reply stays in the conversation, counts for the day, and asks first for someone who unsubscribed', async () => {
+    const uid = imap.put('INBOX', {});
+    const reply = { folder: 'inbox', uid, validity: '7', to: ['danny@acme.com'], subject: '', text: 'Yes, 10 AM works.' };
+    await prisma.upworkUserSettings.upsert({ where: { userId: user.id }, create: { userId: user.id, noMoreEmails: ['danny@acme.com'] }, update: { noMoreEmails: ['danny@acme.com'] } });
+    expect((await user.agent.post(url('reply')).send(reply).expect(400)).body.error.message).toMatch(/no more emails/);
+    expect(sent).toHaveLength(0);
+    await user.agent.post(url('reply')).send({ ...reply, anyway: true }).expect(200);
+    const own = `<in${uid}@acme.com>`;
+    expect(sent[0]).toMatchObject({ to: 'danny@acme.com', subject: 'Re: Your dashboard', inReplyTo: own, references: ['<first@gmail.com>', '<second@acme.com>', own] });
+    expect(sent[0]!.text).toMatch(/^Yes, 10 AM works\.\n\nOn .+ Danny Ross <danny@acme\.com> wrote:\n> Can we talk tomorrow\?$/);
+    expect(imap.boxes['INBOX']![0]!.flags.has('\\Answered')).toBe(true);
+    expect(await prisma.upworkMailSent.count({ where: { mailboxId: boxId, kind: 'reply', jobUserId: null } })).toBe(1);
+  });
+
+  it('adds a copy to Sent only where the service kept none', async () => {
+    const mail: OutgoingMail = { from: { name: null, address: 'a@zoho.com' }, to: 'danny@acme.com', subject: 'Hi', html: '<p>Hi</p>', text: 'Hi', messageId: '<one@zoho.com>' };
+    expect(await keepSentCopy({ host: 'smtp.gmail.com', user: 'a', pass: 'b' }, mail, 0)).toBe('skipped');
+    expect(await keepSentCopy({ host: 'smtp.zoho.com', user: 'a', pass: 'b' }, mail, 0)).toBe('added');
+    imap.put('[Gmail]/Sent Mail', { messageId: '<one@zoho.com>' });
+    expect(await keepSentCopy({ host: 'smtp.zoho.com', user: 'a', pass: 'b' }, mail, 0)).toBe('there');
+  });
+});

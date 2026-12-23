@@ -41,6 +41,7 @@ import {
   emailsIn,
   isGenericEmail,
   isSharedHost,
+  withoutFamous,
   linkedinUrl,
   namedLike,
   ownWebsite,
@@ -129,10 +130,12 @@ interface ContactRow {
 
 export const savedContact = (value: Prisma.JsonValue | UpworkContact | null | undefined): UpworkContact | null =>
   value && typeof value === 'object' && !Array.isArray(value)
-    ? withAll({ ...EMPTY_CONTACT, ...(value as unknown as Partial<UpworkContact>), emails: [], phones: [] }, {
-        emails: (value as { emails?: unknown }).emails,
-        phones: (value as { phones?: unknown }).phones,
-      })
+    ? withoutFamous(
+        withAll({ ...EMPTY_CONTACT, ...(value as unknown as Partial<UpworkContact>), emails: [], phones: [] }, {
+          emails: (value as { emails?: unknown }).emails,
+          phones: (value as { phones?: unknown }).phones,
+        }),
+      )
     : null;
 
 /** The job's own contact as the API sends it. `none`: never looked for. */

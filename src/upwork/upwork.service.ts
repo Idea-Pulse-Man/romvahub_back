@@ -19,7 +19,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
-import { clientNames, companyByDomain, domainOf, MAX_EACH, ownWebsite, realCompany } from './contact-text.js';
+import { clientNames, companyByDomain, domainOf, isFamousHost, MAX_EACH, ownWebsite, realCompany, wrongCompany } from './contact-text.js';
 import { clientRetyped, companyReread, linkJob, noteNobody } from './clients.js';
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
 import { RULES_VERSION } from './client-rules.js';
@@ -151,11 +151,12 @@ export function clientCompany(
   // Typed on the Client card: that website ("" = none, not the one found).
   const cleared = row.clientWebsite === '';
   // 12-21: the client's own past job titles name their site too ("Website updates - theresortscollection.com").
-  const site = domainOf(row.clientWebsite) || (cleared ? null : ownWebsite(row.description, own, row.title, row.clientHistory));
+  const given = domainOf(row.clientWebsite);
+  const site = (given && !isFamousHost(given) ? given : null) || (cleared ? null : ownWebsite(row.description, own, row.title, row.clientHistory));
   return {
     company:
-      typed?.company || own || (site ? companyByDomain(row.description, site) : null) || sure?.company || null,
-    website: domainOf(typed?.website) || site || (cleared ? null : domainOf(sure?.website)) || null,
+      typed?.company || own || (site ? companyByDomain(row.description, site) : null) || realCompany(sure?.company) || null,
+    website: domainOf(typed?.website) || site || (cleared || isFamousHost(sure?.website) ? null : domainOf(sure?.website)) || null,
   };
 }
 
@@ -255,7 +256,7 @@ function jobView(link: LinkRow, full: boolean) {
       avgHourly: row.clientAvgHourly,
       hours: row.clientHours,
       industry: row.clientIndustry,
-      companySize: row.clientCompanySize,
+      companySize: row.clientCompanySize?.replace(/^1 people$/, '1 person') ?? null,
     },
     /** Find contact info for the job's poster, CEO or founder: where it stands, and what was found. */
     contact: { ...contact, info: contactInEnglish(contact.info) },
@@ -424,7 +425,8 @@ async function upsertJob(input: UpworkJobInput, betaUVersion: string | null) {
     where: { upworkId: job.upworkId },
     select: { ...(Object.fromEntries(FILLED_ONCE.map((key) => [key, true])) as Record<(typeof FILLED_ONCE)[number], true>), rulesVersion: true, rulesFacts: true },
   });
-  if (had) for (const key of FILLED_ONCE) if (!empty(had[key])) delete update[key];
+  // A company that is none ("Unity") counts as lacking: the right one takes its place.
+  if (had) for (const key of FILLED_ONCE) if (!empty(had[key]) && !(key === 'clientCompany' && wrongCompany(had.clientCompany, had.title))) delete update[key];
   // Newer rules may replace what older ones wrote (never what a user picked or an AI found).
   const rules = had ? newerRules(had, read) : { data: {}, stamp: true };
   const stamp = rules.stamp ? { rulesVersion: RULES_VERSION, rulesFacts: read as unknown as Prisma.InputJsonObject } : {};

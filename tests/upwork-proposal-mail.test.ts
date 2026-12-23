@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
 import { providers, type Turn } from '../src/ai/web-search/index.js';
+import { FREE_MAIL } from '../src/upwork/contact-text.js';
+import { imapHostOf } from '../src/upwork/mail-imap.js';
 import { BUILTIN_STYLES, emailText, fillStyle, withFooter, type EmailParts } from '../src/upwork/mail-styles.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { sendDue } from '../src/upwork/mail-compose.js';
@@ -63,6 +65,7 @@ describe('Apply and the AI’s HTML', () => {
   beforeEach(async () => {
     user = await createUser();
     await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: 'USER', pageAccess: ['htmlStyle'] } });
+    await prisma.upworkUserSettings.create({ data: { userId: user.id, proposalDefaults: true } });
     await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
     sent = [];
     mailSenders.smtpCheck = async () => undefined;
@@ -89,6 +92,19 @@ describe('Apply and the AI’s HTML', () => {
   const emailOf = async (id: string) => (await user.agent.get(`/api/upwork/jobs/${id}/proposal/email`).expect(200)).body;
   /** PLAN.md §7: no gap, so a second email goes at once. */
   const noGap = async (boxId: string) => user.agent.put(`/api/upwork/me/mailboxes/${boxId}/gap`).send({ minutes: 0 }).expect(200);
+
+  it('Murena (2026-12-22): its own servers for sending and the Inbox; murena.io is mail anyone can open', async () => {
+    let login: unknown;
+    mailSenders.smtpCheck = async (asked) => void (login = asked);
+    const { mailboxes } = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'murena', address: 'Alex@murena.io', password: 'my pass word' }).expect(200)).body;
+    expect(login).toEqual({ host: 'mail.ecloud.global', port: 587, secure: false, user: 'alex@murena.io', pass: 'my pass word' });
+    expect(mailboxes).toMatchObject([{ kind: 'smtp', provider: 'murena', address: 'alex@murena.io' }]);
+    mailSenders.smtpCheck = async () => Promise.reject(Object.assign(new Error('535'), { code: 'EAUTH', response: '535 5.7.8 Error: authentication failed' }));
+    const refused = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'murena', address: 'Alex@murena.io', password: 'abcde-fghij' }).expect(400)).body;
+    expect(JSON.stringify(refused)).toContain('the address or the password was refused (the server said: “535 5.7.8 Error: authentication failed”). Use the main password');
+    expect(imapHostOf({ provider: 'murena', smtpHost: 'mail.ecloud.global' })).toBe('mail.ecloud.global');
+    expect(['murena.io', 'e.email', 'gmail.com', 'acme.email'].map((host) => FREE_MAIL.test(host))).toEqual([true, true, true, false]);
+  });
 
   it('sends the final letter from a mailbox in the US cold-email style, marks the job Applied, never to "No more emails"', async () => {
     const id = await readyJob();

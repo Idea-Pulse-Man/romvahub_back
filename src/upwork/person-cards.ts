@@ -159,7 +159,7 @@ export async function createCard(userId: string, input: CardInput, from?: { save
  * People of jobs as `userId` sees them: a restricted user (2026-12-21, `activity.ts`) only the people and contact
  * details their own searches found, and only those left with something to reach them by.
  */
-async function seenByUser<T extends { row: { jobId: string }; person: UpworkPerson }>(userId: string, list: T[]): Promise<T[]> {
+export async function seenByUser<T extends { row: { jobId: string }; person: UpworkPerson }>(userId: string, list: T[]): Promise<T[]> {
   if (list.length === 0 || !(await isRestricted(userId))) return list;
   const own = await ownFinds(userId, list.map((one) => one.row.jobId));
   return list.flatMap((one) => {

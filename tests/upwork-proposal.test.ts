@@ -123,9 +123,11 @@ describe('step 1: Use value gives step 2 only the links', () => {
 });
 import { createUser, keyOn, request, type TestUser } from './helpers.js';
 
-async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
+/** `defaults`: cards 1–3 may run on the default prompts, as upwork@romva.space's do. */
+async function upworkUser(level: 'USER' | 'ADMIN' = 'USER', defaults = true): Promise<TestUser> {
   const user = await createUser();
   await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: level } });
+  if (defaults) await prisma.upworkUserSettings.create({ data: { userId: user.id, proposalDefaults: true } });
   await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
   return user;
 }
@@ -821,6 +823,22 @@ describe('the Proposal tab', () => {
     // The admin's Reset: romva's built-in again.
     await admin.agent.put('/api/upwork/prompt-defaults').send({ '3': null }).expect(200);
     expect((await proposalOf(id)).steps[2].promptSource).toBe('builtin');
+  });
+
+  it('cards 1–3 have no default for other users (12-22): the first run asks for the prompts, then runs; the default’s own text may be saved', async () => {
+    const other = await upworkUser('USER', false);
+    await openAiKey(other.id);
+    const id = await save(other);
+    const run = (body: Record<string, unknown>) => other.agent.post(`/api/upwork/jobs/${id}/proposal/run-all`).send(body);
+    expect((await run({}).expect(400)).body.error).toMatchObject({ code: 'PROMPT_MISSING', data: { steps: [1, 2, 3] } });
+    expect((await run({ reference: false }).expect(400)).body.error.data).toEqual({ steps: [2, 3] });
+    expect((await other.agent.post(`/api/upwork/jobs/${id}/proposal/2/generate`).send({}).expect(400)).body.error).toMatchObject({ code: 'PROMPT_MISSING', data: { steps: [2] } });
+    const seen = (await other.agent.get(`/api/upwork/jobs/${id}/proposal`).expect(200)).body;
+    expect(seen).toMatchObject({ runAll: false, steps: [{ promptSource: 'missing', status: 'idle' }, { status: 'idle' }, { status: 'idle' }, { promptSource: 'builtin' }] });
+    const saved = await other.agent.put('/api/upwork/me/prompts').send({ '2': DEFAULT_PROMPTS[2], '3': 'Rewrite it.' }).expect(200);
+    expect(saved.body.prompts).toMatchObject({ '1': { text: '', source: 'missing' }, '2': { source: 'custom' }, '3': { source: 'custom' } });
+    await run({ reference: false }).expect(200);
+    await other.agent.post(`/api/upwork/jobs/${id}/proposal/stop`).send({}).expect(200);
   });
 
   it('titles, the client info, Run all without reference work, and the bidder', async () => {

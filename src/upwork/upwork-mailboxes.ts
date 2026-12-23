@@ -2,7 +2,7 @@
  * The mailboxes an Upwork user sends proposal emails from (PLAN.md §1 part D, 2026-12-17), on My profile → Mail
  * or from the Proposal tab's Apply ▾:
  *
- *   - **App password** (SMTP): Gmail, Yahoo, iCloud, Zoho, or another server (host and port). The login is
+ *   - **App password** (SMTP): Gmail, Yahoo, iCloud, Zoho, Murena, or another server (host and port). The login is
  *     checked before the mailbox is saved, so a wrong password shows at once, not at Apply.
  *   - **Outlook**: the Microsoft sign-in romva already has for the Profiles' Outlook (the same app and redirect),
  *     with the Mail.Send permission. Graph sends the email under the account's own name.
@@ -33,15 +33,18 @@ export const SMTP_PROVIDERS = {
   yahoo: { name: 'Yahoo', host: 'smtp.mail.yahoo.com', port: 465, secure: true },
   icloud: { name: 'iCloud', host: 'smtp.mail.me.com', port: 587, secure: false },
   zoho: { name: 'Zoho', host: 'smtp.zoho.com', port: 465, secure: true },
+  // 2026-12-22: @murena.io and @e.email; the full address signs in, 587 with STARTTLS (465 does not answer).
+  murena: { name: 'Murena', host: 'mail.ecloud.global', port: 587, secure: false },
 } as const;
 export type SmtpProvider = keyof typeof SMTP_PROVIDERS | 'other';
-export const SMTP_PROVIDER_VALUES = ['gmail', 'yahoo', 'icloud', 'zoho', 'other'] as const;
+export const SMTP_PROVIDER_VALUES = ['gmail', 'yahoo', 'icloud', 'zoho', 'murena', 'other'] as const;
 
 const PROVIDER_NAMES: Record<string, string> = {
   gmail: 'Gmail',
   yahoo: 'Yahoo',
   icloud: 'iCloud',
   zoho: 'Zoho',
+  murena: 'Murena',
   other: 'Your mail server',
   outlook: 'Outlook',
   office: 'Outlook (work or school)',
@@ -78,6 +81,14 @@ export interface MailboxView {
 /** The gaps the user picks from (minutes; 0: none). */
 export const SEND_GAPS = [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60] as const;
 
+export interface MailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+  /** A picture inside the HTML ("cid:…"). */
+  cid?: string;
+}
+
 export interface OutgoingMail {
   from: { name: string | null; address: string };
   to: string;
@@ -93,6 +104,8 @@ export interface OutgoingMail {
   threadId?: string | null;
   /** List-Unsubscribe and List-Unsubscribe-Post (PLAN.md §6: one click). */
   headers?: Record<string, string>;
+  /** A mailbox draft's files (PLAN.md §12). */
+  attachments?: MailAttachment[];
 }
 
 /** The nodemailer fields of an email (SMTP, and the MIME Gmail and Outlook get). */
@@ -106,6 +119,7 @@ export const mimeFields = (mail: OutgoingMail) => ({
   ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}),
   ...(mail.references?.length ? { references: mail.references } : {}),
   ...(mail.headers && Object.keys(mail.headers).length ? { headers: mail.headers } : {}),
+  ...(mail.attachments?.length ? { attachments: mail.attachments } : {}),
 });
 
 /** The whole email as RFC 822 bytes. */
@@ -150,6 +164,10 @@ export const mailSenders = {
     const transport = transportOf(login);
     try {
       const info = await transport.sendMail(mimeFields(mail));
+      // PLAN.md §12: where the service keeps no copy in Sent, romva adds it, in the background.
+      void import('./mail-folders.js')
+        .then((folders) => folders.keepSentCopy(login, mail))
+        .catch((error: unknown) => logger.info({ err: error, host: login.host }, 'The copy in Sent could not be checked'));
       return { messageId: typeof info.messageId === 'string' ? info.messageId : (mail.messageId ?? null) };
     } finally {
       transport.close();
@@ -332,12 +350,20 @@ function smtpReason(error: unknown): string {
   return text.slice(0, 200);
 }
 
+/** Murena's or an own server's exact answer to a refused login (2026-12-22): "refused" alone hid why. */
+function serverWords(provider: SmtpProvider, error: unknown): string {
+  const said = (error as { response?: string })?.response?.replace(/\s+/g, ' ').trim();
+  return said && (provider === 'murena' || provider === 'other') ? ` (the server said: “${said.slice(0, 160)}”)` : '';
+}
+
 const HINTS: Record<string, string> = {
   gmail:
     'Gmail needs 2-Step Verification on, then an app password from myaccount.google.com/apppasswords (16 letters, not your Gmail password). Or choose “Gmail (sign in with Google)”.',
   yahoo: 'Yahoo: Account security → Generate app password.',
   icloud: 'iCloud: appleid.apple.com → Sign-In and Security → App-Specific Passwords.',
   zoho: 'Zoho: an app-specific password when 2-factor sign-in is on.',
+  // Murena's mail server takes the account's main password only, with two-factor sign-in on too (2026-12-22).
+  murena: 'Use the main password you sign in to murena.io with, also when two-factor sign-in is on. Murena’s mail does not take its app passwords.',
   other: 'Check the server, the port and the password.',
 };
 
@@ -368,7 +394,7 @@ export async function addSmtpMailbox(
   try {
     await mailSenders.smtpCheck({ host, port, secure, user: address, pass });
   } catch (error) {
-    throw new BadRequestError(`${PROVIDER_NAMES[input.provider] ?? 'The server'}: ${smtpReason(error)}. ${HINTS[input.provider] ?? ''}`.trim());
+    throw new BadRequestError(`${PROVIDER_NAMES[input.provider] ?? 'The server'}: ${input.provider === 'murena' ? smtpReason(error).replace('app password', 'password') : smtpReason(error)}${serverWords(input.provider, error)}. ${HINTS[input.provider] ?? ''}`.trim());
   }
   const any = await prisma.upworkMailbox.count({ where: { userId } });
   const data = { provider: input.provider, smtpHost: host, smtpPort: port, smtpSecure: secure, secret: encryptSecret(pass), lastError: null };
@@ -559,7 +585,7 @@ export async function finishGoogleConnect(state: OAuthState, query: Record<strin
 export async function sendFrom(
   userId: string,
   mailboxId: string,
-  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null },
+  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text' | 'attachments'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null },
 ): Promise<{ messageId: string | null; threadId: string | null; from: string; mailboxId: string }> {
   const row = await ownMailbox(userId, mailboxId);
   if (row.kind === 'browser') throw new BadRequestError(`${row.address} sends through betaU in your browser, not from romva.`);

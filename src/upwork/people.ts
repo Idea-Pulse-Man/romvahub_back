@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
-import { EMPTY_CONTACT, companyInTitle, domainOf, isGenericEmail, otherCompanyEmail, plainSentence, rootDomain, squash, withAll, type EmailContext, type UpworkContact } from './contact-text.js';
+import { isFamous, isFamousHost, withoutFamous, EMPTY_CONTACT, companyInTitle, domainOf, isGenericEmail, otherCompanyEmail, plainSentence, rootDomain, squash, withAll, type EmailContext, type UpworkContact } from './contact-text.js';
 import { nameInAddress, nameParts, nearFirstName, sameFirstName } from './person-name.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 import { english } from './translate.js';
@@ -142,6 +142,8 @@ type Json = Record<string, unknown>;
 const obj = (value: unknown): Json => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {});
 const str = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
 
+const FAMOUS_ROLES = new Set<string>(['ceo', 'founder', 'cofounder', 'owner']);
+
 /** The people as saved; anything malformed is left out rather than trusted. */
 export function peopleOf(json: unknown): UpworkPerson[] {
   if (!Array.isArray(json)) return [];
@@ -153,20 +155,27 @@ export function peopleOf(json: unknown): UpworkPerson[] {
     if (!id || !name) return [];
     const contact = obj(row['contact']);
     const saved = contact['info'] && typeof contact['info'] === 'object' ? obj(contact['info']) : null;
-    const info = saved ? withAll({ ...EMPTY_CONTACT, ...saved, emails: [], phones: [] } as UpworkContact, { emails: saved['emails'], phones: saved['phones'] }) : null;
+    const info = saved ? withoutFamous(withAll({ ...EMPTY_CONTACT, ...saved, emails: [], phones: [] } as UpworkContact, { emails: saved['emails'], phones: saved['phones'] })) : null;
+    // An AI may write the company into the title only ("Founder, Kohabit"): taken from there.
+    const company = str(row['company']) ?? companyInTitle(str(row['title']));
+    // 12-22: Unity's own CEO is never the client of a Unity job. Someone else's employer may be a famous one, when
+    // their LinkedIn says so; without one, "Unity" is only what the job works with.
+    const atFamous = isFamous(company) || isFamousHost(str(row['website']));
+    const own = row['right'] === true || row['role'] === 'poster';
+    if (atFamous && !own && FAMOUS_ROLES.has(str(row['role']) ?? '')) return [];
+    const famous = atFamous && !str(row['linkedin']);
     return [
       {
         id,
         name,
         title: str(row['title']),
         role: (PERSON_ROLES as readonly string[]).includes(str(row['role']) ?? '') ? (str(row['role']) as PersonRole) : null,
-        // An AI may write the company into the title only ("Founder, Kohabit"): taken from there.
-        company: str(row['company']) ?? companyInTitle(str(row['title'])),
-        website: str(row['website']),
+        company: famous ? null : company,
+        website: famous ? null : str(row['website']),
         atClient: row['atClient'] === 'yes' || row['atClient'] === 'no' ? row['atClient'] : null,
         location: str(row['location']),
         linkedin: str(row['linkedin']),
-        match: row['match'] === 'strong' ? 'strong' : 'possible',
+        match: row['match'] === 'strong' && (!famous || own) ? 'strong' : 'possible',
         // Saved before 2026-12-08, a citation link cut in half ("([linkedin.com](https"): shown as plain words.
         reason: plainSentence(str(row['reason']) ?? '', 600),
         weak: str(row['weak']),

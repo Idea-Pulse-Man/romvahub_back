@@ -41,6 +41,8 @@ const TOKEN_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/api\/upwork\/mail-tasks\/[0-9a-f-]{36}$/i },
   { method: 'POST', path: /^\/api\/upwork\/mail-tasks\/[0-9a-f-]{36}\/(sent|failed)$/i },
   { method: 'POST', path: /^\/api\/upwork\/watch$/ },
+  // betaU 3.1.0: the lines of its log (only written: a token reads none).
+  { method: 'POST', path: /^\/api\/upwork\/betau-logs$/ },
   // betaM (PLAN.md §8): the next due email, and the browser mailboxes it finds.
   { method: 'GET', path: /^\/api\/upwork\/betam\/next$/ },
   { method: 'POST', path: /^\/api\/upwork\/betam\/browser$/ },

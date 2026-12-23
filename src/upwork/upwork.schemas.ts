@@ -323,6 +323,30 @@ export const WatchBeatSchema = z.object({
   byUser: z.boolean().optional(),
 });
 
+/** betaU 3.1.0+: lines of its log (long ones are cut when saved, never refused). */
+export const BetaULogsSchema = z.object({
+  install: z.uuid(),
+  entries: z
+    .array(
+      z.object({
+        n: z.number().int().min(1).max(2_147_483_647),
+        // 2020 to 2100: a time PostgreSQL and a Date can hold.
+        at: z.number().int().min(1_577_836_800_000).max(4_102_444_800_000),
+        kind: z.string(),
+        text: z.string(),
+        url: z.string().nullish(),
+      }),
+    )
+    .min(1)
+    .max(300),
+});
+
+/** The Super Admin's download of betaU logs. */
+export const BetaULogFileQuerySchema = z.object({
+  user: z.uuid().optional(),
+  days: z.coerce.number().int().min(1).max(30).default(7),
+});
+
 /** Upwork → My profile. */
 export const MyUpworkSchema = z.object({
   preferredAi: z.enum(AI_SITE_VALUES).nullable().optional(),
@@ -437,7 +461,7 @@ export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(8
 // Proposal emails (PLAN.md §1 phase 2, 2026-12-17).
 /** An app-password mailbox: a known service, or another server (host, port, TLS). */
 export const AddMailboxSchema = z.object({
-  provider: z.enum(['gmail', 'yahoo', 'icloud', 'zoho', 'other']),
+  provider: z.enum(['gmail', 'yahoo', 'icloud', 'zoho', 'murena', 'other']),
   address: z.string().trim().min(3).max(200),
   password: z.string().min(1).max(300),
   host: z.string().trim().max(200).nullish(),
@@ -572,6 +596,37 @@ export const DraftParamsSchema = z.object({ draftId: z.uuid('Not a valid draft i
 export const DraftAiSchema = z.object({ what: z.enum(['words', 'design']), designs: z.number().int().min(1).max(3).nullish(), ...aiRoute });
 export const DraftSendSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.'), test: z.boolean().optional() });
 export const FollowUpSchema = z.object({ jobUserId: z.uuid() });
+/** PLAN.md §12: the folders of the user's password mailboxes. */
+const mailFolder = z.enum(['inbox', 'spam', 'sent', 'drafts', 'trash']);
+const mailUid = z.coerce.number().int().min(1).max(4_294_967_295);
+const mailValidity = z.string().regex(/^\d{1,20}$/, 'Load the list again.');
+const mailPlace = { folder: mailFolder, uid: mailUid, validity: mailValidity };
+const mailTo = z.array(z.string().max(200)).max(30);
+const fresh = z.enum(['1']).optional();
+export const MailBoxParamsSchema = z.object({ boxId: z.uuid('Not a valid mailbox id.') });
+/** A mailbox, or `all` (every password mailbox together). */
+export const MailListParamsSchema = z.object({ boxId: z.union([z.literal('all'), z.uuid('Not a valid mailbox id.')]) });
+export const MailFoldersQuerySchema = z.object({ fresh });
+export const MailListQuerySchema = z.object({ folder: mailFolder.default('inbox'), page: z.coerce.number().int().min(1).max(100_000).default(1), q: z.string().trim().max(200).default(''), fresh });
+export const MailPlaceSchema = z.object(mailPlace);
+export const MailFileQuerySchema = z.object({ ...mailPlace, part: z.string().regex(/^\d+(\.\d+)*$/) });
+export const MailActSchema = z.object({
+  folder: mailFolder,
+  validity: mailValidity,
+  uids: z.array(mailUid).min(1).max(300),
+  action: z.enum(['read', 'unread', 'spam', 'notspam', 'trash', 'restore']),
+});
+export const MailReplySchema = z.object({ ...mailPlace, to: mailTo, subject: z.string().max(500).default(''), text: z.string().max(50_000), anyway: z.boolean().default(false) });
+export const MailReplyAiSchema = z.object({ ...mailPlace, notes: z.string().max(3000).default(''), ...aiRoute });
+export const MailBoxDraftSchema = z.object({
+  uid: mailUid,
+  validity: mailValidity,
+  to: mailTo,
+  subject: z.string().max(500).default(''),
+  text: z.string().max(200_000),
+  send: z.boolean().default(false),
+  anyway: z.boolean().default(false),
+});
 export const ApplySchema = z.object({
   mailboxId: z.uuid('Pick a mailbox to send from.'),
   /** One email or several (one email to them all); none: who the page shows. */
@@ -632,6 +687,8 @@ export type PersonContactInput = z.infer<typeof PersonContactSchema>;
 export type PersonCardInput = z.infer<typeof PersonCardSchema>;
 export type FindCardContactInput = z.infer<typeof FindCardContactSchema>;
 export type WatchBeatInput = z.infer<typeof WatchBeatSchema>;
+export type BetaULogsInput = z.infer<typeof BetaULogsSchema>;
+export type BetaULogFileQuery = z.infer<typeof BetaULogFileQuerySchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;
 export type SaveKeyInput = z.infer<typeof SaveKeySchema>;
 export type SaveContactInput = z.infer<typeof SaveContactSchema>;

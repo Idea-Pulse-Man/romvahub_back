@@ -15,7 +15,7 @@ import { problemOfAiError, reportProblem, reportWorks } from './problems.js';
 import { AGAIN_QUESTION, htmlDesigns, htmlResult, proposalResult } from './proposal-text.js';
 import { afterUse } from './service-keys.js';
 
-export const MAIL_AI_PURPOSES = ['brand', 'block', 'compose', 'design'] as const;
+export const MAIL_AI_PURPOSES = ['brand', 'block', 'compose', 'design', 'reply'] as const;
 export type MailAiPurpose = (typeof MAIL_AI_PURPOSES)[number];
 
 /** A betaU task with no job is a mail AI run; it is asked like the HTML email (step 5). */

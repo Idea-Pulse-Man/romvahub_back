@@ -22,6 +22,7 @@ import { draftMarks } from '../maker/texts.js';
 import { convertDocxToPdf } from '../resume/maker/maker.service.js';
 import { mergeJsonWithTemplate } from '../resume/maker/merge.js';
 import { resumeFileName } from '../resume/resume-file-name.js';
+import type { SavedBidder } from './bidders.js';
 import { keepTemplateVersion, templateVersion } from '../resume/store/template-versions.js';
 
 /** The CV's row beside the proposal's steps (no card number). */
@@ -85,13 +86,38 @@ export async function cvTemplateFile(template: CvTemplate): Promise<{ name: stri
 /** romva fills these itself, from the bidder. */
 const OWN_TAGS = /^name$/i;
 
+/** The contact details a template may have a place for: <Email>, <WhatsApp>, <Date-of-Birth>… */
+const DETAIL_TAGS: Array<[RegExp, (bidder: SavedBidder) => string | null | undefined]> = [
+  [/^e-?mail$/, (b) => b.profile?.email],
+  [/^(?:phone|mobile|telephone)(?:number)?$/, (b) => b.profile?.phone ?? b.profile?.whatsapp],
+  [/^whatsapp(?:number)?$/, (b) => b.profile?.whatsapp],
+  [/^address$/, (b) => b.address],
+  [/^country$/, (b) => b.country],
+  [/^linkedin$/, (b) => b.profile?.linkedin],
+  [/^website$/, (b) => b.profile?.website],
+  [/^(?:birth|birthday|birthdate|dateofbirth)$/, (b) => b.profile?.birth],
+];
+const tagKey = (tag: string) => tag.toLowerCase().replace(/[\s_-]+/g, '');
+
+/** The bidder's details by place; romva fills these itself, so they are not sent to the AI. Only a saved profile's. */
+export function cvDetailsOf(bidder: SavedBidder | null): CvDetails {
+  if (!bidder?.profile) return {};
+  return Object.fromEntries(DETAIL_TAGS.flatMap(([tag, read]) => (read(bidder) ? [[tag.source, read(bidder)!]] : [])));
+}
+export type CvDetails = Record<string, string>;
+
+const detailFor = (tag: string, details: CvDetails | undefined): string | null => {
+  const found = DETAIL_TAGS.find(([known]) => known.test(tagKey(tag)));
+  return (found && details?.[found[0].source]) ?? null;
+};
+
 /** The keys the AI fills: the template's places, with un-numbered skill lines as numbered ones. */
-function keysFor(tags: string[]): string[] {
-  const keys = tags.filter((tag) => !OWN_TAGS.test(tag)).flatMap((tag) => (/^skill-groups?$/i.test(tag) ? ['Skill-Group-1'] : /^skills$/i.test(tag) ? ['Skills-1'] : [tag]));
+function keysFor(tags: string[], details: CvDetails): string[] {
+  const keys = tags.filter((tag) => !OWN_TAGS.test(tag) && !detailFor(tag, details)).flatMap((tag) => (/^skill-groups?$/i.test(tag) ? ['Skill-Group-1'] : /^skills$/i.test(tag) ? ['Skills-1'] : [tag]));
   return [...new Set(keys)];
 }
 
-export async function cvQuestion(template: CvTemplate, job: { title: string; description: string; skills: string[] }): Promise<string> {
+export async function cvQuestion(template: CvTemplate, job: { title: string; description: string; skills: string[] }, details: CvDetails = {}): Promise<string> {
   const bytes = await templateBytes(template.sha256);
   const [tags, { value }] = await Promise.all([tagsInTemplate(bytes), mammoth.extractRawText({ buffer: bytes })]);
   const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
@@ -106,7 +132,7 @@ export async function cvQuestion(template: CvTemplate, job: { title: string; des
       '- Skill-Group-N is the name of a group of skills, Skills-N its skills with commas between them. Role-…-1 is the first job in the template, Role-…-2 the second. Each Role-Bullet is one sentence.',
       '- Plain text in the values: no bullet signs, no markdown.',
     ].join('\n'),
-    `Answer with one JSON object in a \`\`\`json code block, between a line ===BEGIN=== and a line ===END===, nothing else. Exactly these keys, each with a text:\n${JSON.stringify(keysFor(tags))}`,
+    `Answer with one JSON object in a \`\`\`json code block, between a line ===BEGIN=== and a line ===END===, nothing else. Exactly these keys, each with a text:\n${JSON.stringify(keysFor(tags, details))}`,
     `### MY FACTS\n${template.facts}`,
     `### THE CV TEMPLATE (each <…> is a place your key of that name fills; the rest is printed as it is)\n${cut(value.replace(/\n{3,}/g, '\n\n').trim(), 20_000)}`,
     `### THE JOB\n${job.title}\n\n${cut(job.description, 20_000)}${job.skills.length ? `\n\nSkills: ${job.skills.join(', ')}` : ''}`,
@@ -150,12 +176,17 @@ export interface CvBuild {
   json: string;
   sha256: string;
   name: string;
+  /** The bidder's contact details, for a template with places for them. */
+  details?: CvDetails;
 }
+
+const detailsIn = (value: unknown): CvDetails =>
+  value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter((one): one is [string, string] => typeof one[1] === 'string')) : {};
 
 export function cvBuildOf(value: unknown): CvBuild | null {
   const row = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
   return row && typeof row['json'] === 'string' && typeof row['sha256'] === 'string' && typeof row['name'] === 'string'
-    ? { json: row['json'], sha256: row['sha256'], name: row['name'] }
+    ? { json: row['json'], sha256: row['sha256'], name: row['name'], details: detailsIn(row['details']) }
     : null;
 }
 
@@ -173,10 +204,12 @@ export function cvFileName(name: string, format: CvFormat): string {
 }
 
 export async function cvFile(build: CvBuild, format: CvFormat): Promise<{ filename: string; content: Buffer; contentType: string }> {
-  const key = createHash('sha1').update(JSON.stringify([build.json, build.sha256, build.name, format])).digest('hex');
+  const key = createHash('sha1').update(JSON.stringify([build.json, build.sha256, build.name, build.details ?? {}, format])).digest('hex');
   let content = made.get(key);
   if (!content) {
-    const { docx } = await mergeJsonWithTemplate(await templateBytes(build.sha256), { ...(JSON.parse(build.json) as object), name: build.name });
+    const bytes = await templateBytes(build.sha256);
+    const own = (await tagsInTemplate(bytes)).flatMap((tag) => (detailFor(tag, build.details) ? [[tag, detailFor(tag, build.details)]] : []));
+    const { docx } = await mergeJsonWithTemplate(bytes, { ...(JSON.parse(build.json) as object), ...Object.fromEntries(own), name: build.name });
     content = format === 'pdf' ? await convertDocxToPdf(docx) : docx;
     made.set(key, content);
     if (made.size > MADE_MAX) made.delete(made.keys().next().value!);

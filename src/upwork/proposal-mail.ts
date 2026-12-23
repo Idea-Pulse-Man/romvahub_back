@@ -23,8 +23,8 @@ import { savedContact } from './contact.service.js';
 import { peopleOf, samePerson } from './people.js';
 import { followUpQuestion, htmlQuestion } from './proposal-text.js';
 import { cvFile, type CvBuild } from './proposal-cv.js';
+import { biddersOf } from './bidders.js';
 import {
-  biddersOf,
   clientOf,
   cvForEmail,
   htmlPromptOf,

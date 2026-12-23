@@ -461,6 +461,23 @@ export const BidderSchema = z.object({
   /** The hourly rate (2026-12-21; step 2 writes it in the proposal; left out: the job keeps the one it has). */
   rate: z.string().max(40).nullish(),
 });
+/** A bidder profile (2026-12-23); `oldName`: the one edited (null: a new one). Checked further in `bidders.ts`. */
+export const BidderProfileSchema = z.object({
+  oldName: z.string().trim().min(1).max(80).nullish(),
+  name: z.string().trim().min(1, 'Write the bidder’s name.').max(80),
+  country: z.string().max(60).nullable().default(null),
+  address: z.string().max(300).nullable().default(null),
+  rate: z.string().max(40).nullable().default(null),
+  birth: z.string().max(10).nullable().default(null),
+  title: z.string().max(120).nullable().default(null),
+  whatsapp: z.string().max(40).nullable().default(null),
+  phone: z.string().max(40).nullable().default(null),
+  email: z.string().max(200).nullable().default(null),
+  linkedin: z.string().max(300).nullable().default(null),
+  website: z.string().max(300).nullable().default(null),
+  notes: z.string().max(2000).nullable().default(null),
+  mailboxes: z.array(z.string().max(200)).max(100).default([]),
+});
 export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(80) });
 
 // Proposal emails (PLAN.md §1 phase 2, 2026-12-17).

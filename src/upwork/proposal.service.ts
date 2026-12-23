@@ -53,7 +53,8 @@ import {
   type ScreeningAnswer,
   type StepData,
 } from './proposal-text.js';
-import { CV_STEP, cvAgain, cvBuildOf, cvFailed, cvFile, cvFileName, cvQuestion, cvTemplateOf, readCvAnswer, saveCvTemplate, type CvBuild, type CvFormat, type CvTemplate } from './proposal-cv.js';
+import { CV_STEP, cvAgain, cvBuildOf, cvDetailsOf, cvFailed, cvFile, cvFileName, cvQuestion, cvTemplateOf, readCvAnswer, saveCvTemplate, type CvBuild, type CvFormat, type CvTemplate } from './proposal-cv.js';
+import { biddersOf, bidderNamed, bidderUsed, rateOf, type Bidder, type SavedBidder } from './bidders.js';
 import { afterUse } from './service-keys.js';
 import { savedContact } from './contact.service.js';
 import { peopleOf } from './people.js';
@@ -502,15 +503,6 @@ export interface StepView {
   valueAll?: boolean;
 }
 
-export interface Bidder {
-  name: string;
-  country: string | null;
-  /** The postal address in the email footer (2026-12-19). */
-  address: string | null;
-  /** The hourly rate (2026-12-21, as typed: "$35/hr"): step 2 writes it in the proposal. */
-  rate: string | null;
-}
-
 export interface ProposalView {
   id: string;
   /** The user's own proposal (false: an Upwork Admin reading another user's: read only). */
@@ -536,8 +528,8 @@ export interface ProposalView {
   finalSubject: string | null;
   /** The bidder this proposal goes out as (null: none chosen). */
   bidder: Bidder | null;
-  /** The user's bidders, newest first (their own proposal only; [] for another user's). */
-  bidders: Bidder[];
+  /** The user's bidders, newest first, with their saved profiles (their own proposal only; [] for another user's). */
+  bidders: SavedBidder[];
   /** The screening answers after the cover letter: each pasted in its own box on Upwork. */
   finalAnswers: ScreeningAnswer[];
   /** Why the final text may not be ready ("Step 2 is out of date: your note changed."): Copy final asks first. */
@@ -790,27 +782,9 @@ function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'pick
 
 // ------------------------------------------------------------------ the bidder (2026-12-17)
 
-/** The most bidders a user's list keeps. */
-const BIDDERS_MAX = 20;
-
-export function biddersOf(value: unknown): Bidder[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((raw): Bidder[] => {
-    const row = obj(raw);
-    const name = typeof row['name'] === 'string' ? row['name'].trim() : '';
-    if (!name) return [];
-    const country = typeof row['country'] === 'string' && row['country'].trim() ? row['country'].trim() : null;
-    const address = typeof row['address'] === 'string' && row['address'].trim() ? row['address'].trim() : null;
-    const rate = typeof row['rate'] === 'string' && row['rate'].trim() ? row['rate'].trim() : null;
-    return [{ name, country, address, rate }];
-  });
-}
-
-const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-
 /**
  * The bidder on this job's Proposal tab: kept on the job, and put first in the
- * user's list (the profile's last one; a used name brings its country and address back).
+ * user's list (the profile's last one; a used name brings its country and address back; a saved profile is not changed).
  * No name: the job has no bidder. `address` or `rate` left out: the job keeps the one it has.
  */
 export async function saveBidder(
@@ -829,29 +803,9 @@ export async function saveBidder(
     data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address, proposalBidderRate: rate },
   });
   if (name) {
-    const before = biddersOf((await settingsOf(link.userId))?.proposalBidders).filter((bidder) => !sameName(bidder.name, name));
-    const list = [{ name, country, address, rate }, ...before].slice(0, BIDDERS_MAX);
-    const data = { proposalBidders: list as unknown as Prisma.InputJsonArray };
-    await prisma.upworkUserSettings.upsert({ where: { userId: link.userId }, create: { userId: link.userId, ...data }, update: data });
+    await bidderUsed(link.userId, { name, country, address, rate });
   }
   return view(link, actor.id);
-}
-
-/** An hourly rate as typed: "35" or "35.5" → "$35/hr"; anything else as it is ("€30/hour"); empty: none. */
-export function rateOf(value: string | null | undefined): string | null {
-  const text = value?.replace(/\s+/g, ' ').trim().slice(0, 40) ?? '';
-  if (!text) return null;
-  return /^\$?\d+(?:[.,]\d{1,2})?$/.test(text) ? `$${text.replace(/^\$/, '')}/hr` : text;
-}
-
-/** Takes a name out of the user's list (the × in the bidder ▾); a job that has it keeps it. */
-export async function removeBidder(userId: string, name: string): Promise<{ bidders: Bidder[] }> {
-  const list = biddersOf((await settingsOf(userId))?.proposalBidders);
-  const next = list.filter((bidder) => !sameName(bidder.name, name));
-  if (next.length !== list.length) {
-    await prisma.upworkUserSettings.update({ where: { userId }, data: { proposalBidders: next as unknown as Prisma.InputJsonArray } });
-  }
-  return { bidders: next };
 }
 
 // ------------------------------------------------------------------ this job's own system prompts (the card's ✎)
@@ -1501,6 +1455,9 @@ const cvBuildFrom = (row: StepRow | undefined | null): CvBuild | null => {
   return row?.text ? cvBuildOf({ json: row.text, sha256: saved?.['template'], name: saved?.['name'] }) : null;
 };
 
+/** The bidder's contact details as they are now: a new phone number needs no new run. */
+const withDetails = async (userId: string, build: CvBuild): Promise<CvBuild> => ({ ...build, details: cvDetailsOf(await bidderNamed(userId, build.name)) });
+
 const cvRowOf = (jobUserId: string) => prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId, step: CV_STEP } } });
 
 /** Whether Run all must make the CV: ticked, and none, an old one or a failed one. */
@@ -1517,7 +1474,7 @@ async function startCv(link: LinkRow, given: StepInput, auto: boolean): Promise<
   const own = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id: link.id }, select: { proposalBidderName: true } });
   const template = await cvTemplateOf(link.userId, own.proposalBidderName);
   if (!template) throw new BadRequestError(NO_TEMPLATE);
-  const question = await cvQuestion(template, link.job);
+  const question = await cvQuestion(template, link.job, cvDetailsOf(await bidderNamed(link.userId, own.proposalBidderName)));
   return startExtraRun(link, { step: CV_STEP, method: 'proposalCv', name: 'The CV' }, question, cvInputs(template, link.job), given, auto);
 }
 
@@ -1555,7 +1512,7 @@ export async function downloadCv(actor: UpworkActor, id: string, format: CvForma
   const link = await findOwned(actor, id);
   const build = cvBuildFrom(await cvRowOf(link.id));
   if (!build) throw new BadRequestError('The CV is not made yet.');
-  return cvFile(build, format);
+  return cvFile(await withDetails(link.userId, build), format);
 }
 
 /** The CV the job's email carries (null: "CV" is not ticked). Ticked and not ready: refused, saying why. */
@@ -1567,7 +1524,7 @@ export async function cvForEmail(link: LinkRow): Promise<CvBuild | null> {
   if (!row || !build) throw new BadRequestError('The CV is not made yet: generate it, or untick CV.');
   const why = whyCvOld(row, await cvTemplateOf(link.userId, link.proposalBidderName), link.job);
   if (why.length) throw new BadRequestError(`The CV is out of date (${why.join(', ')}): generate it again, or untick CV.`);
-  return build;
+  return withDetails(link.userId, build);
 }
 
 /** A mailbox signed in in the browser: betaU and betaM type the email there, and cannot attach a file. */

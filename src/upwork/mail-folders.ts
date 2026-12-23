@@ -28,7 +28,7 @@ import { seenByUser } from './person-cards.js';
 import { savedPerson } from './saved-people.js';
 import { bannedAmong } from './mail-ban.js';
 import { ANSWER_FORMAT } from './proposal-text.js';
-import { biddersOf } from './proposal.service.js';
+import { biddersOf } from './bidders.js';
 import { isEmail, mimeOf, ownMailbox, sendFrom, type MailAttachment, type OutgoingMail } from './upwork-mailboxes.js';
 
 export const FOLDERS = ['inbox', 'spam', 'sent', 'drafts', 'trash'] as const;

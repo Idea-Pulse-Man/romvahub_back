@@ -43,6 +43,7 @@ import {
   JobPromptSchema,
   BidderSchema,
   BidderQuerySchema,
+  BidderProfileSchema,
   AddMailboxSchema,
   AddBrowserMailboxSchema,
   BetamReportSchema,
@@ -156,6 +157,7 @@ import * as telegram from '../telegram/upwork-alerts.js';
 import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
 import { modelsForUser } from '../ai/key-models.js';
 import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type MethodInput } from './methods.js';
+import * as bidders from './bidders.js';
 import * as proposal from './proposal.service.js';
 import * as proposalMail from './proposal-mail.js';
 import { CV_FACTS_MAX, cvTemplateFile, exampleTemplate } from './proposal-cv.js';
@@ -785,10 +787,19 @@ upworkRouter.put('/prompt-defaults', validate({ body: PromptsSchema }), async (r
   res.json(await proposal.saveDefaultPrompts(actor(req), body));
 });
 
-/** The × in the bidder ▾: a name out of the user's list. */
+/** My profile → Bidder profiles (2026-12-23, bidders.ts): the list, one saved, one taken out (also the × in the bidder ▾). */
+upworkRouter.get('/me/bidders', async (req, res) => {
+  res.json({ bidders: await bidders.listBidders(actor(req).id) });
+});
+
+upworkRouter.put('/me/bidders', validate({ body: BidderProfileSchema }), async (req, res) => {
+  const { oldName, ...input } = (req as ValidatedRequest<z.infer<typeof BidderProfileSchema>>).valid.body;
+  res.json(await bidders.saveBidderProfile(actor(req).id, oldName ?? null, input));
+});
+
 upworkRouter.delete('/me/bidders', validate({ query: BidderQuerySchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof BidderQuerySchema>>;
-  res.json(await proposal.removeBidder(actor(req).id, valid.query.name));
+  res.json(await bidders.removeBidder(actor(req).id, valid.query.name));
 });
 
 // My profile → Mail (PLAN.md §1 phase 2): the mailboxes proposals go out from, the US cold-email footer, No more emails.

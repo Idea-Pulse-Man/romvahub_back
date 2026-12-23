@@ -10,7 +10,7 @@ import { imageIdOf } from './mail-images.js';
 import { escapeHtml, type EmailParts } from './mail-styles.js';
 
 /** The most signatures a user keeps (as many as bidders). */
-export const SIGNATURES_MAX = 20;
+export const SIGNATURES_MAX = 100;
 
 export interface MailSignature {
   /** The bidder it belongs to: its name is the signature's first line. */
@@ -62,7 +62,7 @@ export function signatureFor(list: MailSignature[], bidder: string | null | unde
   return bidder?.trim() ? (list.find((one) => sameName(one.bidder, bidder)) ?? null) : null;
 }
 
-function webLink(value: string | null | undefined, what: string): string | null {
+export function webLink(value: string | null | undefined, what: string): string | null {
   const text = value?.trim();
   if (!text) return null;
   const url = /^[a-z][a-z\d+.-]*:/i.test(text) ? text : `https://${text}`;

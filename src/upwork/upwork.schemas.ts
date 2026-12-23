@@ -255,6 +255,9 @@ export const MarkPersonSchema = z.object({ right: z.boolean() });
 /** Merge: the other card, which goes into this one. */
 export const MergePersonSchema = z.object({ withId: personId });
 
+/** "Find same client": the client picked in the pop-up, and which of their people. */
+export const UseClientMatchSchema = z.object({ matchId: z.string().trim().min(1).max(60), personIds: z.array(personId).min(1).max(10) });
+
 /** The client's person to show and contact: one of the names the reviews gave. */
 export const ClientPersonSchema = z.object({ name: z.string().trim().min(1).max(50) });
 
@@ -709,6 +712,7 @@ export type BetaULogFileQuery = z.infer<typeof BetaULogFileQuerySchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;
 export type SaveKeyInput = z.infer<typeof SaveKeySchema>;
 export type SaveContactInput = z.infer<typeof SaveContactSchema>;
+export type UseClientMatchInput = z.infer<typeof UseClientMatchSchema>;
 export type ClientInfoInput = z.infer<typeof ClientInfoSchema>;
 export type DeleteUpworkJobsInput = z.infer<typeof DeleteUpworkJobsSchema>;
 export type CreateUpworkTokenInput = z.infer<typeof CreateUpworkTokenSchema>;

@@ -20,6 +20,7 @@ import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
 import { clientNames, companyByDomain, domainOf, isFamousHost, MAX_EACH, ownWebsite, realCompany, wrongCompany } from './contact-text.js';
+import { clientMatches, useMatch } from './client-match.js';
 import { clientRetyped, companyReread, linkJob, noteNobody } from './clients.js';
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
 import { RULES_VERSION } from './client-rules.js';
@@ -841,6 +842,18 @@ export async function saveJobClient(actor: UpworkActor, id: string, input: Clien
   await prisma.upworkJob.update({ where: { id: link.jobId }, data });
   await clientRetyped(before, link.jobId);
   await jobWritten(link.jobId);
+  return getJob(actor, id);
+}
+
+/** "Find same client" (`client-match.ts`): the saved clients that may be this job's, for the user to pick from. No AI. */
+export async function findJobClientMatches(actor: UpworkActor, id: string) {
+  const link = await findOwned(actor, id);
+  return clientMatches(actor.id, link.jobId);
+}
+
+export async function useJobClientMatch(actor: UpworkActor, id: string, input: { matchId: string; personIds: string[] }) {
+  const link = await findOwned(actor, id);
+  await useMatch(actor.id, link.jobId, input.matchId, input.personIds);
   return getJob(actor, id);
 }
 

@@ -107,6 +107,7 @@ import {
   UpworkJobIdParamsSchema,
   ClientPersonSchema,
   ClientInfoSchema,
+  UseClientMatchSchema,
   UpworkTokenIdParamsSchema,
   WatchBeatSchema,
   BetaULogsSchema,
@@ -121,6 +122,7 @@ import {
   type PersonContactInput,
   type SaveContactInput,
   type ClientInfoInput,
+  type UseClientMatchInput,
   type SaveKeyInput,
   type SaveUpworkJobsInput,
   type UpdateUpworkJobInput,
@@ -441,6 +443,17 @@ upworkRouter.put(
     res.json(await upwork.saveJobClient(actor(req), valid.params.id, valid.body));
   },
 );
+
+/** The saved clients that may be this job's (same reviews, name, numbers that grew), and the one picked. No AI. */
+upworkRouter.get('/jobs/:id/client-matches', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await upwork.findJobClientMatches(actor(req), valid.params.id));
+});
+
+upworkRouter.post('/jobs/:id/client-matches/use', validate({ params: UpworkJobIdParamsSchema, body: UseClientMatchSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<UseClientMatchInput, { id: string }>;
+  res.json(await upwork.useJobClientMatch(actor(req), valid.params.id, valid.body));
+});
 
 upworkRouter.post('/jobs/:id/people/:personId/merge', validate({ params: PersonParamsSchema, body: MergePersonSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<{ withId: string }, { id: string; personId: string }>;

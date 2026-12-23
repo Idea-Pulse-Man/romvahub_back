@@ -295,22 +295,13 @@ export function unsubscribeHeaders(claim: UnsubscribeClaim, mailbox: string): Re
   };
 }
 
-/** Someone clicked unsubscribe: a bell notification for the user (nothing is added to a list by itself). */
+/** Someone clicked unsubscribe: they are never emailed again (mail-replies.ts), and the user's bell says so. */
 export async function noteUnsubscribe(claim: UnsubscribeClaim): Promise<boolean> {
   const box = await prisma.upworkMailbox.findUnique({ where: { id: claim.m }, select: { userId: true, address: true } });
   if (!box || box.userId !== claim.u) return false;
-  // One a day per person is enough (mail apps may send the one-click twice).
-  const title = `Unsubscribe: ${claim.t}`.slice(0, 200);
-  const recent = await prisma.notification.findFirst({ where: { recipientId: claim.u, title, createdAt: { gt: new Date(Date.now() - DAY) } }, select: { id: true } });
-  if (recent) return true;
-  await prisma.notification.create({
-    data: {
-      recipientId: claim.u,
-      title,
-      message: `${claim.t} asked not to get emails from ${box.address} again. Mark them “No more emails” on My profile → Mail.`.slice(0, 1000),
-      link: '/upwork/profile/mail',
-    },
-  });
+  // Loaded here: mail-replies.ts reaches this file through the mailboxes.
+  const { unsubscribeByLink } = await import('./mail-replies.js');
+  await unsubscribeByLink(claim.u, box.address, claim.t);
   return true;
 }
 

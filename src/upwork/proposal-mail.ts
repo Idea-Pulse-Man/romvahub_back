@@ -47,7 +47,8 @@ import { browserSender, isEmail, listMailboxes, ownMailbox, sendFrom, shownMailb
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
 import { checkWarmup, inMailboxTurn, nextSlot, threadOf, zoneOf } from './mail-inbox.js';
-import { bouncedEmails, stopAutoFollow } from './mail-replies.js';
+import { stopAutoFollow } from './mail-replies.js';
+import { bannedAmong, refuseBanned } from './mail-ban.js';
 import { mailboxConnected } from './betam.js';
 import type { RouteInput } from './methods.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
@@ -86,6 +87,7 @@ const listOf = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && isEmail(v)).map((v) => v.trim().toLowerCase()) : [];
 
 export async function mailSettings(userId: string): Promise<MailSettings> {
+  const unsubscribed = prisma.upworkMailMark.findMany({ where: { userId, kind: 'unsubscribed' }, orderBy: { at: 'desc' }, select: { email: true }, distinct: ['email'], take: 5000 });
   const row = await prisma.upworkUserSettings.findUnique({
     where: { userId },
     select: {
@@ -106,7 +108,8 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
   return {
     optOut: row?.mailOptOut?.trim() || DEFAULT_OPT_OUT,
     unsubscribeLink: row?.mailUnsubscribeLink ?? true,
-    noMoreEmails: listOf(row?.noMoreEmails),
+    // With those who unsubscribed from this user, so each can be seen and taken off.
+    noMoreEmails: [...new Set([...listOf(row?.noMoreEmails), ...(await unsubscribed).map((mark) => mark.email)])],
     defaultStyle: row?.mailStyleDefault || DEFAULT_STYLE,
     lastMailboxId: row?.lastMailboxId ?? null,
     dailyLimit: row?.mailDailyLimit ?? 50,
@@ -176,13 +179,14 @@ export async function signaturePreview(userId: string, signature: SignatureInput
   return { html };
 }
 
-/** "No more emails" on an address (from Apply ▾), or off again (My profile → Mail). */
+/** "No more emails" on an address (from Apply ▾), or off again (My profile → Mail): its "Unsubscribed" marks go too. */
 export async function markNoMoreEmails(userId: string, email: string, on: boolean): Promise<MailSettings> {
   const value = email.trim().toLowerCase();
   if (!isEmail(value)) throw new BadRequestError('That is not an email address.');
   const now = (await mailSettings(userId)).noMoreEmails;
   const next = on ? [value, ...now.filter((one) => one !== value)].slice(0, 5000) : now.filter((one) => one !== value);
   await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, noMoreEmails: next }, update: { noMoreEmails: next } });
+  if (!on) await prisma.upworkMailMark.deleteMany({ where: { userId, email: value, kind: 'unsubscribed' } });
   return mailSettings(userId);
 }
 
@@ -561,17 +565,17 @@ function styleDesigned(style: StyleView): boolean {
 async function emailView(link: ProposalLink, actorId: string, from: string | null = null, toGiven: string[] | null = null): Promise<EmailView> {
   const mine = link.userId === actorId;
   await expireMailTasks(link.userId);
-  const [proposal, settings, row, sentRows, mailTask, queueRows, bounced] = await Promise.all([
+  const [proposal, settings, row, sentRows, mailTask, queueRows] = await Promise.all([
     proposalView(link, actorId),
     mailSettings(link.userId),
     htmlRowOf(link),
     prisma.upworkMailSent.findMany({ where: { jobUserId: link.id }, orderBy: { sentAt: 'desc' }, take: 10 }),
     latestMailTask(link.id),
     prisma.upworkMailQueue.findMany({ where: { jobUserId: link.id, status: { not: 'sent' } }, orderBy: { sendAfter: 'asc' }, take: 10 }),
-    bouncedEmails(link.userId),
   ]);
-  // Never emailed: "No more emails" and, PLAN.md §9, the addresses that bounced.
-  const blocked = [...new Set([...settings.noMoreEmails, ...bounced])];
+  // Never emailed: "No more emails" and, PLAN.md §9, those who unsubscribed and the addresses that bounced.
+  const { bounced, stopped } = await bannedAmong(link.userId, [...jobRecipients(link.job).list.map((one) => one.email), ...sentRows.map((one) => one.toAddress)]);
+  const blocked = [...new Set([...stopped, ...bounced])];
   const mailboxes = mine ? await listMailboxes(link.userId) : [];
   const queued: QueuedMail[] = queueRows.map((one) => ({
     id: one.id,
@@ -683,7 +687,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     emails,
     recipients: found.list,
     to,
-    noMoreEmails: emails.filter((email) => settings.noMoreEmails.includes(email)),
+    noMoreEmails: emails.filter((email) => stopped.includes(email)),
     bounced: emails.filter((email) => bounced.includes(email)),
     autoFollow: mine ? autoFollowOf(link, settings) : null,
     mailboxes,
@@ -859,7 +863,7 @@ export async function sendTest(actor: UpworkActor, id: string, mailboxId: string
   const link = await ownLink(actor, id);
   const box = await ownMailbox(link.userId, mailboxId);
   const to = toGiven?.trim().toLowerCase() || box.address;
-  if ((await mailSettings(link.userId)).noMoreEmails.includes(to)) throw new BadRequestError(`${to} is marked “No more emails”: romva does not send to it.`);
+  await refuseBanned(link.userId, to);
   const now = await emailView(link, link.userId, box.address, null);
   if (!now.subject || !now.html || !now.text) throw new BadRequestError(now.problems[0] ?? 'The email is not ready yet.');
   const subject = `[Test] ${now.subject}`;
@@ -889,9 +893,8 @@ export async function applyByEmail(actor: UpworkActor, id: string, input: { mail
 /** Sends the job's email from `mailboxId` to `toGiven` (null: who the page shows), in one email to them all. */
 async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] | null): Promise<void> {
   const box = await ownMailbox(link.userId, mailboxId);
-  const blocked = (await mailSettings(link.userId)).noMoreEmails;
   const asked = toGiven?.map((one) => one.trim().toLowerCase()).filter(Boolean) ?? null;
-  for (const one of asked ?? []) if (blocked.includes(one)) throw new BadRequestError(`${one} is marked “No more emails”: romva does not send to it.`);
+  if (asked) await refuseBanned(link.userId, asked);
   // The email as it goes out from this mailbox (the unsubscribe link carries its address) to these people.
   const now = await emailView(link, link.userId, box.address, asked);
   if (asked?.some((one) => !now.emails.includes(one))) throw new BadRequestError('Send only to an email found for this job.');

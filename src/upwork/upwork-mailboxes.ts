@@ -25,7 +25,7 @@ import { microsoftApp, safeOrigin } from '../mail/mail.service.js';
 import { signState, type OAuthState } from '../mail/oauth-state.js';
 import { checkDomain, newMessageId, sentLastDay, unsubscribeHeaders, warmupOf, type DomainCheck, type ReplyTo } from './mail-inbox.js';
 import { connectedIn } from './betam.js';
-import { refuseBounced } from './mail-bounced.js';
+import { refuseBanned } from './mail-ban.js';
 import { BROWSER_NAMES, startMailTask, type BrowserProvider, type MailTaskView } from './upwork-mail-tasks.js';
 
 /** The app-password services romva knows the server of. */
@@ -582,17 +582,17 @@ export async function finishGoogleConnect(state: OAuthState, query: Record<strin
 /**
  * Sends one email from the user's mailbox; the mailbox notes when, or why it failed. `unsubscribe`: a
  * List-Unsubscribe header to the mailbox itself (the US cold-email style; Graph cannot set it). Never to an address
- * that bounced.
+ * that bounced or unsubscribed (`anyway`: a reply by hand to someone who unsubscribed).
  */
 export async function sendFrom(
   userId: string,
   mailboxId: string,
-  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text' | 'attachments'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null },
+  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text' | 'attachments'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null; anyway?: boolean },
 ): Promise<{ messageId: string | null; threadId: string | null; from: string; mailboxId: string }> {
   const row = await ownMailbox(userId, mailboxId);
   if (row.kind === 'browser') throw new BadRequestError(`${row.address} sends through betaU in your browser, not from romva.`);
-  await refuseBounced(userId, mail.to);
-  const { fromName, unsubscribe, reply, ...rest } = mail;
+  const { fromName, unsubscribe, reply, anyway, ...rest } = mail;
+  await refuseBanned(userId, mail.to, { anyway });
   const outgoing: OutgoingMail = {
     ...rest,
     from: { name: fromName ?? row.fromName, address: row.address },

@@ -23,7 +23,7 @@ import { composeQuestion, freeQuestion, lookOf, workCards, type ComposePurpose }
 import { signatureFor } from './mail-signature.js';
 import { emailText, fillStyle, styleOf, withFooter, type EmailParts } from './mail-styles.js';
 import { jobRecipients, mailSettings, namesLine } from './proposal-mail.js';
-import { bouncedEmails } from './mail-replies.js';
+import { bannedAmong } from './mail-ban.js';
 import { biddersOf, htmlPromptOf, portfolioOf, type StepInput } from './proposal.service.js';
 import { splitTitle, proposalResult } from './proposal-text.js';
 import { isEmail, ownMailbox, sendFrom } from './upwork-mailboxes.js';
@@ -123,13 +123,12 @@ async function render(row: DraftRow, to: DraftRecipient | null, from: string | n
 
 async function viewOf(row: DraftRow): Promise<DraftView> {
   const to = recipientsOf(row.to);
-  const [style, brand, words, design, queue, settings] = await Promise.all([
+  const [style, brand, words, design, queue] = await Promise.all([
     styleOf(row.userId, row.styleKey ?? 'web-clean'),
     brandOf(row.userId, row.brand),
     row.wordsAiId ? getMailAi(row.userId, row.wordsAiId).catch(() => null) : null,
     row.designAiId ? getMailAi(row.userId, row.designAiId).catch(() => null) : null,
     prisma.upworkMailQueue.findMany({ where: { draftId: row.id }, orderBy: { sendAfter: 'asc' }, take: 300 }),
-    mailSettings(row.userId),
   ]);
   const shown = await render(row, to[0] ?? null);
   const designs = designsOf(row.designs);
@@ -137,8 +136,9 @@ async function viewOf(row: DraftRow): Promise<DraftView> {
   if (!to.length) problems.push('Add someone to send to.');
   if (!row.subject.trim() || !row.text.trim()) problems.push('Write the email first (✨ Write with AI, or type it).');
   if (row.by === 'free' && !designs.length) problems.push('Make the design first, or let romva make it.');
-  // PLAN.md §9: addresses that bounced are skipped too.
-  const never = [...settings.noMoreEmails, ...(await bouncedEmails(row.userId))];
+  // PLAN.md §9: addresses that bounced or unsubscribed (any romva user's) are skipped too.
+  const banned = await bannedAmong(row.userId, to.map((one) => one.email));
+  const never = [...banned.stopped, ...banned.bounced];
   const blocked = to.filter((one) => never.includes(one.email));
   if (blocked.length) problems.push(`${blocked.length} address${blocked.length > 1 ? 'es are' : ' is'} marked “No more emails” or “Address not found”: skipped.`);
   return {
@@ -364,9 +364,9 @@ export async function sendDraft(userId: string, id: string, input: { mailboxId: 
   const blocking = view.problems.filter((problem) => !problem.includes('No more emails'));
   if (blocking.length) throw new BadRequestError(blocking[0]!);
   if (row.status === 'sending') throw new BadRequestError('This email is being sent already.');
-  const settings = await mailSettings(userId);
   const already = new Set((await prisma.upworkMailQueue.findMany({ where: { draftId: row.id, status: 'sent' }, select: { toEmail: true } })).map((q) => q.toEmail));
-  const never = [...settings.noMoreEmails, ...(await bouncedEmails(userId))];
+  const banned = await bannedAmong(userId, to.map((one) => one.email));
+  const never = [...banned.stopped, ...banned.bounced];
   const people = to.filter((one) => !never.includes(one.email) && !already.has(one.email));
   if (!people.length) throw new BadRequestError('Nobody left to send to.');
   const mails: Array<{ person: DraftRecipient; mail: { subject: string; html: string; text: string } }> = [];

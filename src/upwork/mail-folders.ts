@@ -26,7 +26,7 @@ import { escapeHtml, letterHtml } from './mail-styles.js';
 import { savedContact } from './contact.service.js';
 import { seenByUser } from './person-cards.js';
 import { savedPerson } from './saved-people.js';
-import { mailSettings } from './proposal-mail.js';
+import { bannedAmong } from './mail-ban.js';
 import { ANSWER_FORMAT } from './proposal-text.js';
 import { biddersOf } from './proposal.service.js';
 import { isEmail, mimeOf, ownMailbox, sendFrom, type MailAttachment, type OutgoingMail } from './upwork-mailboxes.js';
@@ -522,7 +522,7 @@ export async function getMessage(userId: string, id: string, place: Place): Prom
   const asked = peopleIn(mail.envelope?.replyTo);
   const replyTo = others(mine ? row.to : asked.length ? asked : row.from ? [row.from] : [], own);
   const replyAll = [...new Set([...replyTo, ...others([...row.to, ...cc], own)])];
-  const [links, settings] = await Promise.all([linksOf(userId, replyAll), mailSettings(userId)]);
+  const [links, banned] = await Promise.all([linksOf(userId, replyAll), bannedAmong(userId, replyAll)]);
   return {
     ...row,
     cc,
@@ -532,7 +532,7 @@ export async function getMessage(userId: string, id: string, place: Place): Prom
     text,
     attachments: files.map(({ part, name, type, size }) => ({ part, name, type, size })),
     links,
-    blocked: replyAll.filter((email) => settings.noMoreEmails.includes(email)),
+    blocked: banned.stopped,
   };
 }
 
@@ -617,8 +617,7 @@ async function recipients(userId: string, to: string[], anyway: boolean): Promis
   if (bad) throw new BadRequestError(`“${bad}” is not an email address.`);
   if (!list.length) throw new BadRequestError('Say who it goes to.');
   if (!anyway) {
-    const never = (await mailSettings(userId)).noMoreEmails;
-    const blocked = list.filter((one) => never.includes(one));
+    const blocked = (await bannedAmong(userId, list)).stopped;
     if (blocked.length) throw new BadRequestError(`${blocked.join(', ')} asked for no more emails. Press Send anyway if you still want to.`);
   }
   return list;
@@ -642,11 +641,11 @@ export function headerOf(raw: string, name: string): string {
   return lines.find((line) => line.toLowerCase().startsWith(`${name.toLowerCase()}:`))?.slice(name.length + 1).trim() ?? '';
 }
 
-async function sendNow(userId: string, id: string, mail: { to: string[]; subject: string; html: string; text: string; reply: ReplyTo | null; attachments?: MailAttachment[] }): Promise<void> {
+async function sendNow(userId: string, id: string, mail: { to: string[]; subject: string; html: string; text: string; reply: ReplyTo | null; attachments?: MailAttachment[]; anyway: boolean }): Promise<void> {
   const fromName = await nameUsed(id, mail.to);
   const to = mail.to.join(', ');
-  const { subject, html, text, reply, attachments } = mail;
-  const sent = await sendFrom(userId, id, { fromName, to, subject, html, text, reply, ...(attachments?.length ? { attachments } : {}) });
+  const { subject, html, text, reply, attachments, anyway } = mail;
+  const sent = await sendFrom(userId, id, { fromName, to, subject, html, text, reply, anyway, ...(attachments?.length ? { attachments } : {}) });
   // Counts in the mailbox's daily limit; no job's proposal or follow-up.
   await prisma.upworkMailSent.create({
     data: { jobUserId: null, mailboxId: id, fromAddress: sent.from, toAddress: to, subject, messageId: sent.messageId, kind: 'reply', bidderName: fromName },
@@ -676,7 +675,7 @@ export async function replyTo(userId: string, id: string, input: Place & { to: s
     }),
   );
   const subject = input.subject.trim() || (/^re:/i.test(original.subject) ? original.subject : `Re: ${original.subject}`);
-  await sendNow(userId, id, { to, subject, text: `${text}\n\n${original.quote.text}`, html: plainHtml(text, original.quote.html), reply: original.reply });
+  await sendNow(userId, id, { to, subject, text: `${text}\n\n${original.quote.text}`, html: plainHtml(text, original.quote.html), reply: original.reply, anyway: input.anyway });
   // The mailbox shows it as answered; the reply went even when this does not work.
   await withBox(userId, id, (conn) => inPlace(conn, input, () => conn.client.messageFlagsAdd(String(input.uid), ['\\Answered'], { uid: true }))).catch(() => undefined);
   return { sent: true };
@@ -740,7 +739,7 @@ export async function saveBoxDraft(
   }));
   const html = old.body.html && text === old.body.text ? old.body.html : plainHtml(text);
   const subject = input.subject.trim();
-  if (input.send) await sendNow(userId, id, { to, subject, text, html, reply, attachments });
+  if (input.send) await sendNow(userId, id, { to, subject, text, html, reply, attachments, anyway: input.anyway });
   const toTrash = async (conn: Conn) => {
     const trash = await pathOf(conn, 'trash', true);
     await inPlace(conn, place, () => moveTo(conn, [place.uid], trash!));

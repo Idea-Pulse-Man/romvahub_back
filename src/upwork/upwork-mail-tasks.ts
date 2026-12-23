@@ -14,7 +14,7 @@ import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { logger } from '../logger.js';
 import { setStatus } from './live.js';
-import { refuseBounced } from './mail-bounced.js';
+import { refuseBanned } from './mail-ban.js';
 
 /**
  * The mail sites sent from in the browser: Gmail, Outlook.com, Outlook for work or school (betaU and betaM), and
@@ -75,7 +75,7 @@ export const mailTaskView = (row: TaskRow): MailTaskView => ({
 
 const providerName = (provider: string) => BROWSER_NAMES[provider as BrowserProvider] ?? provider;
 
-/** A new task for betaU: the email exactly as it goes out. Never to an address that bounced. */
+/** A new task for betaU: the email exactly as it goes out. Never to an address that bounced or unsubscribed. */
 export async function startMailTask(input: {
   userId: string;
   jobUserId: string | null;
@@ -89,7 +89,7 @@ export async function startMailTask(input: {
   /** Inbox first (PLAN.md §6): a plain letter while the job has a designed email. */
   heldDesign?: boolean;
 }): Promise<MailTaskView> {
-  await refuseBounced(input.userId, input.to);
+  await refuseBanned(input.userId, input.to);
   const row = await prisma.upworkMailTask.create({
     data: {
       kind: input.kind ?? 'proposal',

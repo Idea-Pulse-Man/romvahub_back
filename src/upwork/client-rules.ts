@@ -10,6 +10,7 @@
  * (`client-reread.ts`), and the study log says which version missed a fact.
  */
 import { historyTitles, plainWords, realCompany, TOOL_NAMES } from './contact-text.js';
+import { notAName } from './not-a-name.js';
 
 export const RULES_VERSION = 2;
 
@@ -91,7 +92,7 @@ export function namesFromReviews(reviews: string[], freelancers: Array<string | 
   const others = new Set(
     freelancers.flatMap((name) => String(name ?? '').toLowerCase().split(/[^\p{L}-]+/u)).filter((w) => w.length > 1),
   );
-  const ok = (name: string) => !NOT_NAMES.has(name.toLowerCase()) && !NOT_COMPANY.has(name.toLowerCase()) && !others.has(name.toLowerCase());
+  const ok = (name: string) => !NOT_NAMES.has(name.toLowerCase()) && !NOT_COMPANY.has(name.toLowerCase()) && !notAName(name) && !others.has(name.toLowerCase());
   // "Allan is one of the best clients" is a person; "Docker was installed" is not.
   const sureOf = (after: string | undefined, weight: number) => (after !== undefined && ABOUT_A_PERSON.test(after) ? 2 : weight);
   const score = new Map<string, number>();
@@ -652,7 +653,7 @@ const SIGNED_INLINE = new RegExp(
  */
 export function namesFromDescription(description: string | null | undefined): string[] {
   const text = String(description ?? '').replace(/\*\*|__/g, '');
-  const ok = (name: string | undefined): name is string => Boolean(name) && words(name!).every((word) => !NOT_NAMES.has(word) && !NOT_COMPANY.has(word));
+  const ok = (name: string | undefined): name is string => Boolean(name) && !notAName(name) && words(name!).every((word) => !NOT_NAMES.has(word) && !NOT_COMPANY.has(word));
   for (const re of POSTER_SAID) {
     const match = text.match(re);
     if (match && ok(match[1])) return [match[1]];

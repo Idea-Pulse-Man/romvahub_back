@@ -4,6 +4,7 @@
  * LinkedIn, the founder). Plain rules, no AI and no network.
  */
 import * as cheerio from 'cheerio';
+import { notAName } from './not-a-name.js';
 
 /** The contact kept with a job (`upwork_jobs.contact`). */
 export interface UpworkContact {
@@ -121,11 +122,12 @@ export const squash = (text: string | null | undefined) =>
  */
 export function clientNames(job: { clientName: string | null; clientNames?: string[] | null }): string[] {
   const list = (job.clientNames ?? []).map((name) => name.trim()).filter(Boolean);
-  if (list.length) return list;
+  // Names kept from before 12-23 may hold an ordinary word ("Training").
+  if (list.length) return list.filter((name) => !notAName(name));
   return (job.clientName ?? '')
     .split(/\s+(?:and|&)\s+/i)
     .map((part) => part.trim())
-    .filter(Boolean);
+    .filter((part) => part && !notAName(part));
 }
 
 /** A company's name without "Inc", "LLC"…, squashed. */

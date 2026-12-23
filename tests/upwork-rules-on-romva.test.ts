@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
-import { healCompanies, rereadJobs } from '../src/upwork/client-reread.js';
+import { healCompanies, healNames, rereadJobs } from '../src/upwork/client-reread.js';
 import { RULES_VERSION } from '../src/upwork/client-rules.js';
 import { checkPage, pageHooks } from '../src/upwork/page-check.js';
 import { createUser, type TestUser } from './helpers.js';
@@ -92,6 +92,25 @@ describe('a wrong company saved before ("Unity", 2026-12-22)', () => {
     // Saved again with the company known now: it takes the wrong one's place.
     await user.agent.post('/api/upwork/jobs').set('x-betau-version', '2.6.0').send({ jobs: [job({ upworkId: none.upworkId, clientCompany: 'Salim Studios' })] }).expect(200);
     expect(await company(none.id)).toBe('Salim Studios');
+  });
+
+  it('an ordinary word kept as a client’s name ("Training", 12-23) is shown nowhere, and taken off the job and the client', async () => {
+    const user = await upworkUser();
+    const client = await prisma.upworkClient.create({ data: { name: 'Training', names: ['Training', 'Anurag'], company: 'Cendance Systems Inc.' } });
+    const card = (id: string, name: string, extra = {}) => ({ id, name, role: 'poster', match: 'strong', reason: 'Posted this job (from the job page)', foundBy: 'Job page', addedAt: new Date().toISOString(), contact: {}, ...extra });
+    const one = job({ clientNames: ['Anurag', 'Training'], clientName: 'Anurag' });
+    await user.agent.post('/api/upwork/jobs').send({ jobs: [one] }).expect(200);
+    const saved = await prisma.upworkJob.update({
+      where: { upworkId: one.upworkId },
+      data: { clientName: 'Training', clientNames: ['Training', 'Anurag', 'Anu'], clientId: client.id, people: [card('a', 'Anurag Kumar'), card('t', 'Training'), card('s', 'Support', { right: true })] },
+    });
+    const link = await prisma.upworkJobUser.findFirstOrThrow({ where: { jobId: saved.id } });
+    const shown = (await user.agent.get(`/api/upwork/jobs/${link.id}`).expect(200)).body;
+    expect(shown.people.map((p: { name: string }) => p.name)).toEqual(['Anurag Kumar', 'Support']);
+    expect(await healNames()).toBe(1);
+    expect(await prisma.upworkJob.findUniqueOrThrow({ where: { id: saved.id } })).toMatchObject({ clientName: 'Anurag', clientNames: ['Anurag', 'Anu'] });
+    expect(await prisma.upworkClient.findUniqueOrThrow({ where: { id: client.id } })).toMatchObject({ name: 'Anurag', names: ['Anurag', 'Anu'] });
+    expect(await healNames()).toBe(0);
   });
 });
 

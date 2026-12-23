@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
 import { isFamous, isFamousHost, withoutFamous, EMPTY_CONTACT, companyInTitle, domainOf, isGenericEmail, otherCompanyEmail, plainSentence, rootDomain, squash, withAll, type EmailContext, type UpworkContact } from './contact-text.js';
+import { notAName } from './not-a-name.js';
 import { nameInAddress, nameParts, nearFirstName, sameFirstName } from './person-name.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 import { english } from './translate.js';
@@ -156,6 +157,8 @@ export function peopleOf(json: unknown): UpworkPerson[] {
     const name = str(row['name']);
     if (!id || !name) return [];
     const contact = obj(row['contact']);
+    // 12-23: "Training", read out of a review: no person, unless someone picked the card or a search found something on it.
+    if (notAName(name) && row['right'] !== true && !row['linkedin'] && !contact['info'] && /^(?:Job page|Website)$/.test(str(row['foundBy']) ?? '')) return [];
     const saved = contact['info'] && typeof contact['info'] === 'object' ? obj(contact['info']) : null;
     const info = saved ? withoutFamous(withAll({ ...EMPTY_CONTACT, ...saved, emails: [], phones: [] } as UpworkContact, { emails: saved['emails'], phones: saved['phones'] })) : null;
     // An AI may write the company into the title only ("Founder, Kohabit"): taken from there.

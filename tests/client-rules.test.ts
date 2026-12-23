@@ -22,6 +22,9 @@ To freelancer: Leo K. 5.0 Thanks Leo.`;
     expect(namesFromReviews(['Docker was installed on day one.', 'Worked with Python and Django.'])).toEqual([]);
     expect(namesFromReviews(['Working with Anna was great.', 'Mark was there.'])).toEqual(['Anna']);
     expect(namesFromReviews(['Thanks for the great job, Neha.'], ['Neha S.'])).toEqual([]);
+    // 12-23: ordinary words with a capital are nobody; first names that are words too stay.
+    for (const word of ['Training', 'Support', 'Dashboard', 'Consultation', 'Scholarship']) expect(namesFromReviews([`It was great working with ${word}.`]), word).toEqual([]);
+    for (const name of ['Grant', 'Will', 'Major', 'Clement', 'Weiming', 'Danish', 'Paris', 'Marion']) expect(namesFromReviews([`It was great working with ${name}.`]), name).toEqual([name]);
   });
 
   it('reads the poster who signs or names themself', () => {

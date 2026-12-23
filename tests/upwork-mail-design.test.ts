@@ -98,7 +98,10 @@ describe('website look, the cleaner, colors and designs', () => {
       'Could we have a call about the first milestone?',
     ].join('\n\n');
     expect(splitLetter(long).sections.map((one) => [one.kind, one.paragraphs.length])).toEqual([['approach', 2], ['plan', 1], ['terms', 4], ['next', 1]]);
+    // The work is the first section wherever the letter has it, also when it is only the work cards (2026-12-22).
+    expect(splitLetter(letter.replace('I previously worked on On My Way.', "I'd reuse the API.")).sections.map((one) => one.kind)).toEqual(['work', 'approach', 'plan', 'next']);
     const cards = fillStyle(BUILTIN_STYLES.find((style) => style.key === 'web-landing')!.html, { ...PARTS, letter: long });
+    expect(/<h2[^>]*>([^<]*)</.exec(cards)?.[1]).toBe('Work');
     for (const title of ['Authentication', 'Security', 'Timeline, price and availability', 'Running costs', 'Plan']) expect(cards).toMatch(new RegExp(`<h[23][^>]*>${title}</h`));
     for (const figure of ['5–7 weeks', '$7,000–$9,500 USD', '$60–$200/month', '30 hours a week']) expect(cards).toContain(`>${figure}</div>`);
     expect(cards).toContain('Then I&#39;d move one workflow.');

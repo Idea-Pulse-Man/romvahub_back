@@ -98,6 +98,7 @@ export const DEFAULT_WEBSITE_PROMPT =
   'behind it; the logo or the sender\'s name, the title, the greeting and the first paragraph in white over it), then ' +
   'the rest of the letter split into sections with short headings (work done before, how it would be built, the plan ' +
   'or milestones, the timeline, price and availability, the next step as a colored band; only those the letter has). ' +
+  'The work done before, with the cards of the works given, is always the first section, right under the hero. ' +
   'Never leave a long block of text: "how it would be built" is small cards, two a row, one per topic with a short ' +
   'title; each milestone or step is its own numbered card with its price and time as chips; the timeline, the price, ' +
   'the running costs and the availability are cards with the figure big over its sentence. Use white and soft backgrounds by turns, cards for the works given ' +

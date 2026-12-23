@@ -103,7 +103,8 @@ export function splitLetter(letter: string): LetterSections {
     paragraphs.pop();
   }
 
-  // One section of a kind: the work and the build in the letter's order, then the plan, the terms and the next step.
+  // One section of a kind: the work always first (the user, 2026-12-22: "relevant work first"), then the build, the
+  // plan, the terms and the next step.
   const found = new Map<SectionKind, string[]>();
   const rest = [...paragraphs, ...free];
   for (const [i, paragraph] of rest.entries()) {
@@ -111,7 +112,7 @@ export function splitLetter(letter: string): LetterSections {
     const kind = kindOf(/:$/.test(paragraph) && rest[i + 1] ? rest[i + 1]! : paragraph);
     found.set(kind, [...(found.get(kind) ?? []), paragraph]);
   }
-  const rank = (kind: SectionKind) => (kind === 'plan' ? 1 : kind === 'terms' ? 2 : 0);
+  const rank = (kind: SectionKind) => ({ work: 0, approach: 1, plan: 2, terms: 3, next: 4 })[kind];
   const sections = [...found].map(([kind, own]) => ({ kind, paragraphs: own })).sort((a, b) => rank(a.kind) - rank(b.kind));
   if (next.length) sections.push({ kind: 'next', paragraphs: next });
   return { greeting, lead, sections, signoff };
@@ -371,11 +372,7 @@ export function sectionsHtml(parts: EmailParts, brand: BrandLook, options: { box
   const split = splitLetter(letter);
   const sections = split.sections.map((one) => ({ ...one, paragraphs: [...one.paragraphs] }));
   const cards: WorkCard[] = options.withCards ? (parts.cards ?? []) : [];
-  const work = sections.findIndex((one) => one.kind === 'work');
-  if (cards.length && work < 0) {
-    const at = sections.findIndex((one) => one.kind !== 'work' && one.kind !== 'approach');
-    sections.splice(at < 0 ? sections.length : at, 0, { kind: 'work', paragraphs: [] });
-  }
+  if (cards.length && !sections.some((one) => one.kind === 'work')) sections.unshift({ kind: 'work', paragraphs: [] });
   if (!sections.some((one) => one.kind === 'next') && brand.bookingUrl) sections.push({ kind: 'next', paragraphs: [] });
 
   const font = escapeHtml(brand.font);

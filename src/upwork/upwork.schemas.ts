@@ -596,6 +596,37 @@ export const DraftParamsSchema = z.object({ draftId: z.uuid('Not a valid draft i
 export const DraftAiSchema = z.object({ what: z.enum(['words', 'design']), designs: z.number().int().min(1).max(3).nullish(), ...aiRoute });
 export const DraftSendSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.'), test: z.boolean().optional() });
 export const FollowUpSchema = z.object({ jobUserId: z.uuid() });
+/** PLAN.md §12: the folders of the user's password mailboxes. */
+const mailFolder = z.enum(['inbox', 'spam', 'sent', 'drafts', 'trash']);
+const mailUid = z.coerce.number().int().min(1).max(4_294_967_295);
+const mailValidity = z.string().regex(/^\d{1,20}$/, 'Load the list again.');
+const mailPlace = { folder: mailFolder, uid: mailUid, validity: mailValidity };
+const mailTo = z.array(z.string().max(200)).max(30);
+const fresh = z.enum(['1']).optional();
+export const MailBoxParamsSchema = z.object({ boxId: z.uuid('Not a valid mailbox id.') });
+/** A mailbox, or `all` (every password mailbox together). */
+export const MailListParamsSchema = z.object({ boxId: z.union([z.literal('all'), z.uuid('Not a valid mailbox id.')]) });
+export const MailFoldersQuerySchema = z.object({ fresh });
+export const MailListQuerySchema = z.object({ folder: mailFolder.default('inbox'), page: z.coerce.number().int().min(1).max(100_000).default(1), q: z.string().trim().max(200).default(''), fresh });
+export const MailPlaceSchema = z.object(mailPlace);
+export const MailFileQuerySchema = z.object({ ...mailPlace, part: z.string().regex(/^\d+(\.\d+)*$/) });
+export const MailActSchema = z.object({
+  folder: mailFolder,
+  validity: mailValidity,
+  uids: z.array(mailUid).min(1).max(300),
+  action: z.enum(['read', 'unread', 'spam', 'notspam', 'trash', 'restore']),
+});
+export const MailReplySchema = z.object({ ...mailPlace, to: mailTo, subject: z.string().max(500).default(''), text: z.string().max(50_000), anyway: z.boolean().default(false) });
+export const MailReplyAiSchema = z.object({ ...mailPlace, notes: z.string().max(3000).default(''), ...aiRoute });
+export const MailBoxDraftSchema = z.object({
+  uid: mailUid,
+  validity: mailValidity,
+  to: mailTo,
+  subject: z.string().max(500).default(''),
+  text: z.string().max(200_000),
+  send: z.boolean().default(false),
+  anyway: z.boolean().default(false),
+});
 export const ApplySchema = z.object({
   mailboxId: z.uuid('Pick a mailbox to send from.'),
   /** One email or several (one email to them all); none: who the page shows. */

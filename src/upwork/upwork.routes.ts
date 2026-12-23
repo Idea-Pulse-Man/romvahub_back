@@ -7,6 +7,16 @@ import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } fro
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import {
   AiTaskAnswerSchema,
+  MailActSchema,
+  MailBoxDraftSchema,
+  MailBoxParamsSchema,
+  MailFileQuerySchema,
+  MailFoldersQuerySchema,
+  MailListParamsSchema,
+  MailListQuerySchema,
+  MailPlaceSchema,
+  MailReplyAiSchema,
+  MailReplySchema,
   AiTaskFailedSchema,
   AiTaskParamsSchema,
   CreateUpworkTokenSchema,
@@ -151,6 +161,8 @@ import * as brands from './mail-brand.js';
 import * as mailImages from './mail-images.js';
 import * as mailAi from './mail-ai.js';
 import * as compose from './mail-compose.js';
+import * as folders from './mail-folders.js';
+import { contentDisposition } from '../http/content-disposition.js';
 import { blockQuestion, lookOf } from './mail-design.js';
 import { pictureOf } from './site-picture.js';
 import * as cards from './person-cards.js';
@@ -943,6 +955,57 @@ upworkRouter.post('/mail/drafts/:draftId/send', validate({ params: DraftParamsSc
 upworkRouter.post('/mail/drafts/:draftId/stop', validate({ params: DraftParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, z.infer<typeof DraftParamsSchema>>;
   res.json(await compose.stopDraft(actor(req).id, valid.params.draftId));
+});
+
+// The folders of the user's own password mailboxes (PLAN.md §12): always `actor(req).id`, an admin sees only their own.
+type BoxParams = z.infer<typeof MailBoxParamsSchema>;
+
+upworkRouter.get('/mail/boxes/:boxId/folders', validate({ params: MailBoxParamsSchema, query: MailFoldersQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, BoxParams, z.infer<typeof MailFoldersQuerySchema>>;
+  res.json(await folders.listFolders(actor(req).id, valid.params.boxId, valid.query.fresh === '1'));
+});
+
+upworkRouter.get('/mail/boxes/:boxId/messages', validate({ params: MailListParamsSchema, query: MailListQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailListParamsSchema>, z.infer<typeof MailListQuerySchema>>;
+  const { folder, page, q, fresh } = valid.query;
+  res.json(await folders.listMessages(actor(req).id, valid.params.boxId, { folder, page, q, fresh: fresh === '1' }));
+});
+
+upworkRouter.get('/mail/boxes/:boxId/message', validate({ params: MailBoxParamsSchema, query: MailPlaceSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, BoxParams, z.infer<typeof MailPlaceSchema>>;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await folders.getMessage(actor(req).id, valid.params.boxId, valid.query));
+});
+
+upworkRouter.get('/mail/boxes/:boxId/attachment', validate({ params: MailBoxParamsSchema, query: MailFileQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, BoxParams, z.infer<typeof MailFileQuerySchema>>;
+  const file = await folders.getAttachment(actor(req).id, valid.params.boxId, valid.query);
+  // Always a download of plain bytes: an attachment is never shown as a page of romva.
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Disposition', contentDisposition('attachment', file.name));
+  res.send(file.content);
+});
+
+upworkRouter.post('/mail/boxes/:boxId/act', validate({ params: MailBoxParamsSchema, body: MailActSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailActSchema>, BoxParams>;
+  res.json(await folders.actOn(actor(req).id, valid.params.boxId, valid.body));
+});
+
+upworkRouter.post('/mail/boxes/:boxId/reply', validate({ params: MailBoxParamsSchema, body: MailReplySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailReplySchema>, BoxParams>;
+  res.json(await folders.replyTo(actor(req).id, valid.params.boxId, valid.body));
+});
+
+upworkRouter.post('/mail/boxes/:boxId/reply-ai', validate({ params: MailBoxParamsSchema, body: MailReplyAiSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailReplyAiSchema>, BoxParams>;
+  res.json({ run: await folders.replyAi(actor(req).id, valid.params.boxId, valid.body) });
+});
+
+upworkRouter.post('/mail/boxes/:boxId/draft', validate({ params: MailBoxParamsSchema, body: MailBoxDraftSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailBoxDraftSchema>, BoxParams>;
+  res.json(await folders.saveBoxDraft(actor(req).id, valid.params.boxId, valid.body));
 });
 
 upworkRouter.get('/me/portfolio', async (req, res) => {

@@ -292,7 +292,7 @@ model UpworkMailSent {
   /// Inbox first (PLAN.md §6): the proposal went as a plain letter while the job has a designed email; the
   /// follow-up carries the designed one.
   heldDesign    Boolean        @default(false)
-  /// `proposal` (Apply) or `followup` (Follow up, 2026-12-20).
+  /// `proposal` (Apply), `followup` (Follow up, 2026-12-20) or `reply` (a Reply or a draft sent on Upwork → Mail, §12: no job).
   kind          String         @default("proposal")
   /// Who bid, as the email went out (2026-12-20): a follow-up goes out as the same bidder, from the same mailbox.
   bidderName    String?
@@ -352,7 +352,7 @@ model UpworkMailAi {
   id        String   @id @db.Uuid
   userId    String   @db.Uuid
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  /// brand | block | compose | design
+  /// brand | block | compose | design | reply
   purpose   String
   /// waiting | working | done | failed
   status    String   @default("working")

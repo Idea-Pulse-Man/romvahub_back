@@ -81,6 +81,14 @@ export interface MailboxView {
 /** The gaps the user picks from (minutes; 0: none). */
 export const SEND_GAPS = [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60] as const;
 
+export interface MailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+  /** A picture inside the HTML ("cid:…"). */
+  cid?: string;
+}
+
 export interface OutgoingMail {
   from: { name: string | null; address: string };
   to: string;
@@ -96,6 +104,8 @@ export interface OutgoingMail {
   threadId?: string | null;
   /** List-Unsubscribe and List-Unsubscribe-Post (PLAN.md §6: one click). */
   headers?: Record<string, string>;
+  /** A mailbox draft's files (PLAN.md §12). */
+  attachments?: MailAttachment[];
 }
 
 /** The nodemailer fields of an email (SMTP, and the MIME Gmail and Outlook get). */
@@ -109,6 +119,7 @@ export const mimeFields = (mail: OutgoingMail) => ({
   ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}),
   ...(mail.references?.length ? { references: mail.references } : {}),
   ...(mail.headers && Object.keys(mail.headers).length ? { headers: mail.headers } : {}),
+  ...(mail.attachments?.length ? { attachments: mail.attachments } : {}),
 });
 
 /** The whole email as RFC 822 bytes. */
@@ -153,6 +164,10 @@ export const mailSenders = {
     const transport = transportOf(login);
     try {
       const info = await transport.sendMail(mimeFields(mail));
+      // PLAN.md §12: where the service keeps no copy in Sent, romva adds it, in the background.
+      void import('./mail-folders.js')
+        .then((folders) => folders.keepSentCopy(login, mail))
+        .catch((error: unknown) => logger.info({ err: error, host: login.host }, 'The copy in Sent could not be checked'));
       return { messageId: typeof info.messageId === 'string' ? info.messageId : (mail.messageId ?? null) };
     } finally {
       transport.close();
@@ -570,7 +585,7 @@ export async function finishGoogleConnect(state: OAuthState, query: Record<strin
 export async function sendFrom(
   userId: string,
   mailboxId: string,
-  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null },
+  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text' | 'attachments'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null },
 ): Promise<{ messageId: string | null; threadId: string | null; from: string; mailboxId: string }> {
   const row = await ownMailbox(userId, mailboxId);
   if (row.kind === 'browser') throw new BadRequestError(`${row.address} sends through betaU in your browser, not from romva.`);

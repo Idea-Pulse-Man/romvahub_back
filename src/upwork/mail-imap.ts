@@ -65,6 +65,8 @@ export const imapCalls = {
    */
   read: async (login: ImapLogin, place: ImapPlace, wanted: (mail: Omit<ImapMail, 'text' | 'uid'>) => boolean): Promise<{ place: ImapPlace; mails: ImapMail[] }> => {
     const client = new ImapFlow({ host: login.host, port: 993, secure: true, auth: { user: login.user, pass: login.pass }, logger: false, socketTimeout: 60_000 });
+    // A connection that drops emits 'error': without a listener it would stop the whole server.
+    client.on('error', (error: unknown) => logger.debug({ err: error, host: login.host }, 'An inbox connection dropped'));
     await client.connect();
     try {
       const lock = await client.getMailboxLock('INBOX', { readOnly: true });

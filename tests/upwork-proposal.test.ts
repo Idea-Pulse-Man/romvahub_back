@@ -156,6 +156,9 @@ describe('the proposal’s words (no AI)', () => {
     expect(proposalResult('===BEGIN===\n```\nThe text\n```\n===END===')).toBe('The text');
     expect(proposalResult('"Just the text"')).toBe('Just the text');
     expect(proposalResult('===BEGIN===\n\n===END===')).toBe('');
+    // 2026-12-23: ChatGPT's own heading and thinking button, handed in before the answer was there.
+    expect(proposalResult('Latest response\n\nHigh')).toBe('');
+    expect(proposalResult('Latest response\n\nHi Justin,\nHigh quality work.\n===END===\n\nHigh')).toBe('Hi Justin,\nHigh quality work.');
     // 2026-12-12: the code box's label and A) B) section headings are taken out; the text stays.
     expect(proposalResult('Plain text\nA) Hook Sentence\n\nI’d start here.\n\nB) Closing\n\nThanks.')).toBe('I’d start here.\n\nThanks.');
     // A sign-off at the end: kept, else "Best Regards" before the screening answers.

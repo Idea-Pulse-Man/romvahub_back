@@ -218,8 +218,8 @@ export async function recordSent(
   if (kind === 'proposal') {
     await (await import('./auto-follow.js')).planAutoFollow(link.id).catch((error: unknown) => logger.warn({ err: error, jobUserId }, 'Auto follow-up not planned'));
   }
-  // Applied, for the user who sent it (each user's own status); a Reply stays a Reply.
-  await setStatus(link.id, 'APPLIED', ['REPLY']);
+  // Applied, for the user who sent it (each user's own status); a Reply stays a Reply, a Warm a Warm.
+  await setStatus(link.id, 'APPLIED', ['REPLY', 'WARM']);
   if (sent.mailboxId) {
     await prisma.upworkUserSettings.upsert({
       where: { userId: link.userId },

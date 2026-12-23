@@ -376,7 +376,7 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
       out.replied.push(item.fromEmail);
       if (job) {
         await stopAutoFollow(job.id, `${name ?? item.fromEmail} replied.`);
-        await setStatus(job.id, 'REPLY');
+        await setStatus(job.id, 'REPLY', ['WARM']); // a Warm job stays Warm
       }
       await bell(
         userId,

@@ -237,6 +237,12 @@ describe('Upwork jobs', () => {
     const z = saved.body.jobs[2].id as string;
     expect((await bidder.agent.patch(`/api/upwork/jobs/${z}`).send({ status: 'flagged' }).expect(200)).body.status).toBe('flagged');
     expect((await bidder.agent.get('/api/upwork/jobs?applied=false&status=flagged').expect(200)).body.total).toBe(1);
+
+    // Warm (12-23): on the Applied tab, with its own filter and count.
+    await bidder.agent.patch(`/api/upwork/jobs/${y}`).send({ status: 'warm' }).expect(200);
+    const warm = await bidder.agent.get('/api/upwork/jobs?applied=true&status=warm').expect(200);
+    expect(warm.body).toMatchObject({ total: 1, appliedCount: 2 });
+    expect((await bidder.agent.get('/api/upwork/dashboard').expect(200)).body.statuses).toMatchObject({ reply: 0, warm: 1 });
   });
 
   it('moves deleted jobs to the Trash, puts them back, and deletes them for good', async () => {

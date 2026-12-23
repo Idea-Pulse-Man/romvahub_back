@@ -89,6 +89,8 @@ enum UpworkJobStatus {
   APPLIED @map("applied")
   /// The client replied to the proposal (stays on the Applied tab).
   REPLY   @map("reply")
+  /// A warm client, set by the user (2026-12-23); stays on the Applied tab.
+  WARM    @map("warm")
   /// Marked by the user to look at again (2026-12-21); stays on the Jobs tab.
   FLAGGED @map("flagged")
   SKIPPED @map("skipped")

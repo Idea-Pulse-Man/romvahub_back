@@ -60,7 +60,7 @@ const isAdmin = (actor: UpworkActor) => actor.upwork === 'admin';
 export const TRASH_DAYS = 10;
 const TRASH_MS = TRASH_DAYS * 86_400_000;
 /** The Applied tab's statuses: applied to, and a reply came. */
-const APPLIED_TAB: Array<'APPLIED' | 'REPLY'> = ['APPLIED', 'REPLY'];
+const APPLIED_TAB: Array<'APPLIED' | 'REPLY' | 'WARM'> = ['APPLIED', 'REPLY', 'WARM'];
 
 /** Whose jobs a request reads: the user's own, or (admin) everyone's or one user's. */
 function scopeUserId(actor: UpworkActor, requested?: string): string | null {
@@ -267,7 +267,7 @@ function jobView(link: LinkRow, full: boolean) {
     people: people.map(personView),
     /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
     reach: { ...reach, person: english(reach.person) },
-    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'flagged' | 'skipped',
+    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'warm' | 'flagged' | 'skipped',
     /** The Proposal tab's cards 2, 3 and 4 all have text (2026-12-21): shown as "Ready to bid", never stored as a status. */
     readyToBid: READY_STEPS.every((step) => link.proposalSteps.some((one) => one.step === step)),
     notes: link.notes,
@@ -558,9 +558,9 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     ...(query.status ? { status: query.status.toUpperCase() as 'NEW' } : {}),
     job,
   };
-  // The Applied tab: only Applied and Reply jobs (a reply came to one applied to); the Jobs tab: all but them
+  // The Applied tab: only Applied, Reply and Warm jobs (a reply came to one applied to); the Jobs tab: all but them
   // (a status asked for wins).
-  if (!trash && query.applied === 'true') where.status = query.status === 'reply' || query.status === 'applied' ? where.status : { in: APPLIED_TAB };
+  if (!trash && query.applied === 'true') where.status = query.status === 'reply' || query.status === 'warm' || query.status === 'applied' ? where.status : { in: APPLIED_TAB };
   else if (!trash && query.applied === 'false' && !query.status) where.status = { notIn: APPLIED_TAB };
   if (query.from || query.to) {
     where.createdAt = {
@@ -1040,7 +1040,7 @@ export async function dashboard(actor: UpworkActor, query: UpworkDashboardQuery)
       WHERE ${scope} AND j."experienceLevel" IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 5`,
   ]);
   const named = (rows: Array<{ name: string; count: bigint }>) => rows.map((row) => ({ name: row.name, count: num(row.count) }));
-  const statusCounts = { new: 0, saved: 0, applied: 0, reply: 0, flagged: 0, skipped: 0 };
+  const statusCounts = { new: 0, saved: 0, applied: 0, reply: 0, warm: 0, flagged: 0, skipped: 0 };
   for (const row of statuses) statusCounts[row.name as keyof typeof statusCounts] = num(row.count);
 
   let perUser: Array<{ id: string; email: string; name: string; total: number; last7: number; today: number }> | undefined;

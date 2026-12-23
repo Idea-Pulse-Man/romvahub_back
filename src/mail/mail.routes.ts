@@ -65,7 +65,7 @@ mailRouter.get('/u/:token', async (req, res) => {
   res.type('html').send(
     page(
       'Unsubscribe',
-      'Press the button and the sender will be told not to email you again.',
+      'Press the button and you will not be emailed again.',
       `<form method="post"><button type="submit" style="padding:10px 18px;font-size:15px;border:0;border-radius:6px;background:#111827;color:#fff;cursor:pointer;">Unsubscribe</button></form>`,
     ),
   );
@@ -78,7 +78,7 @@ mailRouter.post('/u/:token', express.urlencoded({ extended: false, limit: '2kb' 
   res.setHeader('Cache-Control', 'no-store');
   res.status(done ? 200 : 404).type('html').send(
     done
-      ? page('Unsubscribed', 'Done. The sender has been told not to email you again.')
+      ? page('Unsubscribed', 'Done. You will not be emailed again.')
       : page('Link not valid', 'This unsubscribe link is not valid. Reply to the email and ask not to be emailed again.'),
   );
 });

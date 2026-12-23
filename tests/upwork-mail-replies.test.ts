@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
 import { addBrowserMailbox, mailSenders, sendFrom, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { startMailTask } from '../src/upwork/upwork-mail-tasks.js';
+import { bannedAmong } from '../src/upwork/mail-ban.js';
 import { reportBrowser } from '../src/upwork/betam.js';
 import { isAutoReply, isBounce, isUnsubscribe, noteInbox } from '../src/upwork/mail-replies.js';
 import { followTime, tickAutoFollow } from '../src/upwork/auto-follow.js';
@@ -21,6 +22,10 @@ describe('PLAN.md §9', () => {
     };
     expect(isBounce(gmailBounce)).toBe(true);
     expect(isBounce({ ...gmailBounce, subject: 'Delivery Status Notification (Delay)', snippet: 'will retry for 46 more hours' })).toBe(false);
+    // Gmail's feed cut before the server's reason counts; a refusal of the sender (spam, policy) is no bounce.
+    const blocked = 'Message blocked Your message to chad@acme.com has been blocked. See technical details below for more information.';
+    expect(isBounce({ ...gmailBounce, snippet: blocked })).toBe(true);
+    expect(isBounce({ ...gmailBounce, snippet: `${blocked} The response from the remote server was: 550 5.7.1 Recipient address rejected: spam` })).toBe(false);
     expect(isUnsubscribe({ subject: 'Re: Your sales dashboard', snippet: 'Please remove me from your contact list.' })).toBe(true);
     // romva's own footer, quoted under a real reply, is not the client unsubscribing.
     expect(isUnsubscribe({ subject: 'Re: Your sales dashboard', snippet: 'Sounds good, call Tuesday?\n\nOn Mon, Alex wrote:\n> click here to unsubscribe' })).toBe(false);
@@ -112,6 +117,28 @@ describe('PLAN.md §9', () => {
       await user.agent.delete(`/api/upwork/mail-marks/${mark.id}`).expect(200);
       await sendFrom(user.id, box.id, mail('gone@acme.com'));
       expect(sent.map((one) => one.to)).toEqual(['privacy@shop.com', 'gone@acme.com']);
+    });
+
+    it('an unsubscribe or a bounce of one user bans the address for every romva user; a bounce without its reason only for its own', async () => {
+      const other = await createUser();
+      const add = (userId: string, address: string) => prisma.upworkMailbox.create({ data: { userId, kind: 'browser', provider: 'gmail', address, secret: '' } });
+      await add(user.id, 'alex@gmail.com');
+      const box = await add(other.id, 'olga@gmail.com');
+      await prisma.upworkMailSent.create({ data: { mailboxId: (await prisma.upworkMailbox.findFirstOrThrow({ where: { userId: user.id } })).id, fromAddress: 'alex@gmail.com', toAddress: 'chad@acme.com, gone@acme.com, maybe@acme.com', subject: 'Dashboard' } });
+      const bounce = (key: string, snippet: string) => ({ mailbox: 'alex@gmail.com', key, fromEmail: 'mailer-daemon@googlemail.com', fromName: null, subject: 'Delivery Status Notification (Failure)', snippet, at: null });
+      await noteInbox(user.id, [
+        { mailbox: 'alex@gmail.com', key: 'u', fromEmail: 'chad@acme.com', fromName: null, subject: 'Re: Dashboard', snippet: 'unsubscribe', at: null },
+        bounce('b', 'Address not found: gone@acme.com'),
+        bounce('m', 'Message blocked Your message to maybe@acme.com has been blocked.'),
+      ], 'betam');
+      const send = (to: string) => startMailTask({ userId: other.id, jobUserId: null, mailbox: box, to, subject: 'Hi', html: '<p>Hi</p>', text: 'Hi' });
+      await expect(send('Chad@acme.com')).rejects.toThrow(/unsubscribed .*another romva user/);
+      await expect(send('gone@acme.com')).rejects.toThrow(/Another romva user got that answer/);
+      await send('maybe@acme.com');
+      expect((await bannedAmong(user.id, 'maybe@acme.com')).bounced).toEqual(['maybe@acme.com']);
+      // The one who got it takes the unsubscribe off (a mistake): free for all again.
+      await user.agent.delete('/api/upwork/me/no-more-emails').query({ email: 'chad@acme.com' }).expect(200);
+      await send('chad@acme.com');
     });
 
     it('a bounce moves the auto follow-up to the person’s other email; an unsubscribe stops the whole person; a reply turns the job Reply', async () => {

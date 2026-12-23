@@ -9,10 +9,12 @@
  * Every email carries romva's footer (the user's wish: "keep all mail USA cold email-style"; CAN-SPAM): who sends
  * it, their postal address and a "no more emails" line. romva adds it even when a style or the AI left it out.
  * With the unsubscribe link on (My profile → Mail, 2026-12-19) that last line is "If you're not interested, please
- * click here and I won't email you again.", "click here" a mailto link to the sending mailbox.
+ * click here and I won't email you again.", "click here" a mailto link to the sending mailbox. A bidder with a
+ * signature (2026-12-23, mail-signature.ts) has it in place of the name and address lines.
  */
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
+import { signatureHtml, signatureText, type MailSignature } from './mail-signature.js';
 import { heroHtml, sectionsHtml } from './mail-website.js';
 import { withoutSignerName } from './proposal-text.js';
 
@@ -202,6 +204,10 @@ export interface EmailParts {
    * last line is then a mailto link to it instead of the "no more emails" line. Null: the line as written.
    */
   unsubscribeTo?: string | null;
+  /** The mailbox the email goes out from (the signature's email line). */
+  from?: string | null;
+  /** The bidder's signature (null: the short footer). */
+  signature?: MailSignature | null;
   /** PLAN.md §4: the brand's look (the website styles' places; null: Classic blue). */
   brand?: BrandLook | null;
   /** The work cards ({{portfolio}}): reference works and the user's portfolio, with pictures. */
@@ -336,7 +342,8 @@ const senderLine = (parts: EmailParts) => [parts.bidder, parts.bidderCountry].fi
 /** The footer every email carries: who sends it, their postal address, the "no more emails" line. */
 export function footerHtml(parts: EmailParts): string {
   const to = parts.unsubscribeTo?.trim();
-  const lines = [senderLine(parts), parts.address, to ? null : parts.optOut]
+  const sig = parts.signature;
+  const lines = [sig ? null : senderLine(parts), sig ? null : parts.address, to ? null : parts.optOut]
     .map((line) => line?.trim())
     .filter((line): line is string => Boolean(line))
     .map((line) => escapeHtml(line).replace(/\n/g, '<br>'));
@@ -346,7 +353,7 @@ export function footerHtml(parts: EmailParts): string {
   }
   return (
     '<div data-romva-footer="1" style="margin-top:24px;padding-top:12px;border-top:1px solid #e5e7eb;color:#6b7280;' +
-    `font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;">${lines.join('<br>')}</div>`
+    `font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;">${sig ? `${signatureHtml(sig, parts)}${lines.length ? `<div style="margin-top:16px;">${lines.join('<br>')}</div>` : ''}` : lines.join('<br>')}</div>`
   );
 }
 
@@ -354,7 +361,8 @@ export function footerText(parts: EmailParts): string {
   const to = parts.unsubscribeTo?.trim();
   // Plain text has no "click here": the link itself is written out.
   const last = to ? `${UNSUBSCRIBE_BEFORE}click this link${UNSUBSCRIBE_AFTER.replace(/\.$/, '')}: ${unsubscribeHref(to)}` : parts.optOut.trim();
-  return ['--', senderLine(parts), parts.address.trim(), last].filter(Boolean).join('\n');
+  const who = parts.signature ? [signatureText(parts.signature, parts), ''] : [senderLine(parts), parts.address.trim()].filter(Boolean);
+  return ['--', ...who, last].filter(Boolean).join('\n');
 }
 
 /** The email as plain text (sent beside the HTML): the letter, the bidder (unless the letter is signed with it), the footer. */

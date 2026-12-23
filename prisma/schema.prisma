@@ -1141,6 +1141,8 @@ model UpworkUserSettings {
   /// The "click here" unsubscribe link at the end (2026-12-19): on, the footer's last line is a mailto link to the
   /// sending mailbox instead of the "no more emails" line.
   mailUnsubscribeLink Boolean      @default(true)
+  /// The footer's signature per bidder name (2026-12-23, `upwork/mail-signature.ts`): [{ bidder, title, company, … }].
+  mailSignatures      Json?
   noMoreEmails        Json?
   mailStyleDefault    String?
   /// Compose (PLAN.md §4 phase 2): emails a mailbox sends a day at most.

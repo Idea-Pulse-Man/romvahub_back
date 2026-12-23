@@ -20,6 +20,7 @@ import { brandOf } from './mail-brand.js';
 import { cleanEmailHtml, emailChecks, withoutFooter, type EmailChecks } from './mail-clean.js';
 import { getMailAi, startMailAi, type MailAiView } from './mail-ai.js';
 import { composeQuestion, freeQuestion, lookOf, workCards, type ComposePurpose } from './mail-design.js';
+import { signatureFor } from './mail-signature.js';
 import { emailText, fillStyle, styleOf, withFooter, type EmailParts } from './mail-styles.js';
 import { jobRecipients, mailSettings, namesLine } from './proposal-mail.js';
 import { bouncedEmails } from './mail-replies.js';
@@ -109,6 +110,8 @@ async function render(row: DraftRow, to: DraftRecipient | null, from: string | n
     address: sender.bidder?.address ?? '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? from : null,
+    from,
+    signature: signatureFor(settings.signatures, sender.bidder?.name),
     brand: lookOf(brand),
     cards,
   };

@@ -9,6 +9,7 @@ import { providers, type Turn } from '../src/ai/web-search/index.js';
 import { FREE_MAIL } from '../src/upwork/contact-text.js';
 import { imapHostOf } from '../src/upwork/mail-imap.js';
 import { BUILTIN_STYLES, emailText, fillStyle, withFooter, type EmailParts } from '../src/upwork/mail-styles.js';
+import { cleanSignature } from '../src/upwork/mail-signature.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { sendDue } from '../src/upwork/mail-compose.js';
 import { googleCalls, saveGoogleSettings, type GmailOutgoing } from '../src/mail/google.js';
@@ -55,6 +56,23 @@ describe('HTML styles and the US cold-email footer', () => {
     expect(html).not.toContain('Reply &quot;no&quot;');
     expect(emailText(on)).toMatch(/click this link and I won't email you again: mailto:alex@example\.com\?subject=Unsubscribe&body=/);
   });
+
+  it('a bidder with a signature (2026-12-23): role, phones, email, website and banner in place of the name and address lines', () => {
+    const signature = cleanSignature({ bidder: 'Alex Smith', title: 'Director', company: 'Smith Labs', address: 'Level 3\nPO Box 1', phone: '+48 (0) 22 100', website: 'smithlabs.example', banner: 'https://a.example/b.png' });
+    const signed = { ...PARTS, from: 'alex@example.com', signature };
+    const html = withFooter('<html><body><p>Styled.</p></body></html>', signed);
+    expect(html).toContain('<div data-romva-footer="1"');
+    expect(html).toContain('Director, Smith Labs');
+    expect(html).toContain('Level 3<br>PO Box 1<br>Poland');
+    expect(html).toContain('href="tel:+4822100"');
+    expect(html).toContain('href="mailto:alex@example.com"');
+    expect(html).toContain('<a href="https://smithlabs.example"');
+    expect(html).toContain('src="https://a.example/b.png"');
+    expect(html).toContain('Reply &quot;no&quot;');
+    expect(html).not.toContain('12 Main St');
+    expect(emailText(signed)).toContain('Alex Smith\nDirector, Smith Labs\nLevel 3\nPO Box 1\nPoland\nT +48 (0) 22 100\nalex@example.com\nsmithlabs.example');
+    expect(() => cleanSignature({ bidder: 'A', website: 'javascript:alert(1)' })).toThrow();
+  });
 });
 
 describe('Apply and the AI’s HTML', () => {
@@ -92,6 +110,15 @@ describe('Apply and the AI’s HTML', () => {
   const emailOf = async (id: string) => (await user.agent.get(`/api/upwork/jobs/${id}/proposal/email`).expect(200)).body;
   /** PLAN.md §7: no gap, so a second email goes at once. */
   const noGap = async (boxId: string) => user.agent.put(`/api/upwork/me/mailboxes/${boxId}/gap`).send({ minutes: 0 }).expect(200);
+
+  it('keeps a signature per bidder, shows it before saving, and takes it out (2026-12-23)', async () => {
+    const body = { bidder: 'Alex Smith', title: 'Director' };
+    expect((await user.agent.post('/api/upwork/me/signature/preview').send(body).expect(200)).body.html).toContain('Director');
+    expect((await user.agent.put('/api/upwork/me/signature').send(body).expect(200)).body.signatures).toHaveLength(1);
+    const again = (await user.agent.put('/api/upwork/me/signature').send({ bidder: 'alex smith', title: 'CTO' }).expect(200)).body.signatures;
+    expect(again.map((one: { title: string }) => one.title)).toEqual(['CTO']);
+    expect((await user.agent.delete('/api/upwork/me/signature').query({ bidder: 'Alex Smith' }).expect(200)).body.signatures).toEqual([]);
+  });
 
   it('Murena (2026-12-22): its own servers for sending and the Inbox; murena.io is mail anyone can open', async () => {
     let login: unknown;

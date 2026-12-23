@@ -498,6 +498,21 @@ export const UpworkMailSettingsSchema = z.object({
   autoFollow: z.boolean().nullish(),
   autoFollowDays: z.number().int().min(1).max(30).nullish(),
 });
+/** The footer's signature of one bidder (2026-12-23); empty fields are left out of the email. */
+export const SignatureSchema = z.object({
+  bidder: z.string().trim().min(1).max(80),
+  title: z.string().max(120).nullish(),
+  company: z.string().max(120).nullish(),
+  address: z.string().max(300).nullish(),
+  phone: z.string().max(40).nullish(),
+  mobile: z.string().max(40).nullish(),
+  showEmail: z.boolean().nullish(),
+  website: z.string().max(300).nullish(),
+  closing: z.string().max(600).nullish(),
+  banner: z.string().max(500).nullish(),
+  bannerLink: z.string().max(500).nullish(),
+});
+export const SignatureQuerySchema = z.object({ bidder: z.string().trim().min(1).max(80) });
 /** PLAN.md §9: a job's auto follow-up cancelled, or planned again. */
 export const AutoFollowSchema = z.object({ on: z.boolean() });
 export const MailMarkParamsSchema = z.object({ markId: z.uuid('Not a valid mark id.') });

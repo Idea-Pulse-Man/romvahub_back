@@ -54,6 +54,8 @@ import {
   MailTaskFailedSchema,
   OutlookConnectSchema,
   UpworkMailSettingsSchema,
+  SignatureSchema,
+  SignatureQuerySchema,
   NoMoreEmailSchema,
   MailStyleSchema,
   MailStyleChangeSchema,
@@ -800,6 +802,22 @@ upworkRouter.get('/me/mail', async (req, res) => {
 upworkRouter.put('/me/mail', validate({ body: UpworkMailSettingsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof UpworkMailSettingsSchema>>;
   res.json(await proposalMail.saveMailSettings(actor(req).id, valid.body));
+});
+
+/** The footer's signature of a bidder (2026-12-23): saved, taken out, or shown before saving. */
+upworkRouter.put('/me/signature', validate({ body: SignatureSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof SignatureSchema>>;
+  res.json(await proposalMail.saveSignature(actor(req).id, valid.body.bidder, valid.body));
+});
+
+upworkRouter.delete('/me/signature', validate({ query: SignatureQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof SignatureQuerySchema>>;
+  res.json(await proposalMail.saveSignature(actor(req).id, valid.query.bidder, null));
+});
+
+upworkRouter.post('/me/signature/preview', validate({ body: SignatureSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof SignatureSchema>>;
+  res.json(await proposalMail.signaturePreview(actor(req).id, valid.body));
 });
 
 upworkRouter.post('/me/no-more-emails', validate({ body: NoMoreEmailSchema }), async (req, res) => {

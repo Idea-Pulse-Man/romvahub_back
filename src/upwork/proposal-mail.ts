@@ -23,6 +23,7 @@ import { savedContact } from './contact.service.js';
 import { peopleOf, samePerson } from './people.js';
 import { followUpQuestion, htmlQuestion } from './proposal-text.js';
 import {
+  biddersOf,
   clientOf,
   htmlPromptOf,
   htmlRowOf,
@@ -35,7 +36,8 @@ import {
   type ProposalView,
   type StepInput,
 } from './proposal.service.js';
-import { DEFAULT_OPT_OUT, DEFAULT_STYLE, STYLE_MAX, emailText, fillStyle, letterFor, listStyles, styleOf, withFooter, type EmailParts, type StyleView, type WorkCard } from './mail-styles.js';
+import { DEFAULT_OPT_OUT, DEFAULT_STYLE, STYLE_MAX, emailText, fillStyle, footerHtml, letterFor, listStyles, styleOf, withFooter, type EmailParts, type StyleView, type WorkCard } from './mail-styles.js';
+import { cleanSignature, signatureFor, signaturesOf, withSignature, type MailSignature, type SignatureInput } from './mail-signature.js';
 import { brandOf, brandWarnings } from './mail-brand.js';
 import { addedWords, cleanEmailHtml, emailChecks, styleFromEmail, withoutFooter, type EmailChecks } from './mail-clean.js';
 import { colorsIn, recolor } from './mail-colors.js';
@@ -72,6 +74,9 @@ export interface MailSettings {
   /** Auto follow-up (PLAN.md §9): on, and how many days after the proposal email. */
   autoFollow: boolean;
   autoFollowDays: number;
+  /** The footer's signatures (2026-12-23), one per bidder name, and the bidders one can be made for. */
+  signatures: MailSignature[];
+  bidders: Array<{ name: string; country: string | null; address: string | null }>;
 }
 
 /** The days an auto follow-up may wait (PLAN.md §9). */
@@ -94,6 +99,8 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
       mailWorkHours: true,
       mailAutoFollow: true,
       mailAutoFollowDays: true,
+      mailSignatures: true,
+      proposalBidders: true,
     },
   });
   return {
@@ -107,6 +114,8 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
     workHours: row?.mailWorkHours ?? true,
     autoFollow: row?.mailAutoFollow ?? true,
     autoFollowDays: row?.mailAutoFollowDays ?? 1,
+    signatures: signaturesOf(row?.mailSignatures),
+    bidders: biddersOf(row?.proposalBidders).map(({ name, country, address }) => ({ name, country, address })),
   };
 }
 
@@ -134,6 +143,37 @@ export async function saveMailSettings(
   if (input.defaultStyle !== undefined) data.mailStyleDefault = input.defaultStyle ? (await styleOf(userId, input.defaultStyle)).key : null;
   await prisma.upworkUserSettings.upsert({ where: { userId }, create: { ...(data as Prisma.UpworkUserSettingsUncheckedCreateInput), userId }, update: data });
   return mailSettings(userId);
+}
+
+/** A bidder's signature kept (`signature`), or taken out (null: the short footer again). */
+export async function saveSignature(userId: string, bidder: string, signature: SignatureInput | null): Promise<MailSettings> {
+  const { signatures } = await mailSettings(userId);
+  const next = withSignature(signatures, bidder, signature ? cleanSignature(signature) : null);
+  const data = { mailSignatures: next as unknown as Prisma.InputJsonArray };
+  await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, ...data }, update: data });
+  return mailSettings(userId);
+}
+
+/** The footer as it would go out with this signature, before it is saved. */
+export async function signaturePreview(userId: string, signature: SignatureInput): Promise<{ html: string }> {
+  const [settings, mailboxes] = await Promise.all([mailSettings(userId), listMailboxes(userId)]);
+  const clean = cleanSignature(signature);
+  const bidder = settings.bidders.find((one) => one.name.toLowerCase() === clean.bidder.toLowerCase());
+  const from = (mailboxes.find((box) => box.id === settings.lastMailboxId) ?? mailboxes[0])?.address ?? null;
+  const html = footerHtml({
+    subject: '',
+    letter: '',
+    bidder: clean.bidder,
+    bidderCountry: bidder?.country ?? null,
+    client: null,
+    clientLocation: null,
+    address: bidder?.address ?? '',
+    optOut: settings.optOut,
+    unsubscribeTo: settings.unsubscribeLink ? from : null,
+    from,
+    signature: clean,
+  });
+  return { html };
 }
 
 /** "No more emails" on an address (from Apply ▾), or off again (My profile → Mail). */
@@ -238,6 +278,8 @@ function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSetti
     address: link.proposalBidderAddress?.trim() || '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? from : null,
+    from,
+    signature: signatureFor(settings.signatures, link.proposalBidderName),
   };
 }
 
@@ -986,6 +1028,8 @@ export async function followUpSend(fresh: ProposalLink): Promise<void> {
     address: fresh.proposalBidderAddress?.trim() || '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? box.address : null,
+    from: box.address,
+    signature: signatureFor(settings.signatures, follow.bidderName),
   };
   await checkWarmup(box, settings.dailyLimit);
   const jobStyle = await styleOf(fresh.userId, fresh.proposalStyle ?? settings.defaultStyle);

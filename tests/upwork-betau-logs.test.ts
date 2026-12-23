@@ -46,6 +46,18 @@ describe("betaU's logs", () => {
     const { body } = await boss.agent.get('/api/upwork/betau-logs').expect(200);
     expect(body.users.map((u: { email: string; lines: number }) => [u.email, u.lines])).toEqual([[b.email, 1], [a.email, 2]]);
 
+    // Download new: each line once; what comes after it is new again.
+    const fresh = async () => (await boss.agent.get('/api/upwork/betau-logs/download?new=1').expect(200)).text;
+    const newLines = async () => (await boss.agent.get('/api/upwork/betau-logs').expect(200)).body.users.map((u: { new: number }) => u.new);
+    expect(await newLines()).toEqual([1, 2]);
+    expect(await fresh()).toContain('Saved: B job');
+    expect(await newLines()).toEqual([0, 0]);
+    expect(await fresh()).toContain('No new lines.');
+    await (await send(b, randomUUID(), [{ n: 1, at: now, kind: 'info', text: 'After the download' }])).post().expect(200);
+    const next = await fresh();
+    expect(next).toContain('After the download');
+    expect(next).not.toContain('B job');
+
     const all = (await boss.agent.get('/api/upwork/betau-logs/download?days=7').expect(200)).text;
     expect(all).toContain('| error | 3.1.0 | Cloudflare second line | https://www.upwork.com/nx/search/jobs\n');
     expect(all.indexOf('two days ago')).toBeLessThan(all.indexOf('Cloudflare second'));
@@ -57,6 +69,6 @@ describe("betaU's logs", () => {
 
     // Kept 30 days.
     expect(await cleanLogs(new Date(now + 29 * 86_400_000))).toBe(0);
-    expect(await cleanLogs(new Date(now + 31 * 86_400_000))).toBe(3);
+    expect(await cleanLogs(new Date(now + 31 * 86_400_000))).toBe(4);
   });
 });

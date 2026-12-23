@@ -249,7 +249,7 @@ import { requirePage } from '../auth/pages.js';
  *   GET    /token          with an Upwork token (betaU): whose it is, until when it works, the newest betaU on romva
  *   GET    /betau          the newest betaU on romva; GET /betau/download: it, as this user's own copy (a zip)
  *   POST   /betau-logs     (betaU 3.1.0+) { install, entries } lines of its log, kept 30 days
- *   GET    /betau-logs     (Super Admin) who has lines; GET /betau-logs/download?user=&days=: them, as a text file
+ *   GET    /betau-logs     (Super Admin) who has lines; GET /betau-logs/download?user=&days=&new=1: them, as a text file
  *   POST   /betau          (Upwork Admin) a betaU .zip (multipart `zip`): only its own files are kept
  *   GET    /tokens         (Upwork Admin) every Upwork token
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
@@ -1355,12 +1355,12 @@ upworkRouter.get('/betau-logs', requireSuperAdmin, async (_req, res) => {
   res.json(await logUsers());
 });
 
-/** `user` left out: every user; `days` 1–30 (7). Written a piece at a time: a month can be large. */
+/** `user` left out: every user; `new=1`: the lines not downloaded before, else `days` 1–30 (7). It marks its lines. */
 upworkRouter.get('/betau-logs/download', requireSuperAdmin, validate({ query: BetaULogFileQuerySchema }), async (req, res) => {
-  const { user, days } = (req as ValidatedRequest<unknown, unknown, BetaULogFileQuery>).valid.query;
+  const { user, days, new: onlyNew } = (req as ValidatedRequest<unknown, unknown, BetaULogFileQuery>).valid.query;
   res.setHeader('content-type', 'text/plain; charset=utf-8');
   res.setHeader('content-disposition', `attachment; filename="betaU-logs-${new Date().toISOString().slice(0, 10)}.txt"`);
-  await pipeline(Readable.from(logFile({ ...(user ? { userId: user } : {}), days })), res);
+  await pipeline(Readable.from(logFile({ ...(user ? { userId: user } : {}), days, onlyNew: onlyNew === '1' })), res);
 });
 
 upworkRouter.get('/tokens', requireArea('upwork', 'admin'), async (_req, res) => {

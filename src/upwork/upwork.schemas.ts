@@ -351,6 +351,8 @@ export const BetaULogsSchema = z.object({
 export const BetaULogFileQuerySchema = z.object({
   user: z.uuid().optional(),
   days: z.coerce.number().int().min(1).max(30).default(7),
+  /** `1`: only the lines not downloaded before (`days` is not used). */
+  new: z.literal('1').optional(),
 });
 
 /** Upwork → My profile. */

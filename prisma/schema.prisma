@@ -1000,6 +1000,8 @@ model UpworkBetauLog {
   kind      String
   text      String
   url       String?
+  /// When the Super Admin last downloaded it. Null: not downloaded yet ("Download new").
+  downloadedAt DateTime?
   createdAt DateTime @default(now())
 
   @@unique([install, n])

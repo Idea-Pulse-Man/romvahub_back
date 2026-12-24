@@ -11,6 +11,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { newerRules, titledHistory } from './client-read.js';
 import { wrongCompany } from './contact-text.js';
 import { readClient, RULES_VERSION } from './client-rules.js';
+import { backfillReviews } from './client-reviews.js';
 import { companyReread, linkJob } from './clients.js';
 import { notAName } from './not-a-name.js';
 
@@ -170,6 +171,8 @@ export function startClientReread(): void {
           if (healed) logger.info({ healed }, 'Upwork: wrong companies replaced from the jobs’ own texts');
           const names = await healNames();
           if (names) logger.info({ names }, 'Upwork: ordinary words taken off the clients’ names');
+          const reviewed = await backfillReviews();
+          if (reviewed) logger.info({ reviewed }, 'Upwork: clients whose reviews were taken from their saved jobs');
         }
         idleUntil = Date.now() + IDLE_MS;
       }

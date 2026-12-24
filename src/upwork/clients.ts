@@ -24,6 +24,7 @@ import { prisma } from '../prisma.js';
 import { logger } from '../logger.js';
 import { AI_NAMES, type AiSite } from '../ai/web-search/index.js';
 import { clientKey, weakKeys, type ClientFacts } from './client-key.js';
+import { keepReviewsOfJob, moveReviews } from './client-reviews.js';
 import { isRemoved, realCompany, squash, squashCompany } from './contact-text.js';
 import { NO_CONTACT, byText, jobWriteHooks, peopleJson, peopleOf, samePerson, type UpworkPerson } from './people.js';
 import type { UpworkJobInput } from './upwork.schemas.js';
@@ -277,7 +278,10 @@ export async function rememberClient(jobId: string): Promise<void> {
       }
     }
     const linked = job.clientId !== client.id;
-    if (linked) await prisma.upworkJob.update({ where: { id: job.id }, data: { clientId: client.id } });
+    if (linked) {
+      await prisma.upworkJob.update({ where: { id: job.id }, data: { clientId: client.id } });
+      await keepReviewsOfJob(job.id);
+    }
     // Newly linked or merged, a new find, or this job's own Find people just failed and left it
     // nobody while the client has people: this job and the client's other open ones get them.
     const ownFailed = failedEmpty(job) && peopleOpen(job, client);
@@ -433,6 +437,7 @@ async function absorb(into: ClientRow, twin: ClientRow): Promise<ClientRow> {
   }
   return prisma.$transaction(async (tx) => {
     await tx.upworkJob.updateMany({ where: { clientId: twin.id }, data: { clientId: into.id } });
+    await moveReviews(tx, twin.id, into.id);
     // Deleted first: its Upwork id moves to the one kept.
     await tx.upworkClient.delete({ where: { id: twin.id } });
     return tx.upworkClient.update({ where: { id: into.id }, data });
@@ -451,7 +456,10 @@ export async function joinClients(jobId: string, clientId: string): Promise<void
   const ids = new Set([job.clientUpworkId, mine?.upworkId, theirs.upworkId].filter(Boolean));
   if (ids.size > 1) return;
   if (mine) await absorb(theirs, mine);
-  else await prisma.upworkJob.update({ where: { id: jobId }, data: { clientId } });
+  else {
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { clientId } });
+    await keepReviewsOfJob(jobId);
+  }
 }
 
 /**

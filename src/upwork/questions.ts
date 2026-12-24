@@ -7,6 +7,7 @@
  */
 import { jsonIn } from '../ai/web-search/index.js';
 import { isFamous, isFamousHost, goodEmail, goodPhone, linkedinUrl, MAX_EACH, plainSentence } from './contact-text.js';
+import { withoutClientsReviews } from './reviews.js';
 
 /** What a question says about the job. The user's own notes only in a Find people they started (`notes`). */
 export interface JobFacts {
@@ -67,6 +68,8 @@ const DESCRIPTION_CHARS = 4_000;
 
 /** Enough of the reviews for the names in them; the client's box is short. */
 const REVIEWS_CHARS = 6_000;
+/** The freelancers' reviews of the client only: the client's own of their freelancers say nothing of who they are. */
+const reviewsOf = (job: { reviews?: string | null }) => withoutClientsReviews(job.reviews?.trim() ?? '').slice(0, REVIEWS_CHARS);
 const NOTES_CHARS = 3_000;
 
 /** The user's own notes on the job, sent with a Find people they started: what they found by hand. */
@@ -235,7 +238,7 @@ const CHECK_RULES = [
  */
 export function linkedinQuestion(job: JobFacts): string {
   const about = job.about?.trim().slice(0, ABOUT_CHARS) ?? '';
-  const reviews = job.reviews?.trim().slice(0, REVIEWS_CHARS) ?? '';
+  const reviews = reviewsOf(job);
   const notes = job.notes?.trim().slice(0, NOTES_CHARS) ?? '';
   const data = {
     task: 'find_people',
@@ -338,7 +341,7 @@ export const onlyNameAndPlace = (job: JobFacts, person: PersonFacts | null) =>
  */
 export function contactQuestion(job: JobFacts, person: PersonFacts | null): string {
   const about = job.about?.trim().slice(0, ABOUT_CHARS) ?? '';
-  const reviews = job.reviews?.trim().slice(0, REVIEWS_CHARS) ?? '';
+  const reviews = reviewsOf(job);
   const stats = statsOf(job);
   const hard = onlyNameAndPlace(job, person);
   const who = person ? 'this person' : 'the client';

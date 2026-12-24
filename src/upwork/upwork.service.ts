@@ -34,7 +34,8 @@ import { mailTaskLate } from './upwork-mail-tasks.js';
 import { isRestricted, ownFinds, restrictJob } from './activity.js';
 import { jobSearch } from './job-search.js';
 import { questionsOf } from './proposal-text.js';
-import { reviewsToCopy } from './reviews.js';
+import { copyTexts, keepReviews } from './client-reviews.js';
+import { pastJobsOfTexts } from './reviews.js';
 import { keepBeforeRemoving } from './saved-people.js';
 import type {
   FindAllContactsInput,
@@ -224,8 +225,6 @@ function jobView(link: LinkRow, full: boolean) {
     ...(full
       ? {
           description: row.description,
-          /** The freelancers' reviews of the client (not shown: the page copies them; never the client's own of them). */
-          reviewText: reviewsToCopy(row),
           /** The screening questions (null: betaU has not read them yet; []: none). */
           screeningQuestions: questionsOf(row.screeningQuestions),
         }
@@ -475,7 +474,10 @@ async function upsertJob(input: UpworkJobInput, betaUVersion: string | null) {
   }
   if (had && rules.data.clientCompany) await companyReread(row, had.clientCompany);
   // Its client (`clients.ts`): what was found for another job of theirs comes onto this one, and the client keeps this job's facts.
-  return linkJob(row);
+  const linked = await linkJob(row);
+  // The reviews of their past jobs, both sides (betaU before 3.1.3: from the texts it sent).
+  await keepReviews(linked.clientId, job.context?.pastJobs ?? pastJobsOfTexts(data));
+  return linked;
 }
 
 /** One job of the batch: the shared job, then this user's copy (made, or brought back from the Trash). */
@@ -756,10 +758,15 @@ async function asSeen<T extends { userId: string; job: Parameters<typeof restric
   );
 }
 
+/** One job in full, with the two review texts its page copies (not shown): freelancer → client and client → freelancer. */
+async function fullJob(row: LinkRow) {
+  return { ...toJob(row, { full: true }), ...(await copyTexts(row.job)) };
+}
+
 export async function getJob(actor: UpworkActor, id: string) {
   const row = await findOwned(actor, id);
   await learnJobsEnglish([row]);
-  return toJob(row, { full: true });
+  return fullJob(row);
 }
 
 export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpworkJobInput) {
@@ -777,7 +784,7 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
   });
   publish([{ kind: 'updated', id: row.id, userId: row.userId }]);
   await learnJobsEnglish([row]);
-  return toJob(row, { full: true });
+  return fullJob(row);
 }
 
 /** The job after a search started: `task` is a question for the AI in a new tab, for the page to hand betaU. */

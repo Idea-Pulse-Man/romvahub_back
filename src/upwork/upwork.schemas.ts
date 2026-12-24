@@ -17,6 +17,16 @@ export const AI_SITE_VALUES = ['chatgpt', 'gemini', 'claude', 'deepseek', 'grok'
 const count = z.number().int().min(0).max(1_000_000).nullish();
 const money = z.number().min(0).max(100_000_000).nullish();
 
+const OneReviewSchema = z
+  .object({ rating: z.number().min(0).max(5).nullish(), review: text(3_000) })
+  .transform(({ rating, review }) => ({ rating: rating || null, review: review ?? '' }))
+  .nullish()
+  .transform((one) => (one && (one.review || one.rating) ? one : null));
+/** A past job of the client with both reviews (`PastJob` in `reviews.ts`). */
+const PastJobSchema = z
+  .object({ title: text(300), dates: text(60), freelancer: text(100), byFreelancer: OneReviewSchema, byClient: OneReviewSchema })
+  .transform((job) => ({ ...job, title: job.title ?? '', dates: job.dates || null, freelancer: job.freelancer ?? '' }));
+
 /** One scraped Upwork job (the betaU extension). Only `upworkId`, `url` and `title` are required. */
 export const UpworkJobInputSchema = z.object({
   /** Upwork's job id: the `~01…` in the job's link (with or without the `~`). */
@@ -105,6 +115,11 @@ export const UpworkJobInputSchema = z.object({
         .array(z.object({ review: text(3_000), freelancer: text(100) }))
         .max(30)
         .nullish(),
+      /**
+       * betaU 3.1.3+: each past job with both reviews, marked by who wrote it (`reviews.ts`), kept on the client
+       * (`client-reviews.ts`). A list that cannot be read never stops the job's save.
+       */
+      pastJobs: z.array(PastJobSchema).max(200).nullish().catch(null),
     })
     .nullish(),
   /**
@@ -641,7 +656,7 @@ export const DraftAiSchema = z.object({ what: z.enum(['words', 'design']), desig
 export const DraftSendSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.'), test: z.boolean().optional() });
 export const FollowUpSchema = z.object({ jobUserId: z.uuid() });
 /** PLAN.md §12: the folders of the user's password mailboxes. */
-const mailFolder = z.enum(['inbox', 'spam', 'sent', 'drafts', 'trash']);
+const mailFolder = z.enum(['inbox', 'spam', 'sent', 'drafts', 'archive', 'trash']);
 const mailUid = z.coerce.number().int().min(1).max(4_294_967_295);
 const mailValidity = z.string().regex(/^\d{1,20}$/, 'Load the list again.');
 const mailPlace = { folder: mailFolder, uid: mailUid, validity: mailValidity };
@@ -651,16 +666,28 @@ export const MailBoxParamsSchema = z.object({ boxId: z.uuid('Not a valid mailbox
 /** A mailbox, or `all` (every password mailbox together). */
 export const MailListParamsSchema = z.object({ boxId: z.union([z.literal('all'), z.uuid('Not a valid mailbox id.')]) });
 export const MailFoldersQuerySchema = z.object({ fresh });
-export const MailListQuerySchema = z.object({ folder: mailFolder.default('inbox'), page: z.coerce.number().int().min(1).max(100_000).default(1), q: z.string().trim().max(200).default(''), fresh });
+export const MailListQuerySchema = z.object({ folder: mailFolder.default('inbox'), page: z.coerce.number().int().min(1).max(100_000).default(1), q: z.string().trim().max(200).default(''), view: z.enum(['all', 'focused', 'other']).default('all'), only: z.enum(['all', 'unread', 'flagged']).default('all'), order: z.enum(['new', 'old']).default('new'), fresh });
 export const MailPlaceSchema = z.object(mailPlace);
 export const MailFileQuerySchema = z.object({ ...mailPlace, part: z.string().regex(/^\d+(\.\d+)*$/) });
 export const MailActSchema = z.object({
   folder: mailFolder,
   validity: mailValidity,
   uids: z.array(mailUid).min(1).max(300),
-  action: z.enum(['read', 'unread', 'spam', 'notspam', 'trash', 'restore']),
+  action: z.enum(['read', 'unread', 'flag', 'unflag', 'spam', 'notspam', 'archive', 'inbox', 'trash', 'restore']),
 });
 export const MailReplySchema = z.object({ ...mailPlace, to: mailTo, subject: z.string().max(500).default(''), text: z.string().max(50_000), anyway: z.boolean().default(false) });
+export const MailForwardSchema = z.object({ ...mailPlace, to: mailTo, text: z.string().max(50_000).default(''), anyway: z.boolean().default(false) });
+export const MailReadAllSchema = z.object({ folder: mailFolder });
+/** PLAN.md §16: the emails romva sent and everyone they went to. */
+export const MailTrackQuerySchema = z.object({
+  q: z.string().trim().max(200).default(''),
+  status: z.enum(['all', 'waiting', 'sent', 'replied', 'bounced', 'unsubscribed', 'failed']).default('all'),
+  kind: z.enum(['all', 'proposal', 'followup', 'email', 'reply', 'forward']).default('all'),
+  from: z.string().trim().max(320).default(''),
+  days: z.coerce.number().int().min(0).max(3650).default(0),
+  page: z.coerce.number().int().min(1).max(100_000).default(1),
+});
+export const MailTrackPersonSchema = z.object({ email: z.string().trim().toLowerCase().max(320).pipe(z.email('Not an email address.')) });
 export const MailReplyAiSchema = z.object({ ...mailPlace, notes: z.string().max(3000).default(''), ...aiRoute });
 export const MailBoxDraftSchema = z.object({
   uid: mailUid,

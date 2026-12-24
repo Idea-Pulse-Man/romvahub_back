@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { prisma } from '../prisma.js';
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { isRestricted } from './activity.js';
+import { keepReviewsOfJob } from './client-reviews.js';
 import { joinClients, linkJob } from './clients.js';
 import { savedContact } from './contact.service.js';
 import { clientNames, domainOf, realCompany, squash, squashCompany } from './contact-text.js';
@@ -375,5 +376,6 @@ export async function useMatch(userId: string, jobId: string, matchId: string, p
   // A match that was one job without a client record: the same client now.
   if (!match.clientId && row.clientId) {
     await prisma.upworkJob.updateMany({ where: { id: { in: match.jobs.map((one) => one.id) }, clientId: null }, data: { clientId: row.clientId } });
+    for (const one of match.jobs) await keepReviewsOfJob(one.id);
   }
 }

@@ -695,10 +695,37 @@ model UpworkClient {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  jobs UpworkJob[]
+  jobs    UpworkJob[]
+  reviews UpworkClientReview[]
 
   @@index([keys], type: Gin)
   @@map("upwork_clients")
+}
+
+/// One review of an Upwork client's past job (`upwork/client-reviews.ts`, 2026-12-24), kept when their jobs are
+/// deleted. For the job page's two copy buttons and the client analysis, never for finding their contact.
+model UpworkClientReview {
+  id         String       @id @default(uuid()) @db.Uuid
+  clientId   String       @db.Uuid
+  client     UpworkClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// Who wrote it: `freelancer` (about the client) or `client` (about the freelancer, "To freelancer:").
+  side       String
+  /// The same review read again has the same key.
+  key        String
+  /// The past job: its title and "Mar 2025 - Apr 2025".
+  title      String       @default("")
+  dates      String?
+  endedAt    DateTime?
+  /// The freelancer of that job ("Sam K."), whoever wrote the review.
+  freelancer String       @default("")
+  /// The stars, 0–5. Null: not read.
+  rating     Float?
+  /// "": stars without words.
+  text       String       @default("")
+  createdAt  DateTime     @default(now())
+
+  @@unique([clientId, key])
+  @@map("upwork_client_reviews")
 }
 
 /// One user's own person card (Upwork → Person cards, 2026-12-10): a person typed in by hand (a LinkedIn

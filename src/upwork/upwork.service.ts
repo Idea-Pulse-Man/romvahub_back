@@ -125,6 +125,7 @@ type LinkRow = Prisma.UpworkJobUserGetPayload<{
     proposalSteps: { select: { step: true } };
     mailQueue: { select: { kind: true; status: true; sendAfter: true; toEmail: true } };
     mailTasks: { select: { kind: true; status: true; createdAt: true; takenAt: true; toAddress: true } };
+    mailSent: { select: { sentAt: true } };
   };
 }>;
 type JobRow = LinkRow['job'];
@@ -278,6 +279,8 @@ function jobView(link: LinkRow, full: boolean) {
     readyToBid: READY_STEPS.every((step) => link.proposalSteps.some((one) => one.step === step)),
     /** Its email on the way out (2026-12-23): shown instead of "Ready", with when it goes. */
     outgoing: outgoingOf(link),
+    /** Its last email went out then (null: none sent from romva): shown as "Sent". */
+    emailedAt: link.mailSent[0]?.sentAt.toISOString() ?? null,
     notes: link.notes,
     source: link.source,
     /** Read by this user since (null: unread): the list shows it faded. */
@@ -329,6 +332,8 @@ const taskWhere: Prisma.UpworkMailTaskWhereInput = { status: { in: ['waiting', '
 const outgoingQueue = { where: queueWhere, orderBy: { sendAfter: 'asc' }, take: 1, select: { kind: true, status: true, sendAfter: true, toEmail: true } } as const;
 const outgoingTasks = { where: taskWhere, orderBy: { createdAt: 'desc' }, take: 1, select: { kind: true, status: true, createdAt: true, takenAt: true, toAddress: true } } as const;
 
+const lastSent = { orderBy: { sentAt: 'desc' }, take: 1, select: { sentAt: true } } as const;
+
 /** The email going out next: `waiting` goes about `at`; `sending` is going now. A browser's email past its time is not. */
 function outgoingOf(link: Pick<LinkRow, 'mailQueue' | 'mailTasks'>) {
   const kindOf = (kind: string) => (kind === 'followup' ? ('followup' as const) : ('proposal' as const));
@@ -347,6 +352,7 @@ const include = {
   proposalSteps: readySteps,
   mailQueue: outgoingQueue,
   mailTasks: outgoingTasks,
+  mailSent: lastSent,
 } as const;
 
 /**

@@ -1,11 +1,11 @@
-/** PLAN.md §16: Upwork → Mail → Tracking, the emails romva sent and everyone they went to. */
+/** PLAN.md §17: Upwork → Mail → Tracking, the emails romva sent and everyone they went to. */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
 import { createUser, type TestUser } from './helpers.js';
 
 const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000);
 
-describe('PLAN.md §16: tracking', () => {
+describe('PLAN.md §17: tracking', () => {
   let user: TestUser;
   let jobId: string;
 

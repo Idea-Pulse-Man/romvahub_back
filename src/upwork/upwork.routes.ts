@@ -244,7 +244,7 @@ import { requirePage } from '../auth/pages.js';
  *   POST   /betam/inbox           (betaM, PLAN.md §9) Inbox emails from people romva emailed, and bounces
  *   GET    /mail-marks            bounced / unsubscribed / replied, per address   DELETE /mail-marks/:markId
  *   GET    /mail/track/mails, /mail/track/contacts, /mail/track/person?email=, /mail/track/person/mails?email=
- *                                 (PLAN.md §16) the emails romva sent, everyone they went to, one person's history
+ *                                 (PLAN.md §17) the emails romva sent, everyone they went to, one person's history
  *   GET    /mail-finders          the addresses never emailed again, who found each, and each service's rates
  *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up off or on (also before the proposal goes)
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
@@ -1128,7 +1128,7 @@ upworkRouter.post('/mail/boxes/:boxId/read-all', validate({ params: MailListPara
   res.json(await folders.readAll(actor(req).id, valid.params.boxId, valid.body.folder));
 });
 
-// Tracking (PLAN.md §16): what romva sent for this user, and everyone it went to.
+// Tracking (PLAN.md §17): what romva sent for this user, and everyone it went to.
 upworkRouter.get('/mail/track/mails', validate({ query: MailTrackQuerySchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof MailTrackQuerySchema>>;
   res.json(await track.trackMails(actor(req).id, valid.query));

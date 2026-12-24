@@ -678,7 +678,7 @@ export const MailActSchema = z.object({
 export const MailReplySchema = z.object({ ...mailPlace, to: mailTo, subject: z.string().max(500).default(''), text: z.string().max(50_000), anyway: z.boolean().default(false) });
 export const MailForwardSchema = z.object({ ...mailPlace, to: mailTo, text: z.string().max(50_000).default(''), anyway: z.boolean().default(false) });
 export const MailReadAllSchema = z.object({ folder: mailFolder });
-/** PLAN.md §16: the emails romva sent and everyone they went to. */
+/** PLAN.md §17: the emails romva sent and everyone they went to. */
 export const MailTrackQuerySchema = z.object({
   q: z.string().trim().max(200).default(''),
   status: z.enum(['all', 'waiting', 'sent', 'replied', 'bounced', 'unsubscribed', 'failed']).default('all'),

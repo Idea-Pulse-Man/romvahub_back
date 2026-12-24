@@ -1,5 +1,5 @@
 /**
- * Upwork → Mail → Tracking (PLAN.md §16, 2026-12-24): every email romva sent for the user, from every mailbox (also the
+ * Upwork → Mail → Tracking (PLAN.md §17, 2026-12-24): every email romva sent for the user, from every mailbox (also the
  * ones it can't read), with what came of it; and everyone they were sent to, one line each.
  *
  * Nothing new is kept: it is put together from the sent list, the waiting ones (the gap queue, betaM's tasks) and the

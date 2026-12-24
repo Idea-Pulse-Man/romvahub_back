@@ -48,6 +48,7 @@ import { colorsIn, recolor } from './mail-colors.js';
 import { freeQuestion, lookOf, pictureChoice, websiteQuestion, workCards, type PictureChoice } from './mail-design.js';
 import { DESIGN_SPLIT, hasEmail } from './proposal-text.js';
 import { browserSender, isEmail, listMailboxes, ownMailbox, sendFrom, shownMailboxId, type MailboxView } from './upwork-mailboxes.js';
+import { publish } from './live.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
 import { checkWarmup, inMailboxTurn, nextSlot, threadOf, zoneOf } from './mail-inbox.js';
@@ -964,6 +965,8 @@ async function sendOrQueue(
         sendAfter: slot,
       },
     });
+    // The Jobs list shows when it goes.
+    publish([{ kind: 'updated', id: link.id, userId: link.userId }]);
   });
 }
 
@@ -971,6 +974,7 @@ async function sendOrQueue(
 export async function cancelQueued(actor: UpworkActor, id: string): Promise<EmailView> {
   const link = await ownLink(actor, id);
   await prisma.upworkMailQueue.deleteMany({ where: { jobUserId: link.id, status: { in: ['waiting', 'failed'] } } });
+  publish([{ kind: 'updated', id: link.id, userId: link.userId }]);
   return emailView(await ownLink(actor, id), actor.id);
 }
 

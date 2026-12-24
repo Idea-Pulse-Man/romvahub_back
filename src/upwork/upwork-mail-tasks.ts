@@ -108,6 +108,10 @@ export async function startMailTask(input: {
   return mailTaskView(row);
 }
 
+/** Past its time (`expireMailTasks` ends it at the next read of the job's email). */
+export const mailTaskLate = (task: { status: string; createdAt: Date; takenAt: Date | null }, now = Date.now()): boolean =>
+  task.status === 'waiting' ? now - task.createdAt.getTime() > WAIT_MS : now - (task.takenAt ?? task.createdAt).getTime() > SEND_MS;
+
 /** The user's tasks past their time end, with the reason (read before any view or take). */
 export async function expireMailTasks(userId: string, now = Date.now()): Promise<void> {
   await prisma.upworkMailTask.updateMany({

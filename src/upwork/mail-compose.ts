@@ -10,6 +10,7 @@
  * The queue here also sends a job's proposal and follow-up that wait for their mailbox's gap (PLAN.md §7). Every email has romva's footer
  * and a plain-text part. "No more emails" addresses are skipped. Browser mailboxes (betaU) are not used here.
  */
+import { publish } from './live.js';
 import { gapFloorMs, gapMs, inMailboxTurn, lastSentAt, nextSlot, nextWorkTime, sentLastDay, threadOf, warmupOf, zoneOf } from './mail-inbox.js';
 import { recordSent, startMailTask } from './upwork-mail-tasks.js';
 import { BadRequestError, NotFoundError } from '../http/errors.js';
@@ -481,6 +482,8 @@ export async function sendDue(now = new Date()): Promise<number> {
         }
       });
       if (went) sent += 1;
+      // Sent, failed or moved: the Jobs list's "Queued · 2:35 PM" is read again.
+      if (item.jobUserId) publish([{ kind: 'updated', id: item.jobUserId, userId: item.userId }]);
       if (item.draftId) {
         const left = await prisma.upworkMailQueue.count({ where: { draftId: item.draftId, status: { in: ['waiting', 'sending'] } } });
         if (!left) await prisma.upworkMailDraft.updateMany({ where: { id: item.draftId, status: 'sending' }, data: { status: 'sent' } });

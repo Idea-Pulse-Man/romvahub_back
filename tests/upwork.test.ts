@@ -487,7 +487,7 @@ describe('one job, shared by the users who saved it', () => {
     expect(unmarked.body.importantAt).toBeNull();
   });
 
-  it('shows Ready to bid once proposal cards 2, 3 and 4 all have text, without changing the status', async () => {
+  it('shows Ready once proposal cards 2, 3 and 4 all have text, without changing the status', async () => {
     const a = await upworkUser();
     const id = (await a.agent.post('/api/upwork/jobs').send({ jobs: [job('53')] }).expect(200)).body.jobs[0].id as string;
     await prisma.upworkProposalStep.createMany({ data: [2, 3].map((step) => ({ jobUserId: id, step, text: 'Hi' })) });

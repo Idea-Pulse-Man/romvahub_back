@@ -30,6 +30,7 @@ import { contactInEnglish, jobWritten, peopleOf, personView, samePerson, shownTe
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
+import { mailTaskLate } from './upwork-mail-tasks.js';
 import { isRestricted, ownFinds, restrictJob } from './activity.js';
 import { jobSearch } from './job-search.js';
 import { questionsOf } from './proposal-text.js';
@@ -122,6 +123,8 @@ type LinkRow = Prisma.UpworkJobUserGetPayload<{
     job: true;
     user: { select: { id: true; email: true; profile: { select: { firstName: true; lastName: true } } } };
     proposalSteps: { select: { step: true } };
+    mailQueue: { select: { kind: true; status: true; sendAfter: true; toEmail: true } };
+    mailTasks: { select: { kind: true; status: true; createdAt: true; takenAt: true; toAddress: true } };
   };
 }>;
 type JobRow = LinkRow['job'];
@@ -271,8 +274,10 @@ function jobView(link: LinkRow, full: boolean) {
     /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
     reach: { ...reach, person: english(reach.person) },
     status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'warm' | 'flagged' | 'skipped',
-    /** The Proposal tab's cards 2, 3 and 4 all have text (2026-12-21): shown as "Ready to bid", never stored as a status. */
+    /** The Proposal tab's cards 2, 3 and 4 all have text (2026-12-21): shown as "Ready", never stored as a status. */
     readyToBid: READY_STEPS.every((step) => link.proposalSteps.some((one) => one.step === step)),
+    /** Its email on the way out (2026-12-23): shown instead of "Ready", with when it goes. */
+    outgoing: outgoingOf(link),
     notes: link.notes,
     source: link.source,
     /** Read by this user since (null: unread): the list shows it faded. */
@@ -312,16 +317,36 @@ async function learnJobsEnglish(
   );
 }
 
-/** The Proposal tab's cards 2, 3 and 4: all three with text = "Ready to bid" (shown only, not a status). */
+/** The Proposal tab's cards 2, 3 and 4: all three with text = "Ready" (shown only, not a status). */
 const READY_STEPS = [2, 3, 4];
 /** Only which of cards 2–4 have text (not the texts): for `readyToBid`. Kept out of `as const` (Prisma's arrays are not read-only). */
 const readyWhere: Prisma.UpworkProposalStepWhereInput = { step: { in: READY_STEPS }, NOT: [{ text: null }, { text: '' }] };
 const readySteps = { where: readyWhere, select: { step: true } } as const;
 
+/** The job's emails not sent yet: in the mailbox's queue (PLAN.md §7), or with the browser that sends them. */
+const queueWhere: Prisma.UpworkMailQueueWhereInput = { status: { in: ['waiting', 'sending'] } };
+const taskWhere: Prisma.UpworkMailTaskWhereInput = { status: { in: ['waiting', 'sending'] } };
+const outgoingQueue = { where: queueWhere, orderBy: { sendAfter: 'asc' }, take: 1, select: { kind: true, status: true, sendAfter: true, toEmail: true } } as const;
+const outgoingTasks = { where: taskWhere, orderBy: { createdAt: 'desc' }, take: 1, select: { kind: true, status: true, createdAt: true, takenAt: true, toAddress: true } } as const;
+
+/** The email going out next: `waiting` goes about `at`; `sending` is going now. A browser's email past its time is not. */
+function outgoingOf(link: Pick<LinkRow, 'mailQueue' | 'mailTasks'>) {
+  const kindOf = (kind: string) => (kind === 'followup' ? ('followup' as const) : ('proposal' as const));
+  const task = link.mailTasks[0];
+  if (task && !mailTaskLate(task)) return { kind: kindOf(task.kind), status: 'sending' as const, at: null, to: task.toAddress };
+  const row = link.mailQueue[0];
+  if (!row) return null;
+  return row.status === 'sending'
+    ? { kind: kindOf(row.kind), status: 'sending' as const, at: null, to: row.toEmail }
+    : { kind: kindOf(row.kind), status: 'waiting' as const, at: row.sendAfter.toISOString(), to: row.toEmail };
+}
+
 const include = {
   job: true,
   user: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
   proposalSteps: readySteps,
+  mailQueue: outgoingQueue,
+  mailTasks: outgoingTasks,
 } as const;
 
 /**

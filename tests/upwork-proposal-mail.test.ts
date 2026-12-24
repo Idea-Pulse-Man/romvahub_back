@@ -233,6 +233,9 @@ describe('Apply and the AI’s HTML', () => {
     expect(new Date(email.queued[0].at).getTime() - Date.now()).toBeGreaterThan(4.5 * 60_000);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(400);
     expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).not.toBe('applied');
+    // The Jobs list says when it goes (instead of Ready).
+    const listed = async () => (await user.agent.get('/api/upwork/jobs').expect(200)).body.items.find((one: { id: string }) => one.id === id);
+    expect((await listed()).outgoing).toEqual({ kind: 'proposal', status: 'waiting', at: email.queued[0].at, to: 'justin@acme.com' });
     expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0].queue.waiting).toBe(1);
 
     await sendDue(new Date(Date.now() + 6 * 60_000));
@@ -240,7 +243,7 @@ describe('Apply and the AI’s HTML', () => {
     email = await emailOf(id);
     expect(email.queued).toEqual([]);
     expect(email.sent[0]).toMatchObject({ kind: 'proposal', from: 'alex@gmail.com' });
-    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).toBe('applied');
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body).toMatchObject({ status: 'applied', outgoing: null });
 
     // A follow-up waits too, and Cancel drops it.
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/follow-up`).send({ text: 'Hi Justin,\n\nA quick idea.' }).expect(200);

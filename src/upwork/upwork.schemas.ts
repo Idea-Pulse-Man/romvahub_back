@@ -526,6 +526,8 @@ export const UpworkMailSettingsSchema = z.object({
 /** The footer's signature of one bidder (2026-12-23); empty fields are left out of the email. */
 export const SignatureSchema = z.object({
   bidder: z.string().trim().min(1).max(80),
+  layout: z.enum(['lines', 'logo']).optional(),
+  logo: z.string().max(500).nullish(),
   title: z.string().max(120).nullish(),
   address: z.string().max(300).nullish(),
   phone: z.string().max(40).nullish(),

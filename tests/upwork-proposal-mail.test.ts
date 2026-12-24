@@ -73,6 +73,11 @@ describe('HTML styles and the US cold-email footer', () => {
     expect(html).not.toContain('12 Main St');
     expect(emailText(signed)).toContain('Alex Smith\nDirector\nLevel 3\nPO Box 1\nPoland\nT +48 (0) 22 100\nWhatsApp +48 600 100 200\nsmithlabs.example');
     expect(() => cleanSignature({ bidder: 'A', website: 'javascript:alert(1)' })).toThrow();
+    // The "logo" look: the logo, a line, and an icon a row; a WhatsApp number without its country code is no link.
+    const look = withFooter('<html><body></body></html>', { ...PARTS, signature: cleanSignature({ ...signature, layout: 'logo', logo: 'https://a.example/logo.png', whatsapp: '0600 100 200' }) });
+    expect(look).toMatch(/src="https:\/\/a\.example\/logo\.png".*border-left:1px solid.*>Alex Smith<.*>Director<.*icon\/phone\.png.*tel:\+4822100.*icon\/whatsapp\.png.*icon\/place\.png.*icon\/link\.png.*b\.png/s);
+    expect(look).not.toMatch(/wa\.me|icon\/mobile/);
+    expect(() => cleanSignature({ bidder: 'A', logo: 'http://a.example/logo.png' })).toThrow('https');
   });
 });
 

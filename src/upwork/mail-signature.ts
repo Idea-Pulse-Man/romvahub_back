@@ -21,6 +21,8 @@ export interface MailSignature {
   address: string | null;
   phone: string | null;
   mobile: string | null;
+  /** A line of its own; a full number (with the country code) opens a WhatsApp chat. */
+  whatsapp: string | null;
   /** The address the email is sent from, as a line. */
   showEmail: boolean;
   website: string | null;
@@ -47,6 +49,7 @@ export function signaturesOf(value: unknown): MailSignature[] {
         address: text('address'),
         phone: text('phone'),
         mobile: text('mobile'),
+        whatsapp: text('whatsapp'),
         showEmail: row['showEmail'] !== false,
         website: text('website'),
         closing: text('closing'),
@@ -89,6 +92,7 @@ export function cleanSignature(input: SignatureInput): MailSignature {
     address: lines(input.address, 300),
     phone: line(input.phone, 40),
     mobile: line(input.mobile, 40),
+    whatsapp: line(input.whatsapp, 40),
     showEmail: input.showEmail !== false,
     website: webLink(input.website, 'The website'),
     closing: lines(input.closing, 600),
@@ -105,6 +109,12 @@ export function withSignature(list: MailSignature[], bidder: string, signature: 
 
 /** "+61 (0) 45256 1726" → "tel:+61452561726": the "(0)" is only dialed inside the country. */
 const telHref = (phone: string) => `tel:${phone.replace(/\(0\)/g, '').replace(/(?!^\+)[^\d]/g, '')}`;
+
+/** "+63 900 000 0000" → its wa.me chat; null: a number without its country code ("0900…"), which wa.me cannot open. */
+function whatsappHref(phone: string): string | null {
+  const digits = phone.replace(/\(0\)/g, '').replace(/\D/g, '').replace(/^00/, '');
+  return /^[1-9]\d{7,14}$/.test(digits) ? `https://wa.me/${digits}` : null;
+}
 
 const siteName = (url: string) => url.replace(/^https?:\/\//i, '').replace(/\/$/, '');
 
@@ -127,9 +137,11 @@ const LINK = 'color:#1155cc;text-decoration:underline;';
 export function signatureHtml(sig: MailSignature, parts: EmailParts): string {
   const { role, address, phones, email } = facts(sig, parts);
   const br = (text: string) => escapeHtml(text).replace(/\n/g, '<br>');
+  const chat = sig.whatsapp ? whatsappHref(sig.whatsapp) : null;
   const contact = [
     address ? br(address) : null,
     phones.length ? phones.map((one) => `${one.label} <a href="${escapeHtml(telHref(one.number))}" style="${LINK}">${escapeHtml(one.number)}</a>`).join(' | ') : null,
+    sig.whatsapp ? `WhatsApp ${chat ? `<a href="${chat}" style="${LINK}">${escapeHtml(sig.whatsapp)}</a>` : escapeHtml(sig.whatsapp)}` : null,
     email ? `<a href="mailto:${escapeHtml(email)}" style="${LINK}">${escapeHtml(email)}</a>` : null,
   ].filter(Boolean);
   const image = sig.banner
@@ -150,5 +162,5 @@ export function signatureHtml(sig: MailSignature, parts: EmailParts): string {
 
 export function signatureText(sig: MailSignature, parts: EmailParts): string {
   const { role, address, phones, email } = facts(sig, parts);
-  return [sig.bidder, role, address, phones.map((one) => `${one.label} ${one.number}`).join(' | '), email, sig.website ? siteName(sig.website) : null, sig.closing].filter(Boolean).join('\n');
+  return [sig.bidder, role, address, phones.map((one) => `${one.label} ${one.number}`).join(' | '), sig.whatsapp ? `WhatsApp ${sig.whatsapp}` : null, email, sig.website ? siteName(sig.website) : null, sig.closing].filter(Boolean).join('\n');
 }

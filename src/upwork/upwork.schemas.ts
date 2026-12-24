@@ -531,6 +531,7 @@ export const SignatureSchema = z.object({
   address: z.string().max(300).nullish(),
   phone: z.string().max(40).nullish(),
   mobile: z.string().max(40).nullish(),
+  whatsapp: z.string().max(40).nullish(),
   showEmail: z.boolean().nullish(),
   website: z.string().max(300).nullish(),
   closing: z.string().max(600).nullish(),

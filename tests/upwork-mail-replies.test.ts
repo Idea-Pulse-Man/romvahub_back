@@ -100,6 +100,33 @@ describe('PLAN.md §9', () => {
       expect(await choose(forced, false)).toBe('off');
     });
 
+    it('who found each address that came back or is blocked, and each service’s rates (2026-12-23)', async () => {
+      const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+      await prisma.upworkMailSent.createMany({
+        data: ['gone@acme.com', 'fine@acme.com', 'typed@acme.com', 'who@acme.com'].map((toAddress) => ({ mailboxId: box.id, fromAddress: 'alex@gmail.com', toAddress, subject: 'Hi' })),
+      });
+      await prisma.upworkActivity.createMany({
+        data: [
+          { userId: user.id, kind: 'contact', service: 'prospeo', services: ['prospeo', 'icypeas'], status: 'found', emails: ['Gone@acme.com'] },
+          { userId: user.id, kind: 'contact', service: 'icypeas', services: ['icypeas'], status: 'found', emails: ['fine@acme.com'] },
+          { userId: user.id, kind: 'contact', service: 'icypeas', services: ['icypeas'], status: 'failed' },
+          { userId: user.id, kind: 'typed', service: 'manual', emails: ['typed@acme.com'] },
+        ],
+      });
+      const bounce = { mailbox: 'alex@gmail.com', key: 'b1', fromEmail: 'mailer-daemon@googlemail.com', fromName: 'Mail Delivery Subsystem', subject: 'Delivery Status Notification (Failure)', snippet: "Address not found Your message wasn't delivered to gone@acme.com because the address couldn't be found", at: null };
+      await noteInbox(user.id, [bounce], 'imap');
+      await user.agent.post('/api/upwork/me/no-more-emails').send({ email: 'typed@acme.com', on: true }).expect(200);
+      const { blocked, finders } = (await user.agent.get('/api/upwork/mail-finders').expect(200)).body;
+      expect(blocked.map((one: { email: string; why: string; finder: string }) => [one.email, one.why, one.finder])).toEqual([
+        ['gone@acme.com', 'not_found', 'Icypeas'],
+        ['typed@acme.com', 'marked', 'By hand'],
+      ]);
+      const of = (name: string | null) => finders.find((one: { finder: string | null }) => one.finder === name);
+      expect(of('Icypeas')).toMatchObject({ searches: 2, found: 2, emailed: 2, notFound: 1 });
+      expect(of('Prospeo')).toMatchObject({ searches: 1, found: 0, emailed: 0 });
+      expect(of(null)).toMatchObject({ emailed: 1, notFound: 0 });
+    });
+
     it('Microsoft 365’s “Message blocked” (550 5.4.1) bans only the refused address, from every mailbox, until its mark is removed', async () => {
       const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
       const mail = (to: string) => ({ fromName: null, to, subject: 'Website design', html: '<p>Hi</p>', text: 'Hi' });

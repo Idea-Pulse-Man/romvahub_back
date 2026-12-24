@@ -82,7 +82,7 @@ export interface MailSettings {
   autoFollowDays: number;
   /** The footer's signatures (2026-12-23), one per bidder name, and the bidders one can be made for. */
   signatures: MailSignature[];
-  bidders: Array<{ name: string; country: string | null; address: string | null }>;
+  bidders: Array<{ name: string; country: string | null; address: string | null; whatsapp: string | null }>;
 }
 
 /** The days an auto follow-up may wait (PLAN.md §9). */
@@ -123,7 +123,7 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
     autoFollow: row?.mailAutoFollow ?? true,
     autoFollowDays: row?.mailAutoFollowDays ?? 1,
     signatures: signaturesOf(row?.mailSignatures),
-    bidders: biddersOf(row?.proposalBidders).map(({ name, country, address }) => ({ name, country, address })),
+    bidders: biddersOf(row?.proposalBidders).map(({ name, country, address, profile }) => ({ name, country, address, whatsapp: profile?.whatsapp ?? null })),
   };
 }
 

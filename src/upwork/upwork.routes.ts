@@ -150,6 +150,7 @@ import { knowsNobody, knownOnlyByCountry, withRules } from './client-read.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { activityReport } from './activity.js';
+import { mailFinders } from './mail-finders.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
 import { changer, openStream } from './live.js';
@@ -237,6 +238,7 @@ import { requirePage } from '../auth/pages.js';
  *   POST   /betam/mailboxes       (betaM) adds a browser mailbox { provider, address }
  *   POST   /betam/inbox           (betaM, PLAN.md §9) Inbox emails from people romva emailed, and bounces
  *   GET    /mail-marks            bounced / unsubscribed / replied, per address   DELETE /mail-marks/:markId
+ *   GET    /mail-finders          the addresses never emailed again, who found each, and each service's rates
  *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up off or on (also before the proposal goes)
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
@@ -691,6 +693,11 @@ upworkRouter.put('/jobs/:id/proposal/auto-follow', validate({ params: UpworkJobI
 /** PLAN.md §9: what the Inbox said about the people romva emailed (bounced, unsubscribed, replied), newest first. */
 upworkRouter.get('/mail-marks', async (req, res) => {
   res.json({ marks: await replies.listMarks(actor(req).id) });
+});
+
+/** The addresses that came back or are blocked, with who found them, and how good each service's emails are. */
+upworkRouter.get('/mail-finders', async (req, res) => {
+  res.json(await mailFinders(actor(req).id));
 });
 
 upworkRouter.delete('/mail-marks/:markId', validate({ params: MailMarkParamsSchema }), async (req, res) => {

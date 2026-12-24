@@ -73,8 +73,8 @@ export interface MailboxView {
   gap: { minutes: number; random: boolean };
   /** The auto follow-up of the proposals sent from this mailbox (2026-12-21). */
   autoFollow: boolean;
-  /** PLAN.md §7: emails waiting for the gap, and when the next one goes. */
-  queue: { waiting: number; next: string | null };
+  /** PLAN.md §7: emails waiting for the gap, when the next one goes, and when the last one does (booked until then). */
+  queue: { waiting: number; next: string | null; until: string | null };
   /** PLAN.md §9: an app-password mailbox's Inbox, read by the server (IMAP): when, and why not (null: not yet). */
   inbox?: { checkedAt: string | null; error: string | null };
 }
@@ -196,7 +196,7 @@ const viewOf = (row: MailboxRow): MailboxView => ({
   warmup: null,
   gap: { minutes: row.sendGapMinutes, random: row.sendGapRandom },
   autoFollow: row.autoFollow,
-  queue: { waiting: 0, next: null },
+  queue: { waiting: 0, next: null, until: null },
 });
 
 const EMAIL = /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;]+$/;
@@ -251,7 +251,7 @@ export async function listMailboxes(userId: string): Promise<MailboxView[]> {
   if (!rows.length) return [];
   const [settings, waiting] = await Promise.all([
     rows.some((row) => row.warmupFrom) ? prisma.upworkUserSettings.findUnique({ where: { userId }, select: { mailDailyLimit: true } }) : null,
-    prisma.upworkMailQueue.groupBy({ by: ['mailboxId'], where: { userId, status: { in: ['waiting', 'sending'] } }, _count: { _all: true }, _min: { sendAfter: true } }),
+    prisma.upworkMailQueue.groupBy({ by: ['mailboxId'], where: { userId, status: { in: ['waiting', 'sending'] } }, _count: { _all: true }, _min: { sendAfter: true }, _max: { sendAfter: true } }),
   ]);
   const limit = settings?.mailDailyLimit ?? 50;
   const where = rows.some((row) => row.kind === 'browser') ? await connectedIn(userId) : new Map<string, Array<{ name: string; seenAt: string }>>();
@@ -262,7 +262,7 @@ export async function listMailboxes(userId: string): Promise<MailboxView[]> {
       return {
         ...viewOf(row),
         warmup: warm ? { ...warm, sent: (await sentLastDay(row.id)).length } : null,
-        queue: { waiting: queue?._count._all ?? 0, next: queue?._min.sendAfter?.toISOString() ?? null },
+        queue: { waiting: queue?._count._all ?? 0, next: queue?._min.sendAfter?.toISOString() ?? null, until: queue?._max.sendAfter?.toISOString() ?? null },
         ...(row.kind === 'browser' ? { connected: where.get(row.address) ?? [] } : {}),
         ...(row.kind === 'smtp' ? { inbox: { checkedAt: row.inboxCheckedAt?.toISOString() ?? null, error: row.inboxError } } : {}),
       };

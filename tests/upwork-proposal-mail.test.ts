@@ -237,7 +237,7 @@ describe('Apply and the AI’s HTML', () => {
     const listed = async () => (await user.agent.get('/api/upwork/jobs').expect(200)).body.items.find((one: { id: string }) => one.id === id);
     expect((await listed()).outgoing).toEqual({ kind: 'proposal', status: 'waiting', at: email.queued[0].at, to: 'justin@acme.com' });
     expect((await listed()).emailedAt).toBeNull();
-    expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0].queue.waiting).toBe(1);
+    expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0].queue).toEqual({ waiting: 1, next: email.queued[0].at, until: email.queued[0].at });
 
     await sendDue(new Date(Date.now() + 6 * 60_000));
     expect(sent).toHaveLength(2);

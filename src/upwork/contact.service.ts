@@ -113,7 +113,7 @@ import {
   type UpworkPerson,
 } from './people.js';
 import { problemOfAiError, problemOfService, reportProblem, reportWorks } from './problems.js';
-import { FIX_QUESTION, contactQuestion, onlyNameAndPlace, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext } from './questions.js';
+import { FIX_QUESTION, contactQuestion, onlyNameAndPlace, parseContactAnswer, type FoundDetails, type JobFacts, type PersonFacts, type QuickFindContext, type Unchecked } from './questions.js';
 import { SERVICE_NAMES, afterUse, keyProblem, type ContactService } from './service-keys.js';
 import { onRouteKeys, routeFor, type Route } from './methods.js';
 import { keyFailedOver, keysToTry, type ResolvedKey } from '../keys/key-access.js';
@@ -212,6 +212,23 @@ export function lookupOf(job: JobRow): Lookup {
   };
 }
 
+/**
+ * Which of the client's name, company and website nobody checked: read from the page by the rules, or found by an
+ * AI (`rulesFacts`, `byAi`). What a user typed is not in it: that is never replaced by a search.
+ */
+export function uncheckedOf(job: Pick<JobRow, 'rulesFacts' | 'clientName' | 'clientCompany' | 'clientWebsite' | 'contact'>): Unchecked[] {
+  const contact = savedContact(job.contact);
+  if (contact?.mode === 'manual') return [];
+  type Facts = { clientName?: string | null; clientCompany?: string | null };
+  const facts = (job.rulesFacts ?? {}) as Facts & { byAi?: Facts };
+  const read = (key: keyof Facts) => Boolean(job[key]) && (facts[key] === job[key] || facts.byAi?.[key] === job[key]);
+  return [
+    ...(read('clientName') ? (['name'] as const) : []),
+    ...(read('clientCompany') ? (['company'] as const) : []),
+    ...(!job.clientWebsite && contact?.website ? (['website'] as const) : []),
+  ];
+}
+
 /** What a question to an AI says about the job (`questions.ts`). */
 export function factsOf(job: JobRow, context: QuickFindContext | null = null): JobFacts {
   const lookup = lookupOf(job);
@@ -239,7 +256,10 @@ export function factsOf(job: JobRow, context: QuickFindContext | null = null): J
     hoursPaid: job.clientHours,
     // What betaU sent with this save, else what it read when the job was saved before.
     about: context?.about ?? job.clientAbout ?? null,
-    reviews: context?.reviews ?? job.clientReviewText ?? null,
+    // Some saves kept the freelancers' reviews or the history only: they name the client just as well.
+    reviews: context?.reviews ?? (job.clientReviewText || job.freelancerReviewText || job.clientHistory || null),
+    // The website only when it is the one found before (one written in the job is the client's word).
+    unchecked: uncheckedOf(job).filter((one) => (one === 'website' ? domain && !resolveLookup({ ...lookup, found: null }).domain : one === 'company' ? company : lookup.name)),
   };
 }
 

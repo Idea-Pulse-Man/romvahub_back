@@ -68,7 +68,7 @@ export async function startTabSearch(
     const target = await claimLinkedin(jobId, by);
     if (!target) return { task: null, done: Promise.resolve() };
     at = target.at;
-    question = linkedinQuestion({ ...factsOf(job, input.context ?? null), notes: input.notes ?? null });
+    question = linkedinQuestion({ ...factsOf(job, input.context ?? null), notes: input.notes ?? null, fresh: input.level !== 'light' && !input.auto });
   } else {
     const claimed = await claimContact(jobId, input.personId, by);
     if (!claimed) return { task: null, done: Promise.resolve() };

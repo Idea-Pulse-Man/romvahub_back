@@ -37,12 +37,12 @@ import { prisma } from '../prisma.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { clientKey } from './client-key.js';
-import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Started } from './contact.service.js';
-import { clientNames, EMPTY_CONTACT, isRemoved, realCompany, withAll, type UpworkContact } from './contact-text.js';
+import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, uncheckedOf, type Started } from './contact.service.js';
+import { clientNames, EMPTY_CONTACT, isRemoved, realCompany, squash, squashCompany, withAll, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
 import { mergeCards, addPeople, byText, isRunning, jobWritten, peopleJson, peopleOf, sameProfile, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
 import { isRestricted, newValues, recordSearch, type Values } from './activity.js';
-import { FOUND_BEFORE, NOBODY_BEFORE, clientOfInput, fillFromClient, findClient, sameAccount } from './clients.js';
+import { FOUND_BEFORE, NOBODY_BEFORE, clientOfInput, clientRetyped, fillFromClient, findClient, sameAccount } from './clients.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
 import {
   FIX_QUESTION,
@@ -56,6 +56,7 @@ import {
   type PersonRole,
   type QuickFindContext,
 } from './questions.js';
+import { notAName } from './not-a-name.js';
 import { afterUse } from './service-keys.js';
 import { recordStudy } from './study.js';
 import { onRouteKeys, routeFor, type Route } from './methods.js';
@@ -99,11 +100,47 @@ export async function endLinkedin(target: LinkedinTarget, outcome: { status: Sea
 
 const asJson = (contact: UpworkContact) => withAll(contact) as unknown as Prisma.InputJsonObject;
 
-/** Who the client is, as the AI worked it out, onto the job's own contact: only what is empty, marked "not checked". */
-function clientOnto(contact: UpworkContact | null, answer: PeopleAnswer, foundBy: string): UpworkContact | null {
+/** The job's own words, where a right name or company must stand (or a page must show it). */
+const wordsOf = (job: JobRow) => [job.title, job.description, job.clientReviewText, job.freelancerReviewText, job.clientHistory].filter(Boolean).join('\n');
+
+/**
+ * The company a clicked Find people found in place of one a program read ("IC", 12-23): only when the AI says the old
+ * one is wrong, nobody typed it, and the new one has its own site or LinkedIn page or stands in the job's words.
+ */
+function rightCompany(job: JobRow, answer: PeopleAnswer): string | null {
+  const { client } = answer;
+  const company = realCompany(client.company, job.title);
+  if (!client.companyWrong || !company || !uncheckedOf(job).includes('company')) return null;
+  if (squashCompany(company) === squashCompany(job.clientCompany) || isRemoved(company, job.clientNotCompany)) return null;
+  return client.website || client.companyLinkedin || squash(wordsOf(job)).includes(squashCompany(company)) ? company.slice(0, 100) : null;
+}
+
+/** The same for the client's name: it must stand in the reviews or the description, and not as one of the freelancers. */
+function rightName(job: JobRow, answer: PeopleAnswer): string | null {
+  const { client } = answer;
+  const name = client.posterName?.slice(0, 50).trim();
+  if (!client.nameWrong || !name || notAName(name) || !uncheckedOf(job).includes('name')) return null;
+  if (squash(name) === squash(job.clientName)) return null;
+  const first = name.split(/\s+/)[0]!.toLowerCase();
+  const freelancers = /^[^\S\n]*(?:To freelancer:|From)[^\S\n]+(\S+).*$/gim;
+  const text = wordsOf(job);
+  // The lines that only name a freelancer ("To freelancer: Maria N.", "From Maria N. · Rating 5") say nothing of the client.
+  const said = text.replace(freelancers, '').toLowerCase().split(/[^\p{L}\p{M}'’-]+/u);
+  if ([...text.matchAll(freelancers)].some((match) => match[1]!.toLowerCase() === first)) return null;
+  return said.includes(first) ? name : null;
+}
+
+/**
+ * Who the client is, as the AI worked it out, onto the job's own contact: only what is empty, marked "not checked".
+ * `wrong`: the company found to be another one's; its details give way to the right one's.
+ */
+function clientOnto(contact: UpworkContact | null, answer: PeopleAnswer, foundBy: string, wrong: string | null = null): UpworkContact | null {
   const client = answer.client;
   const next: UpworkContact = contact ? { ...contact, sources: [...contact.sources] } : { ...EMPTY_CONTACT, sources: [] };
   const before = JSON.stringify(next);
+  if (wrong && next.mode !== 'manual' && next.company && squashCompany(next.company) === squashCompany(wrong)) {
+    Object.assign(next, { company: null, website: null, companyLinkedin: null, companyEmail: null, companyPhone: null });
+  }
   next.company ??= client.company;
   next.website ??= client.website;
   next.companyLinkedin ??= client.companyLinkedin;
@@ -136,11 +173,12 @@ export async function applyPeople(
     if (job.linkedinStatus !== 'finding' || job.linkedinAt?.toISOString() !== target.at) return null;
     // Only the client's name and place to go on (no company, no website): whoever the AI found is "possible". What the
     // job shows only: a website an AI found before is not the client's word (2026-12-16).
-    const { domain, company } = resolveLookup({ ...lookupOf(job), found: null });
+    const right = rightCompany(job, answer);
+    const { domain, company } = resolveLookup({ ...lookupOf(job), found: null, ...(right ? { company: right } : {}) });
     // An email at another company's domain than the person's or the job's is one of their more emails (2026-12-16).
     const people = addPeople(peopleOf(job.people), found, AI_NAMES[site], { guess: !domain && !company, at: { companies: [company], domains: [domain] } });
     const status: SearchStatus = people.length > 0 ? 'found' : 'not_found';
-    const contact = job.contactStatus === 'finding' ? null : clientOnto(savedContact(job.contact), answer, AI_NAMES[site]);
+    const contact = job.contactStatus === 'finding' ? null : clientOnto(savedContact(job.contact), answer, AI_NAMES[site], right ? job.clientCompany : null);
     // Only what this answer added to the job's contact (not what someone found before).
     const ofClient = newValues(contact, savedContact(job.contact));
     brought = {
@@ -187,13 +225,18 @@ export async function applyPeople(
 /**
  * The poster's name, company, city and country the AI found, onto the job where
  * betaU's rules found nothing (after the study log compared the two). A value
- * the rules found is never changed.
+ * the rules found is changed only by a clicked Find people that shows it is wrong
+ * (`rightCompany`, `rightName`); one a user typed never is.
  */
 async function fillFromAnswer(job: JobRow, answer: PeopleAnswer): Promise<void> {
   const client = answer.client;
   const poster = client.posterName?.slice(0, 50) || null;
   const data: { clientName?: string; clientNames?: string[]; clientCompany?: string; clientCity?: string; clientCountry?: string } = {};
-  if (!job.clientName && poster) {
+  const name = rightName(job, answer);
+  if (name) {
+    data.clientName = name;
+    data.clientNames = [name, ...job.clientNames.filter((one) => one !== job.clientName && !samePerson(one, name))].slice(0, 3);
+  } else if (!job.clientName && poster) {
     data.clientName = poster;
     if (job.clientNames.length === 0) data.clientNames = [poster];
   }
@@ -201,10 +244,24 @@ async function fillFromAnswer(job: JobRow, answer: PeopleAnswer): Promise<void> 
   const company = realCompany(client.company, job.title);
   // Nor the one the user removed on the Client card: the AI often finds the same wrong one again.
   if (!realCompany(job.clientCompany, job.title) && company && !isRemoved(company, job.clientNotCompany)) data.clientCompany = company.slice(0, 100);
+  const right = rightCompany(job, answer);
+  if (right) data.clientCompany = right;
   if (!job.clientCity && client.city) data.clientCity = client.city.slice(0, 100);
   if (!job.clientCountry && client.country) data.clientCountry = client.country.slice(0, 100);
   if (Object.keys(data).length === 0) return;
-  await prisma.upworkJob.update({ where: { id: job.id }, data: { ...data, clientKey: job.clientKey || clientKey({ ...job, ...data }) } });
+  // An AI's word, kept as such: the next clicked search may correct it (`uncheckedOf`).
+  const facts = (job.rulesFacts ?? {}) as Prisma.InputJsonObject;
+  const byAi = {
+    ...((facts['byAi'] ?? {}) as Prisma.InputJsonObject),
+    ...(data.clientName ? { clientName: data.clientName } : {}),
+    ...(data.clientCompany ? { clientCompany: data.clientCompany } : {}),
+  };
+  await prisma.upworkJob.update({
+    where: { id: job.id },
+    data: { ...data, rulesFacts: { ...facts, byAi }, clientKey: job.clientKey || clientKey({ ...job, ...data }) },
+  });
+  // A wrong one replaced: the client's record and their other jobs take the right one, and the wrong key goes.
+  if (name || right) await clientRetyped(job, job.id);
   // The client keeps the name, company and city found (`clients.ts`).
   await jobWritten(job.id);
 }
@@ -432,7 +489,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
   const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
   // Find people clicked by the user: their own notes on the job go with it (what they found by hand).
   const notes = level === 'light' || input.auto ? null : ((await prisma.upworkJobUser.findFirst({ where: { userId, jobId }, select: { notes: true } }))?.notes ?? null);
-  const facts = { ...factsOf(job, input.context ?? null), notes };
+  const facts = { ...factsOf(job, input.context ?? null), notes, fresh: level !== 'light' && !input.auto };
   const via = route.via;
 
   if (!hasAnything(facts)) {

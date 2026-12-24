@@ -805,10 +805,10 @@ export async function stopJobSearch(actor: UpworkActor, id: string, input: { kin
   return getJob(actor, id);
 }
 
-/** Starts Find LinkedIn with the user's AI. */
+/** Starts Find people with the user's AI. Every click searches anew (12-23), also a client known from another job. */
 export async function findJobLinkedin(actor: UpworkActor, id: string, input: FindLinkedinInput) {
   const link = await findOwned(actor, id);
-  return started(actor, id, await startLinkedin(actor.id, link.jobId, input));
+  return started(actor, id, await startLinkedin(actor.id, link.jobId, { ...input, again: true }));
 }
 
 export async function saveJobContact(actor: UpworkActor, id: string, input: SaveContactInput) {

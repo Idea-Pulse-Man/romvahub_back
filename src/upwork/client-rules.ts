@@ -241,10 +241,12 @@ type Sure = 'strict' | 'loose' | 'heading' | 'start';
 
 /** 12-23: "Meta Power Solutions": a tool's name may open a company's of three words, said outright. */
 const OWN_NAME_END = /^\S+ \S+(?: \S+)* (?:Solutions|Group|Studios?|Labs|Agency|Holdings|Industries|Consulting|Partners)$/;
+/** "IC" (12-23, a real estate platform's post): two letters are a short form far more often than a company. */
+const TWO_LETTERS = /^[a-z\d][.&]?[a-z\d]\.?$/i;
 /** A name a rule found that is no company: a tool, a common word, a kind of people. */
 function companyOk(name: string, sure: Sure): boolean {
   // "CAD", "Individual": the next rule is tried.
-  if (!realCompany(name)) return false;
+  if (!realCompany(name) || TWO_LETTERS.test(name)) return false;
   const list = words(name);
   // "The Tech Tribe", "The Sales Coaching Institute": "The" opens a name of three words or more.
   const first = list[0] === 'the' && list.length >= 3 ? list[1]! : list[0]!;
@@ -779,7 +781,7 @@ export function readClient(input: ClientTexts): ClientRead {
   }
   const history = [input.history || input.reviewsText, input.freelancerReviews].filter(Boolean).join('\n\n');
   const company =
-    realCompany(input.upworkCompany, input.title) ??
+    (TWO_LETTERS.test(input.upworkCompany?.trim() ?? '') ? null : realCompany(input.upworkCompany, input.title)) ??
     companyFromDescription(input.description) ??
     companyByLink(`${input.title}\n${input.description}`) ??
     companyInJobTitle(input.title) ??

@@ -50,9 +50,11 @@ export async function rereadJobs(limit = BATCH): Promise<number> {
       freelancerReviews: row.freelancerReviewText,
     });
     const { data } = newerRules(row, read);
+    // What an AI filled in stays known as an AI's (`uncheckedOf`).
+    const byAi = (row.rulesFacts as { byAi?: unknown } | null)?.byAi;
     const written = await prisma.upworkJob.update({
       where: { id: row.id },
-      data: { ...data, ...(history !== row.clientHistory ? { clientHistory: history } : {}), rulesVersion: RULES_VERSION, rulesFacts: read as unknown as Prisma.InputJsonObject },
+      data: { ...data, ...(history !== row.clientHistory ? { clientHistory: history } : {}), rulesVersion: RULES_VERSION, rulesFacts: { ...read, ...(byAi ? { byAi } : {}) } as unknown as Prisma.InputJsonObject },
     });
     if (Object.keys(data).length === 0) continue;
     if (data.clientCompany) await companyReread(written, row.clientCompany).catch(() => undefined);

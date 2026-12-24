@@ -527,12 +527,10 @@ export const UpworkMailSettingsSchema = z.object({
 export const SignatureSchema = z.object({
   bidder: z.string().trim().min(1).max(80),
   title: z.string().max(120).nullish(),
-  company: z.string().max(120).nullish(),
   address: z.string().max(300).nullish(),
   phone: z.string().max(40).nullish(),
   mobile: z.string().max(40).nullish(),
   whatsapp: z.string().max(40).nullish(),
-  showEmail: z.boolean().nullish(),
   website: z.string().max(300).nullish(),
   closing: z.string().max(600).nullish(),
   banner: z.string().max(500).nullish(),

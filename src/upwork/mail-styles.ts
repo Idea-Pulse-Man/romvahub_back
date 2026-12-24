@@ -204,8 +204,6 @@ export interface EmailParts {
    * last line is then a mailto link to it instead of the "no more emails" line. Null: the line as written.
    */
   unsubscribeTo?: string | null;
-  /** The mailbox the email goes out from (the signature's email line). */
-  from?: string | null;
   /** The bidder's signature (null: the short footer). */
   signature?: MailSignature | null;
   /** PLAN.md §4: the brand's look (the website styles' places; null: Classic blue). */

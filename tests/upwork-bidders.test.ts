@@ -6,6 +6,7 @@ import { prisma } from '../src/prisma.js';
 import { cvDetailsOf, cvFile, cvQuestion, type CvTemplate } from '../src/upwork/proposal-cv.js';
 import { listBidders } from '../src/upwork/bidders.js';
 import { keepTemplateVersion } from '../src/resume/store/template-versions.js';
+import { signatureFor, signaturesOf } from '../src/upwork/mail-signature.js';
 import { createUser, type TestUser } from './helpers.js';
 
 const newUser = async (): Promise<TestUser> => {
@@ -45,6 +46,9 @@ describe('bidder profiles', () => {
     await user.agent.put('/api/upwork/me/signature').send({ bidder: 'Jhun', title: 'Developer' }).expect(200);
     await save({ ...jhun, oldName: 'Jhun', name: 'Jhun Cruz' });
     expect((await user.agent.get('/api/upwork/me/mail').expect(200)).body.signatures).toMatchObject([{ bidder: 'Jhun Cruz', title: 'Developer' }]);
+    // No title in the signature: the profile's.
+    const signatures = signaturesOf([{ bidder: 'Jhun Cruz' }]);
+    expect(signatureFor({ signatures, bidders: [{ name: 'jhun cruz', title: 'Web Developer' }] }, 'Jhun Cruz')?.title).toBe('Web Developer');
   });
 
   it('fills the contact places of a CV template itself, and does not ask the AI for them', async () => {

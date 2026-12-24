@@ -113,8 +113,7 @@ async function render(row: DraftRow, to: DraftRecipient | null, from: string | n
     address: sender.bidder?.address ?? '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? from : null,
-    from,
-    signature: signatureFor(settings.signatures, sender.bidder?.name),
+    signature: signatureFor(settings, sender.bidder?.name),
     brand: lookOf(brand),
     cards,
   };

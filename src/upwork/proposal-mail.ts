@@ -82,7 +82,7 @@ export interface MailSettings {
   autoFollowDays: number;
   /** The footer's signatures (2026-12-23), one per bidder name, and the bidders one can be made for. */
   signatures: MailSignature[];
-  bidders: Array<{ name: string; country: string | null; address: string | null; whatsapp: string | null }>;
+  bidders: Array<{ name: string; country: string | null; address: string | null; title: string | null; whatsapp: string | null }>;
 }
 
 /** The days an auto follow-up may wait (PLAN.md §9). */
@@ -123,7 +123,7 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
     autoFollow: row?.mailAutoFollow ?? true,
     autoFollowDays: row?.mailAutoFollowDays ?? 1,
     signatures: signaturesOf(row?.mailSignatures),
-    bidders: biddersOf(row?.proposalBidders).map(({ name, country, address, profile }) => ({ name, country, address, whatsapp: profile?.whatsapp ?? null })),
+    bidders: biddersOf(row?.proposalBidders).map(({ name, country, address, profile }) => ({ name, country, address, title: profile?.title ?? null, whatsapp: profile?.whatsapp ?? null })),
   };
 }
 
@@ -178,8 +178,7 @@ export async function signaturePreview(userId: string, signature: SignatureInput
     address: bidder?.address ?? '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? from : null,
-    from,
-    signature: clean,
+    signature: signatureFor({ signatures: [clean], bidders: settings.bidders }, clean.bidder),
   });
   return { html };
 }
@@ -287,8 +286,7 @@ function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSetti
     address: link.proposalBidderAddress?.trim() || '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? from : null,
-    from,
-    signature: signatureFor(settings.signatures, link.proposalBidderName),
+    signature: signatureFor(settings, link.proposalBidderName),
   };
 }
 
@@ -1047,8 +1045,7 @@ export async function followUpSend(fresh: ProposalLink): Promise<void> {
     address: fresh.proposalBidderAddress?.trim() || '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? box.address : null,
-    from: box.address,
-    signature: signatureFor(settings.signatures, follow.bidderName),
+    signature: signatureFor(settings, follow.bidderName),
   };
   await checkWarmup(box, settings.dailyLimit);
   const jobStyle = await styleOf(fresh.userId, fresh.proposalStyle ?? settings.defaultStyle);

@@ -57,21 +57,21 @@ describe('HTML styles and the US cold-email footer', () => {
     expect(emailText(on)).toMatch(/click this link and I won't email you again: mailto:alex@example\.com\?subject=Unsubscribe&body=/);
   });
 
-  it('a bidder with a signature (2026-12-23): role, phones, email, website and banner in place of the name and address lines', () => {
-    const signature = cleanSignature({ bidder: 'Alex Smith', title: 'Director', company: 'Smith Labs', address: 'Level 3\nPO Box 1', phone: '+48 (0) 22 100', whatsapp: '+48 600 100 200', website: 'smithlabs.example', banner: 'https://a.example/b.png' });
-    const signed = { ...PARTS, from: 'alex@example.com', signature };
+  it('a bidder with a signature (2026-12-23): role, phones, website and banner in place of the name and address lines', () => {
+    const signature = cleanSignature({ bidder: 'Alex Smith', title: 'Director', address: 'Level 3\nPO Box 1', phone: '+48 (0) 22 100', whatsapp: '+48 600 100 200', website: 'smithlabs.example', banner: 'https://a.example/b.png' });
+    const signed = { ...PARTS, signature };
     const html = withFooter('<html><body><p>Styled.</p></body></html>', signed);
     expect(html).toContain('<div data-romva-footer="1"');
-    expect(html).toContain('Director, Smith Labs');
+    expect(html).toContain('>Director</div>');
     expect(html).toContain('Level 3<br>PO Box 1<br>Poland');
     expect(html).toContain('href="tel:+4822100"');
     expect(html).toContain('WhatsApp <a href="https://wa.me/48600100200"');
-    expect(html).toContain('href="mailto:alex@example.com"');
+    expect(html).not.toContain('alex@example.com');
     expect(html).toContain('<a href="https://smithlabs.example"');
     expect(html).toContain('src="https://a.example/b.png"');
     expect(html).toContain('Reply &quot;no&quot;');
     expect(html).not.toContain('12 Main St');
-    expect(emailText(signed)).toContain('Alex Smith\nDirector, Smith Labs\nLevel 3\nPO Box 1\nPoland\nT +48 (0) 22 100\nWhatsApp +48 600 100 200\nalex@example.com\nsmithlabs.example');
+    expect(emailText(signed)).toContain('Alex Smith\nDirector\nLevel 3\nPO Box 1\nPoland\nT +48 (0) 22 100\nWhatsApp +48 600 100 200\nsmithlabs.example');
     expect(() => cleanSignature({ bidder: 'A', website: 'javascript:alert(1)' })).toThrow();
   });
 });

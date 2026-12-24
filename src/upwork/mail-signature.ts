@@ -1,6 +1,7 @@
 /**
  * The signature in the email footer (2026-12-23, the user's example: a company email's footer): the bidder's full
- * name, job title, company, address, phones, email, website, a closing line and a banner picture. One per bidder
+ * name, job title, address, phones, WhatsApp, website, a closing line and a banner picture (the company and the
+ * sending address were taken out the same day, as the user asked). One per bidder
  * name (My profile → Mail → Signature), so every job of that bidder carries it. A bidder without one keeps the
  * short footer ("Name, Country" and the address). The unsubscribe or "no more emails" line stays under both.
  */
@@ -15,16 +16,14 @@ export const SIGNATURES_MAX = 100;
 export interface MailSignature {
   /** The bidder it belongs to: its name is the signature's first line. */
   bidder: string;
+  /** Null: the job title of the bidder's profile (`signatureFor`). */
   title: string | null;
-  company: string | null;
   /** Line breaks kept; null: the bidder's address on the job. */
   address: string | null;
   phone: string | null;
   mobile: string | null;
   /** A line of its own; a full number (with the country code) opens a WhatsApp chat. */
   whatsapp: string | null;
-  /** The address the email is sent from, as a line. */
-  showEmail: boolean;
   website: string | null;
   /** The last line ("We pay our respects to…", a slogan). */
   closing: string | null;
@@ -45,12 +44,10 @@ export function signaturesOf(value: unknown): MailSignature[] {
       {
         bidder,
         title: text('title'),
-        company: text('company'),
         address: text('address'),
         phone: text('phone'),
         mobile: text('mobile'),
         whatsapp: text('whatsapp'),
-        showEmail: row['showEmail'] !== false,
         website: text('website'),
         closing: text('closing'),
         banner: text('banner'),
@@ -60,9 +57,10 @@ export function signaturesOf(value: unknown): MailSignature[] {
   });
 }
 
-/** The bidder's signature; null: none. */
-export function signatureFor(list: MailSignature[], bidder: string | null | undefined): MailSignature | null {
-  return bidder?.trim() ? (list.find((one) => sameName(one.bidder, bidder)) ?? null) : null;
+/** The bidder's signature, with the job title of their profile when it has none; null: no signature. */
+export function signatureFor(from: { signatures: MailSignature[]; bidders: Array<{ name: string; title: string | null }> }, bidder: string | null | undefined): MailSignature | null {
+  const found = bidder?.trim() ? from.signatures.find((one) => sameName(one.bidder, bidder)) : null;
+  return found ? { ...found, title: found.title ?? from.bidders.find((one) => sameName(one.name, found.bidder))?.title ?? null } : null;
 }
 
 export function webLink(value: string | null | undefined, what: string): string | null {
@@ -88,12 +86,10 @@ export function cleanSignature(input: SignatureInput): MailSignature {
   return {
     bidder: line(input.bidder, 80) ?? '',
     title: line(input.title, 120),
-    company: line(input.company, 120),
     address: lines(input.address, 300),
     phone: line(input.phone, 40),
     mobile: line(input.mobile, 40),
     whatsapp: line(input.whatsapp, 40),
-    showEmail: input.showEmail !== false,
     website: webLink(input.website, 'The website'),
     closing: lines(input.closing, 600),
     banner,
@@ -123,11 +119,9 @@ function facts(sig: MailSignature, parts: EmailParts) {
   const address = sig.address ?? (parts.address.trim() || null);
   const country = parts.bidderCountry?.trim() || null;
   return {
-    role: [sig.title, sig.company].filter(Boolean).join(', '),
     // The country goes under the address, unless the address has it.
     address: [address, country && !address?.toLowerCase().includes(country.toLowerCase()) ? country : null].filter(Boolean).join('\n'),
     phones: [sig.phone ? { label: 'T', number: sig.phone } : null, sig.mobile ? { label: 'M', number: sig.mobile } : null].filter((one) => one !== null),
-    email: sig.showEmail ? parts.from?.trim() || null : null,
   };
 }
 
@@ -135,23 +129,22 @@ const LINK = 'color:#1155cc;text-decoration:underline;';
 
 /** The signature block. On a dark brand's background it sits on a white box, so its words can be read. */
 export function signatureHtml(sig: MailSignature, parts: EmailParts): string {
-  const { role, address, phones, email } = facts(sig, parts);
+  const { address, phones } = facts(sig, parts);
   const br = (text: string) => escapeHtml(text).replace(/\n/g, '<br>');
   const chat = sig.whatsapp ? whatsappHref(sig.whatsapp) : null;
   const contact = [
     address ? br(address) : null,
     phones.length ? phones.map((one) => `${one.label} <a href="${escapeHtml(telHref(one.number))}" style="${LINK}">${escapeHtml(one.number)}</a>`).join(' | ') : null,
     sig.whatsapp ? `WhatsApp ${chat ? `<a href="${chat}" style="${LINK}">${escapeHtml(sig.whatsapp)}</a>` : escapeHtml(sig.whatsapp)}` : null,
-    email ? `<a href="mailto:${escapeHtml(email)}" style="${LINK}">${escapeHtml(email)}</a>` : null,
   ].filter(Boolean);
   const image = sig.banner
-    ? `<img src="${escapeHtml(sig.banner)}" alt="${escapeHtml(sig.company ?? sig.bidder)}" width="450" style="display:block;width:100%;max-width:450px;height:auto;border:0;">`
+    ? `<img src="${escapeHtml(sig.banner)}" alt="${escapeHtml(sig.bidder)}" width="450" style="display:block;width:100%;max-width:450px;height:auto;border:0;">`
     : '';
   const dark = parts.brand ? contrast('#1f2937', parts.brand.bg) < 4.5 : false;
   return (
     `<div style="color:#1f2937;font-size:12px;line-height:1.5;${dark ? 'background:#ffffff;padding:16px;border-radius:6px;' : ''}">` +
     `<div style="font-size:14px;font-weight:bold;color:#111827;">${escapeHtml(sig.bidder)}</div>` +
-    (role ? `<div style="font-size:13px;">${escapeHtml(role)}</div>` : '') +
+    (sig.title ? `<div style="font-size:13px;">${escapeHtml(sig.title)}</div>` : '') +
     (contact.length ? `<div style="margin-top:10px;">${contact.join('<br>')}</div>` : '') +
     (sig.website ? `<div style="margin-top:4px;font-size:13px;font-weight:bold;"><a href="${escapeHtml(sig.website)}" style="${LINK}">${escapeHtml(siteName(sig.website))}</a></div>` : '') +
     (sig.closing ? `<div style="margin-top:6px;">${br(sig.closing)}</div>` : '') +
@@ -161,6 +154,6 @@ export function signatureHtml(sig: MailSignature, parts: EmailParts): string {
 }
 
 export function signatureText(sig: MailSignature, parts: EmailParts): string {
-  const { role, address, phones, email } = facts(sig, parts);
-  return [sig.bidder, role, address, phones.map((one) => `${one.label} ${one.number}`).join(' | '), sig.whatsapp ? `WhatsApp ${sig.whatsapp}` : null, email, sig.website ? siteName(sig.website) : null, sig.closing].filter(Boolean).join('\n');
+  const { address, phones } = facts(sig, parts);
+  return [sig.bidder, sig.title, address, phones.map((one) => `${one.label} ${one.number}`).join(' | '), sig.whatsapp ? `WhatsApp ${sig.whatsapp}` : null, sig.website ? siteName(sig.website) : null, sig.closing].filter(Boolean).join('\n');
 }

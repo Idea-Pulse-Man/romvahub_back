@@ -43,7 +43,8 @@ class FakeBox {
     bodyStructure: { type: 'text/plain', size: mail.text.length },
     headers: Buffer.from(`References: <first@gmail.com>\r\n\t<second@acme.com>\r\nMessage-ID: ${mail.messageId}\r\n\r\n`),
   });
-  private pick(range: string | number[]) {
+  private pick(range: string | number[] | { seen: false }) {
+    if (typeof range === 'object' && !Array.isArray(range)) return this.now.filter((mail) => !mail.flags.has('\\Seen'));
     const uids = Array.isArray(range) ? range : range.split(',').map(Number);
     return this.now.filter((mail) => uids.includes(mail.uid));
   }
@@ -79,7 +80,7 @@ class FakeBox {
   };
   fetchOne = async (range: string) => this.pick(range).map(this.view)[0] ?? false;
   download = async (range: string) => ({ content: Readable.from([this.pick(range)[0]!.text]) });
-  messageFlagsAdd = async (range: string, flags: string[]) => this.pick(range).forEach((mail) => flags.forEach((flag) => mail.flags.add(flag)));
+  messageFlagsAdd = async (range: string | { seen: false }, flags: string[]) => this.pick(range).forEach((mail) => flags.forEach((flag) => mail.flags.add(flag)));
   messageFlagsRemove = async (range: string, flags: string[]) => this.pick(range).forEach((mail) => flags.forEach((flag) => mail.flags.delete(flag)));
   messageMove = async (range: string, path: string) => {
     const moved = this.pick(range);
@@ -192,6 +193,18 @@ describe('PLAN.md §12: the mailbox folders', () => {
     await act('inbox', [client], 'archive').expect(200);
     expect(imap.boxes['[Gmail]/All Mail']).toHaveLength(1);
     await act('sent', [client], 'archive').expect(400);
+  });
+
+  it('forwards an email under the words typed, and marks a whole folder read', async () => {
+    const uid = imap.put('INBOX', { text: 'Can we <b>talk</b>?' });
+    await user.agent.post(url('forward')).send({ folder: 'inbox', uid, validity: '7', to: ['sophia@new.com'], text: 'See below.' }).expect(200);
+    expect(sent[0]).toMatchObject({ to: 'sophia@new.com', subject: 'Fwd: Re: Your dashboard' });
+    expect(sent[0]!.inReplyTo).toBeUndefined();
+    expect(sent[0]!.text).toMatch(/^See below\.\n\n-+ Forwarded message -+\nFrom: Danny Ross <danny@acme\.com>[\s\S]+Can we <b>talk<\/b>\?$/);
+    expect(sent[0]!.html).toContain('Can we &lt;b&gt;talk');
+    expect(await prisma.upworkMailSent.count({ where: { mailboxId: boxId, kind: 'forward' } })).toBe(1);
+    await user.agent.post(url('read-all')).send({ folder: 'inbox' }).expect(200);
+    expect(imap.boxes['INBOX']!.every((mail) => mail.flags.has('\\Seen'))).toBe(true);
   });
 
   it('the preview reads a part cut anywhere', () => {

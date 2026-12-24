@@ -13,7 +13,7 @@ import { accessOf, type AccessRow, type Area } from './access.js';
  * page's area (and the Super Admin) always have it (user, 2026-12-20): it is turned on for that area's Users only.
  */
 export const PAGES = [
-  { key: 'htmlStyle', label: 'HTML Style', where: 'A job’s HTML Style tab (Upwork)', area: 'upwork' },
+  { key: 'htmlStyle', label: 'HTML Style', where: 'A job’s HTML Style tab, the HTML prompts, Brand styles and Compose (Upwork)', area: 'upwork' },
 ] as const satisfies ReadonlyArray<{ key: string; label: string; where: string; area: Area }>;
 
 export type PageKey = (typeof PAGES)[number]['key'];

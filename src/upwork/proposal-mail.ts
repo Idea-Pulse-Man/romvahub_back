@@ -28,6 +28,7 @@ import {
   clientOf,
   cvForEmail,
   htmlPromptOf,
+  HtmlPromptMissingError,
   htmlRowOf,
   ownLink,
   portfolioOf,
@@ -592,7 +593,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   const sender = from ?? (mailboxes.find((box) => box.id === settings.lastMailboxId) ?? mailboxes[0])?.address ?? null;
   const { by, style, brand, prompt, choice, cards, pending, parts } = await designOf(link, proposal, settings, sender);
   const savedHash = row?.inputs && typeof row.inputs === 'object' && !Array.isArray(row.inputs) ? (row.inputs as Record<string, unknown>)['html'] : null;
-  const outOfDate = Boolean(row?.text && parts && savedHash !== htmlInputs(by, prompt.text, style.html, parts).html);
+  const outOfDate = Boolean(row?.text && parts && savedHash !== htmlInputs(by, prompt.madeWith, style.html, parts).html);
   const running = Boolean(row && RUNNING.includes(row.status));
   const task = running && row?.taskId ? await prisma.upworkAiTask.findUnique({ where: { id: row.taskId }, select: { id: true, site: true, auto: true } }) : null;
 
@@ -760,6 +761,7 @@ async function startHtml(link: ProposalLink, given: StepInput & { mode?: Exclude
   const mode: Exclude<HtmlBy, 'romva'> = given.mode ?? (now === 'romva' ? 'ai' : now);
   const [proposal, settings] = await Promise.all([proposalView(link, link.userId), mailSettings(link.userId)]);
   const design = await designOf({ ...link, proposalHtmlBy: mode }, proposal, settings, null);
+  if (design.prompt.source === 'missing') throw new HtmlPromptMissingError(mode === 'ai' ? 'html' : 'website');
   const parts = design.parts;
   if (!parts) throw new BadRequestError('Write the proposal first (step 2 or later).');
   if (!parts.subject) throw new BadRequestError('No title yet: generate the proposal, or type a title on its card (✎).');

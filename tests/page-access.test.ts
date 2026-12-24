@@ -23,6 +23,9 @@ describe('page access', () => {
     const prompts = async () => Object.keys((await user.agent.get('/api/upwork/me/prompts').expect(200)).body.prompts);
     expect(await prompts()).toEqual(['1', '2', '3', '4', 'followup']);
     await user.agent.put('/api/upwork/me/prompts').send({ html: 'Mine.' }).expect(403);
+    // So do Brand styles and Compose.
+    await user.agent.get('/api/upwork/me/brands').expect(403);
+    await user.agent.get('/api/upwork/mail/drafts').expect(403);
 
     await remoteAdmin.agent.patch(`/api/admin/users/${user.id}`).send({ pages: ['htmlStyle'] }).expect(404);
     await admin.agent.patch(`/api/admin/users/${user.id}`).send({ pages: ['nope'] }).expect(400);
@@ -32,6 +35,13 @@ describe('page access', () => {
     expect(on.body.pages).toEqual(['htmlStyle']);
     expect((await style()).status).not.toBe(403);
     expect(await prompts()).toEqual(['1', '2', '3', '4', 'html', 'website', 'followup']);
+    await user.agent.get('/api/upwork/me/brands').expect(200);
+    await user.agent.get('/api/upwork/mail/drafts').expect(200);
+    // Turned on: they write their own HTML prompts, and the default's text is not sent to them (an admin edits it).
+    const own = (await user.agent.get('/api/upwork/me/prompts').expect(200)).body;
+    expect(own).toMatchObject({ prompts: { html: { text: '', source: 'missing' }, website: { text: '', source: 'missing' } }, defaults: { html: '', website: '' }, builtins: { html: '', website: '' } });
+    expect((await admin.agent.get('/api/upwork/me/prompts').expect(200)).body.defaults.html).not.toBe('');
+    expect((await user.agent.put('/api/upwork/me/prompts').send({ html: 'Mine.' }).expect(200)).body.prompts.html).toEqual({ text: 'Mine.', custom: true, source: 'custom' });
 
     await admin.agent.patch(`/api/admin/users/${user.id}`).send({ pages: [] }).expect(200);
     await style().expect(403);

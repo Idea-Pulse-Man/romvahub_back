@@ -239,16 +239,25 @@ const defaultsOf = (admin: Partial<Record<PromptKey, string>>) =>
  * its sites, its sign-off). Every other user fills in their own before the first run.
  */
 const OWN_FIRST: readonly PromptKey[] = ['1', '2', '3'];
+/**
+ * The HTML prompts (user, 2026-12-23): only accounts with the HTML Style page (`auth/pages.ts`) see them, and they
+ * write their own: the default is never shown to them. An account without the page keeps running on the default
+ * (an email set to the AI's HTML before), which it cannot see.
+ */
+const HTML_PROMPTS: readonly PromptKey[] = ['html', 'website'];
+
+/** The keys this user writes their own prompt for before the first run. */
+const ownFirstOf = (defaults: boolean, htmlPage: boolean): readonly PromptKey[] => (defaults ? [] : htmlPage ? [...OWN_FIRST, ...HTML_PROMPTS] : OWN_FIRST);
 
 /**
  * One system prompt for a user: their custom one (an admin's change never touches it), else the default (an admin's,
- * else romva's). `defaults` false: cards 1–3 have none until the user fills it in (`missing`, no text).
+ * else romva's). A key in `ownFirst` has none until the user fills it in (`missing`, no text).
  */
-function promptNow(key: PromptKey, own: Partial<Record<PromptKey, string>>, admin: Partial<Record<PromptKey, string>>, defaults: boolean): PromptNow {
+function promptNow(key: PromptKey, own: Partial<Record<PromptKey, string>>, admin: Partial<Record<PromptKey, string>>, ownFirst: readonly PromptKey[]): PromptNow {
   const custom = own[key];
   const byAdmin = admin[key];
   if (custom) return { text: custom, custom: true, source: 'custom' };
-  if (!defaults && OWN_FIRST.includes(key)) return { text: '', custom: false, source: 'missing' };
+  if (ownFirst.includes(key)) return { text: '', custom: false, source: 'missing' };
   if (byAdmin) return { text: byAdmin, custom: false, source: 'default' };
   return { text: BUILTIN_PROMPTS[key], custom: false, source: 'builtin' };
 }
@@ -260,22 +269,31 @@ export function promptsOf(
 ): Record<ProposalStep, PromptNow> {
   const own = savedTexts(settings?.proposalPrompts);
   const out = {} as Record<ProposalStep, PromptNow>;
-  for (const step of PROPOSAL_STEPS) out[step] = promptNow(String(step) as StepKey, own, admin, settings?.proposalDefaults ?? false);
+  for (const step of PROPOSAL_STEPS) out[step] = promptNow(String(step) as StepKey, own, admin, ownFirstOf(settings?.proposalDefaults ?? false, false));
   return out;
 }
 
-/** The HTML email's system prompt for a user (the HTML Style tab's AI option). */
-export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' = 'html'): Promise<PromptNow> {
-  const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
-  return promptNow(key, savedTexts(row?.proposalPrompts), admin, true);
+/**
+ * The HTML email's system prompt for a user (the HTML Style tab's AI option). `madeWith`: the text an HTML made
+ * before is compared with; while the user's own is `missing`, the default it was made with (it is not out of date).
+ */
+export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' = 'html'): Promise<PromptNow & { madeWith: string }> {
+  const [row, admin, page] = await Promise.all([settingsOf(userId), adminDefaults(), seesPage(userId, 'htmlStyle')]);
+  const now = promptNow(key, savedTexts(row?.proposalPrompts), admin, ownFirstOf(row?.proposalDefaults ?? false, page));
+  return { ...now, madeWith: now.source === 'missing' ? defaultsOf(admin)[key] : now.text };
 }
 
-/** The HTML prompts (user, 2026-12-23): only accounts with the HTML Style page (`auth/pages.ts`) see or change them. */
-const HTML_PROMPTS: readonly PromptKey[] = ['html', 'website'];
+/** The user has no HTML prompt of their own yet (2026-12-23): the page opens it (`data.key`). */
+export class HtmlPromptMissingError extends AppError {
+  constructor(key: 'html' | 'website') {
+    super(400, 'PROMPT_MISSING', `Write your own “${PROMPT_TITLES[key]}” prompt first (My profile → Prompts).`, undefined, { key });
+  }
+}
 
 /**
  * My profile → Prompts: the user's system prompts (the steps' and the HTML email's), the defaults, and whether they
- * may edit those. An account without the HTML Style page gets no HTML prompts.
+ * may edit those. An account without the HTML Style page gets no HTML prompts; one that writes its own gets no
+ * default text for them.
  */
 export async function getPrompts(userId: string, canEditDefaults = false) {
   const [row, admin, html] = await Promise.all([settingsOf(userId), adminDefaults(), seesPage(userId, 'htmlStyle')]);
@@ -283,17 +301,19 @@ export async function getPrompts(userId: string, canEditDefaults = false) {
   const keys = PROMPT_KEYS.filter((key) => html || !HTML_PROMPTS.includes(key));
   const each = <T>(value: (key: PromptKey) => T) => Object.fromEntries(keys.map((key) => [key, value(key)])) as Partial<Record<PromptKey, T>>;
   const defaults = defaultsOf(admin);
+  const ownFirst = ownFirstOf(row?.proposalDefaults ?? false, html);
+  const unseen = (key: PromptKey) => !canEditDefaults && HTML_PROMPTS.includes(key) && ownFirst.includes(key);
   return {
-    prompts: each((key) => promptNow(key, own, admin, row?.proposalDefaults ?? false)),
+    prompts: each((key) => promptNow(key, own, admin, ownFirst)),
     /** The default system prompt per key now: the admins', else romva's built-in. */
-    defaults: each((key) => defaults[key]),
+    defaults: each((key) => (unseen(key) ? '' : defaults[key])),
     /** romva's built-in ones: an admin's Reset goes back to them. */
-    builtins: each((key) => BUILTIN_PROMPTS[key]),
+    builtins: each((key) => (unseen(key) ? '' : BUILTIN_PROMPTS[key])),
     /** The keys whose default system prompt an Upwork Admin saved. */
     adminSaved: each((key) => Boolean(admin[key])),
     titles: each((key) => PROMPT_TITLES[key]),
-    /** The keys with no default for this user: they write their own (cards 1–3, 2026-12-22). */
-    ownFirst: row?.proposalDefaults ? [] : OWN_FIRST,
+    /** The keys with no default for this user: they write their own (cards 1–3, 2026-12-22; the HTML ones, 2026-12-23). */
+    ownFirst,
     canEditDefaults,
   };
 }
@@ -304,16 +324,18 @@ export async function getPrompts(userId: string, canEditDefaults = false) {
  * reaches it again). A user with no default on cards 1–3 keeps what they save, the default's text too.
  */
 export async function savePrompts(userId: string, input: Partial<Record<PromptKey, string | null>>, canEditDefaults = false) {
-  if (HTML_PROMPTS.some((key) => key in input) && !(await seesPage(userId, 'htmlStyle'))) {
+  const page = await seesPage(userId, 'htmlStyle');
+  if (HTML_PROMPTS.some((key) => key in input) && !page) {
     throw new ForbiddenError('HTML Style is not turned on for this account. Ask an admin.');
   }
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
   const defaults = defaultsOf(admin);
+  const ownFirst = ownFirstOf(row?.proposalDefaults ?? false, page);
   const next: Record<string, string> = { ...savedTexts(row?.proposalPrompts) };
   for (const key of PROMPT_KEYS) {
     if (!(key in input)) continue;
     const text = input[key]?.trim();
-    const follows = (row?.proposalDefaults ?? false) || !OWN_FIRST.includes(key);
+    const follows = !ownFirst.includes(key);
     if (!text || (follows && text === defaults[key].trim())) delete next[key];
     else next[key] = text;
   }
@@ -1214,6 +1236,11 @@ export async function runAll(actor: UpworkActor, id: string, reference = true, a
   const from = nextToRun(had, now);
   const missing = PROPOSAL_STEPS.filter((step) => from !== undefined && step >= from && now.prompts[step].source === 'missing');
   if (missing.length) throw new PromptMissingError(missing);
+  // Its email with the AI's HTML needs that prompt at the end: said now, not after four cards.
+  if (applyFrom && link.proposalHtmlBy) {
+    const key = link.proposalHtmlBy === 'ai' ? 'html' : 'website';
+    if ((await htmlPromptOf(link.userId, key)).source === 'missing') throw new HtmlPromptMissingError(key);
+  }
   if (link.proposalCv) {
     if (!(await cvTemplateOf(link.userId, link.proposalBidderName))) throw new BadRequestError(NO_TEMPLATE);
     if (applyFrom) await refuseCvInBrowser(link.userId, applyFrom);

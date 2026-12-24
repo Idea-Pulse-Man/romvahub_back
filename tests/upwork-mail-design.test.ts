@@ -142,6 +142,10 @@ describe('free design, hand edit, brands and Compose', () => {
     const brand = (await user.agent.post('/api/upwork/me/brands').send({ name: 'Mine', colors: { main: '#123456' }, bookingUrl: 'cal.com/alex' }).expect(200)).body;
     expect(brand.mine[0]).toMatchObject({ name: 'Mine', isDefault: true, bookingUrl: 'https://cal.com/alex' });
 
+    // No HTML prompt of their own yet (12-23): asked for first.
+    const asked = await user.agent.post(`/api/upwork/jobs/${id}/proposal/html/generate`).send({ mode: 'free', designs: 2 }).expect(400);
+    expect(asked.body.error).toMatchObject({ code: 'PROMPT_MISSING', data: { key: 'website' } });
+    await user.agent.put('/api/upwork/me/prompts').send({ website: 'Design it plainly.' }).expect(200);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/html/generate`).send({ mode: 'free', designs: 2 }).expect(200);
     const emailOf = async () => (await user.agent.get(`/api/upwork/jobs/${id}/proposal/email`).expect(200)).body;
     await vi.waitFor(async () => expect((await emailOf()).ai.made).toBe(true), { timeout: 5000, interval: 30 });

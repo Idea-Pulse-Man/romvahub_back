@@ -938,6 +938,9 @@ upworkRouter.delete('/mail-styles/:styleId', validate({ params: StyleParamsSchem
 
 // ------------------------------------------------------------------ PLAN.md §4: brand styles, pictures, mail AI, Compose
 
+// Part of the HTML Style page (user, 2026-12-23): Brand styles, the edit tools' AI and Compose only with it.
+upworkRouter.use(['/me/brands', '/mail-ai/brand', '/mail-ai/block', '/mail/drafts', '/mail/follow-up'], requirePage('htmlStyle'));
+
 upworkRouter.get('/me/brands', async (req, res) => {
   res.json({ ...(await brands.listBrands(actor(req).id)), fonts: brands.FONTS });
 });

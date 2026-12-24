@@ -25,7 +25,7 @@ import { emailText, fillStyle, styleOf, withFooter, type EmailParts } from './ma
 import { jobRecipients, mailSettings, namesLine } from './proposal-mail.js';
 import { bannedAmong } from './mail-ban.js';
 import { biddersOf } from './bidders.js';
-import { htmlPromptOf, portfolioOf, type StepInput } from './proposal.service.js';
+import { htmlPromptOf, HtmlPromptMissingError, portfolioOf, type StepInput } from './proposal.service.js';
 import { splitTitle, proposalResult } from './proposal-text.js';
 import { isEmail, ownMailbox, sendFrom } from './upwork-mailboxes.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
@@ -306,6 +306,7 @@ export async function draftAi(userId: string, id: string, input: StepInput & { w
   }
   if (!row.text.trim() || !row.subject.trim()) throw new BadRequestError('Write the email first: the design is made around its words.');
   const prompt = await htmlPromptOf(userId, 'website');
+  if (prompt.source === 'missing') throw new HtmlPromptMissingError('website');
   const { cards } = await workCards(userId, { refs: [], portfolio, choice: { refs: false, portfolio: row.usePortfolio } });
   const question = freeQuestion(
     prompt.text,

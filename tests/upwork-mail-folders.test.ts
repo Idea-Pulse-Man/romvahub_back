@@ -5,7 +5,7 @@
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
-import { closeMailFolders, folderCalls, headerOf, keepSentCopy, partsOf, wordsOf, type ImapClient } from '../src/upwork/mail-folders.js';
+import { closeMailFolders, folderCalls, headerOf, keepSentCopy, partsOf, previewOf, wordsOf, type ImapClient } from '../src/upwork/mail-folders.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { createUser, type TestUser } from './helpers.js';
 
@@ -20,7 +20,7 @@ interface FakeMail {
 
 /** Gmail-like folders, one plain email each. */
 class FakeBox {
-  boxes: Record<string, FakeMail[]> = { INBOX: [], '[Gmail]/Spam': [], '[Gmail]/Sent Mail': [], '[Gmail]/Trash': [] };
+  boxes: Record<string, FakeMail[]> = { INBOX: [], '[Gmail]/Spam': [], '[Gmail]/Sent Mail': [], '[Gmail]/Trash': [], '[Gmail]/All Mail': [] };
   usable = true;
   capabilities = new Map<string, boolean>();
   mailbox: { exists: number; uidValidity: bigint } | false = false;
@@ -52,6 +52,7 @@ class FakeBox {
     { path: '[Gmail]/Spam', specialUse: '\\Junk', flags: new Set() },
     { path: '[Gmail]/Sent Mail', specialUse: '\\Sent', flags: new Set() },
     { path: '[Gmail]/Trash', specialUse: '\\Trash', flags: new Set() },
+    { path: '[Gmail]/All Mail', specialUse: '\\All', flags: new Set() },
   ];
   status = async (path: string) => ({ messages: this.boxes[path]!.length, unseen: this.boxes[path]!.filter((mail) => !mail.flags.has('\\Seen')).length });
   noop = async () => undefined;
@@ -60,7 +61,17 @@ class FakeBox {
     this.mailbox = { exists: this.now.length, uidValidity: 7n };
     return { release: () => undefined };
   };
-  search = async (query: { text?: string }) => this.now.filter((mail) => mail.text.includes(query.text!)).map((mail) => mail.uid);
+  /** Refuses a Focused/Other search when `noSplit`. */
+  noSplit = false;
+  search = async (query: { text?: string; seen?: boolean; flagged?: boolean; or?: Array<{ from?: string }>; not?: { or: unknown } }) => {
+    const senders = (query.or ?? (query.not?.or as Array<{ from?: string }> | undefined) ?? []).flatMap((one) => one.from ?? []);
+    if (this.noSplit && senders.length) return false;
+    const other = (mail: FakeMail) => senders.some((one) => mail.from.includes(one));
+    return this.now
+      .filter((mail) => (!query.text || mail.text.includes(query.text)) && (!query.or || other(mail)) && (!query.not || !other(mail)))
+      .filter((mail) => (query.seen !== false || !mail.flags.has('\\Seen')) && (!query.flagged || mail.flags.has('\\Flagged')))
+      .map((mail) => mail.uid);
+  };
   fetchAll = async (range: string | number[], _query: unknown, options?: { uid?: boolean }) => {
     if (options?.uid) return this.pick(range).map(this.view);
     const [from, to] = String(range).split(':').map(Number);
@@ -130,7 +141,7 @@ describe('PLAN.md §12: the mailbox folders', () => {
     const junk = imap.put('[Gmail]/Spam', { subject: 'In spam' });
     await prisma.upworkPersonCard.create({ data: { userId: user.id, name: 'Danny Ross', contact: { email: 'Danny@acme.com' } } });
     const folders = (await user.agent.get(url('folders')).expect(200)).body.folders as Array<{ key: string; unread: number; found: boolean }>;
-    expect(folders.map((one) => `${one.key}:${one.found ? one.unread : '-'}`)).toEqual(['inbox:1', 'spam:1', 'sent:0', 'drafts:-', 'trash:0']);
+    expect(folders.map((one) => `${one.key}:${one.found ? one.unread : '-'}`)).toEqual(['inbox:1', 'spam:1', 'sent:0', 'drafts:-', 'archive:0', 'trash:0']);
     const [row] = (await user.agent.get(url('messages')).expect(200)).body.messages;
     expect(row).toMatchObject({ uid, unread: true, from: { name: 'Danny Ross', email: 'danny@acme.com' } });
     const mail = (await user.agent.get(url('message')).query({ folder: 'inbox', uid, validity: '7' }).expect(200)).body;
@@ -161,6 +172,31 @@ describe('PLAN.md §12: the mailbox folders', () => {
     expect(sent[0]!.text).toMatch(/^Yes, 10 AM works\.\n\nOn .+ Danny Ross <danny@acme\.com> wrote:\n> Can we talk tomorrow\?$/);
     expect(imap.boxes['INBOX']![0]!.flags.has('\\Answered')).toBe(true);
     expect(await prisma.upworkMailSent.count({ where: { mailboxId: boxId, kind: 'reply', jobUserId: null } })).toBe(1);
+  });
+
+  it('Focused and Other, flag, archive; a server that can not split shows all', async () => {
+    const client = imap.put('INBOX', {});
+    imap.put('INBOX', { from: 'mailer-daemon@googlemail.com', subject: 'Delivery Status Notification (Failure)' });
+    const list = async (query: Record<string, string>) => {
+      const { body } = await user.agent.get(url('messages')).query(query).expect(200);
+      return [body.split, body.total, body.messages.map((one: { from: { email: string } }) => one.from.email)];
+    };
+    expect(await list({ view: 'focused' })).toEqual([true, 1, ['danny@acme.com']]);
+    expect(await list({ view: 'other' })).toEqual([true, 1, ['mailer-daemon@googlemail.com']]);
+    imap.noSplit = true;
+    expect(await list({ view: 'focused', order: 'old' })).toEqual([false, 2, ['danny@acme.com', 'mailer-daemon@googlemail.com']]);
+
+    const act = (folder: string, uids: number[], action: string) => user.agent.post(url('act')).send({ folder, validity: '7', uids, action });
+    await act('inbox', [client], 'flag').expect(200);
+    expect(await list({ only: 'flagged' })).toEqual([true, 1, ['danny@acme.com']]);
+    await act('inbox', [client], 'archive').expect(200);
+    expect(imap.boxes['[Gmail]/All Mail']).toHaveLength(1);
+    await act('sent', [client], 'archive').expect(400);
+  });
+
+  it('the preview reads a part cut anywhere', () => {
+    expect(previewOf(Buffer.from('Hi Al=\r\nex, caf=C3=A9 at=C3'), { html: false, encoding: 'quoted-printable', charset: 'utf-8' })).toBe('Hi Alex, café at');
+    expect(previewOf(Buffer.from(Buffer.from('<style>p{}</style><p>Can we talk?</p><p cla').toString('base64')), { html: true, encoding: 'base64', charset: 'utf-8' })).toBe('Can we talk?');
   });
 
   it('adds a copy to Sent only where the service kept none', async () => {

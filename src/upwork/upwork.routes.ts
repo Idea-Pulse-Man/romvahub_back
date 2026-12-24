@@ -17,7 +17,11 @@ import {
   MailListParamsSchema,
   MailListQuerySchema,
   MailPlaceSchema,
+  MailForwardSchema,
+  MailReadAllSchema,
   MailReplyAiSchema,
+  MailTrackPersonSchema,
+  MailTrackQuerySchema,
   MailReplySchema,
   AiTaskFailedSchema,
   AiTaskParamsSchema,
@@ -173,6 +177,7 @@ import * as mailImages from './mail-images.js';
 import * as mailAi from './mail-ai.js';
 import * as compose from './mail-compose.js';
 import * as folders from './mail-folders.js';
+import * as track from './mail-track.js';
 import { contentDisposition } from '../http/content-disposition.js';
 import { blockQuestion, lookOf } from './mail-design.js';
 import { pictureOf } from './site-picture.js';
@@ -238,6 +243,8 @@ import { requirePage } from '../auth/pages.js';
  *   POST   /betam/mailboxes       (betaM) adds a browser mailbox { provider, address }
  *   POST   /betam/inbox           (betaM, PLAN.md §9) Inbox emails from people romva emailed, and bounces
  *   GET    /mail-marks            bounced / unsubscribed / replied, per address   DELETE /mail-marks/:markId
+ *   GET    /mail/track/mails, /mail/track/contacts, /mail/track/person?email=, /mail/track/person/mails?email=
+ *                                 (PLAN.md §16) the emails romva sent, everyone they went to, one person's history
  *   GET    /mail-finders          the addresses never emailed again, who found each, and each service's rates
  *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up off or on (also before the proposal goes)
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
@@ -1080,8 +1087,8 @@ upworkRouter.get('/mail/boxes/:boxId/folders', validate({ params: MailBoxParamsS
 
 upworkRouter.get('/mail/boxes/:boxId/messages', validate({ params: MailListParamsSchema, query: MailListQuerySchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailListParamsSchema>, z.infer<typeof MailListQuerySchema>>;
-  const { folder, page, q, fresh } = valid.query;
-  res.json(await folders.listMessages(actor(req).id, valid.params.boxId, { folder, page, q, fresh: fresh === '1' }));
+  const { fresh, ...ask } = valid.query;
+  res.json(await folders.listMessages(actor(req).id, valid.params.boxId, { ...ask, fresh: fresh === '1' }));
 });
 
 upworkRouter.get('/mail/boxes/:boxId/message', validate({ params: MailBoxParamsSchema, query: MailPlaceSchema }), async (req, res) => {
@@ -1109,6 +1116,39 @@ upworkRouter.post('/mail/boxes/:boxId/act', validate({ params: MailBoxParamsSche
 upworkRouter.post('/mail/boxes/:boxId/reply', validate({ params: MailBoxParamsSchema, body: MailReplySchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof MailReplySchema>, BoxParams>;
   res.json(await folders.replyTo(actor(req).id, valid.params.boxId, valid.body));
+});
+
+upworkRouter.post('/mail/boxes/:boxId/forward', validate({ params: MailBoxParamsSchema, body: MailForwardSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailForwardSchema>, BoxParams>;
+  res.json(await folders.forwardTo(actor(req).id, valid.params.boxId, valid.body));
+});
+
+upworkRouter.post('/mail/boxes/:boxId/read-all', validate({ params: MailListParamsSchema, body: MailReadAllSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailReadAllSchema>, z.infer<typeof MailListParamsSchema>>;
+  res.json(await folders.readAll(actor(req).id, valid.params.boxId, valid.body.folder));
+});
+
+// Tracking (PLAN.md §16): what romva sent for this user, and everyone it went to.
+upworkRouter.get('/mail/track/mails', validate({ query: MailTrackQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof MailTrackQuerySchema>>;
+  res.json(await track.trackMails(actor(req).id, valid.query));
+});
+
+upworkRouter.get('/mail/track/contacts', validate({ query: MailTrackQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof MailTrackQuerySchema>>;
+  res.json(await track.trackContacts(actor(req).id, valid.query));
+});
+
+upworkRouter.get('/mail/track/person', validate({ query: MailTrackPersonSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof MailTrackPersonSchema>>;
+  res.json(await track.trackPerson(actor(req).id, valid.query.email));
+});
+
+/** The real emails with them, read from the password mailboxes now. */
+upworkRouter.get('/mail/track/person/mails', validate({ query: MailTrackPersonSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof MailTrackPersonSchema>>;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await folders.mailsWith(actor(req).id, valid.query.email));
 });
 
 upworkRouter.post('/mail/boxes/:boxId/reply-ai', validate({ params: MailBoxParamsSchema, body: MailReplyAiSchema }), async (req, res) => {

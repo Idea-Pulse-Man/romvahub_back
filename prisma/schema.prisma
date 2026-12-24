@@ -578,6 +578,8 @@ model UpworkJob {
   /// The client's website, typed by the user on the Client card (2026-12-21). Null: never typed;
   /// "": the user emptied it (no website, not the one found).
   clientWebsite         String?
+  /// Companies a user removed on the Client card (2026-12-23): never shown or filled in again by a search or a save.
+  clientNotCompany      String[] @default([])
   /// "$17.25 /hr avg hourly rate paid", and the hours the client has paid for.
   clientAvgHourly       Float?
   clientHours           Int?
@@ -670,6 +672,8 @@ model UpworkClient {
   name        String?
   names       String[] @default([])
   company     String?
+  /// Companies a user removed on a Client card: none of the client's jobs takes them again.
+  notCompany  String[] @default([])
   city        String?
   country     String?
   memberSince String?

@@ -16,6 +16,8 @@ export interface JobFacts {
   city: string | null;
   country: string | null;
   company: string | null;
+  /** Companies the user removed on the Client card: not the client's. */
+  notCompany?: string[];
   website: string | null;
   industry: string | null;
   companySize: string | null;
@@ -63,6 +65,11 @@ const NOTES_RULE =
   'Start from "my_notes" in the job data: what I (the person asking) found about this client by hand, such as a name, a company, a website, a LinkedIn link or a city. Trust them as strong clues and follow every name and link in them first; still check each person on the web, and fill in what the notes leave out.';
 const ABOUT_CHARS = 1_500;
 
+/** The company the user removed on the Client card (2026-12-23): the search looks for another one. */
+const NOT_COMPANY_RULE =
+  '"not_the_company" in the client data: I checked these, they are NOT the client’s company. Never answer with them or with people found only because they work there; look for the right company or person instead.';
+const notCompanyRule = (job: JobFacts) => (job.notCompany?.length ? [NOT_COMPANY_RULE] : []);
+
 const has = (value: unknown) => value !== null && value !== undefined && value !== '';
 
 const clientOf = (job: JobFacts) => ({
@@ -70,6 +77,7 @@ const clientOf = (job: JobFacts) => ({
   city: job.city ?? '',
   country: job.country ?? '',
   company: job.company ?? '',
+  ...(job.notCompany?.length ? { not_the_company: job.notCompany } : {}),
   website: job.website ?? '',
   industry: job.industry ?? '',
   company_size: job.companySize ?? '',
@@ -238,6 +246,7 @@ export function linkedinQuestion(job: JobFacts): string {
     '',
     'WHERE TO START',
     ...(notes ? [NOTES_RULE] : []),
+    ...notCompanyRule(job),
     ...startFrom(job),
     '',
     'STEPS (do every step before you answer)',
@@ -310,6 +319,7 @@ export function contactQuestion(job: JobFacts, person: PersonFacts | null): stri
           : 'Find public contact details of the client who posted this Upwork job, or of the owner, CEO or co-founder of the client’s company: email, phone and LinkedIn, and the company’s own email, phone and LinkedIn page.',
         'The client HIRES on Upwork: a business person (an owner, founder, CEO, manager, agent or entrepreneur), not a developer. Read the job description, "about_the_client" and "client_reviews" for clues: names, a company, brand, app or domain name, the industry, and what the business does.',
         ...(isPersonalAccount(job) ? [PERSONAL_ACCOUNT] : []),
+        ...notCompanyRule(job),
         ...(hard
           ? [
               `Only a name and a place are known (no company, no website, no LinkedIn). Do not give up early: from the job description, work out what kind of business ${who} runs, then search for the most likely BUSINESS person with that name in that city and country whose work fits the job: "<name> <city> <kind of business> site:linkedin.com/in", "<name> <city> owner", "<name> <country> <industry>". Also look for the job itself on other sites (job boards that copy Upwork jobs) for more clues.`,

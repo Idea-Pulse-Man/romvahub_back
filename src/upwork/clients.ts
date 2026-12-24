@@ -24,7 +24,7 @@ import { prisma } from '../prisma.js';
 import { logger } from '../logger.js';
 import { AI_NAMES, type AiSite } from '../ai/web-search/index.js';
 import { clientKey, weakKeys, type ClientFacts } from './client-key.js';
-import { realCompany, squash, squashCompany } from './contact-text.js';
+import { isRemoved, realCompany, squash, squashCompany } from './contact-text.js';
 import { NO_CONTACT, byText, jobWriteHooks, peopleJson, peopleOf, samePerson, type UpworkPerson } from './people.js';
 import type { UpworkJobInput } from './upwork.schemas.js';
 
@@ -132,7 +132,12 @@ export function fillFromClient(job: JobRow, client: ClientRow): JobFill {
   if (!job.clientName && client.name) data.clientName = client.name;
   // A job with its own name keeps its own people ("Jorge and Carlos" from an older betaU is split on view).
   if (!job.clientName && job.clientNames.length === 0 && client.names.length > 0) data.clientNames = client.names;
-  if (!realCompany(job.clientCompany, job.title) && realCompany(client.company, job.title)) data.clientCompany = client.company;
+  // A company the user removed on another job's Client card: not this job's either, whatever its text says.
+  const removed = client.notCompany.filter((one) => !isRemoved(one, job.clientNotCompany));
+  if (removed.length > 0) data.clientNotCompany = [...job.clientNotCompany, ...removed];
+  const own = realCompany(job.clientCompany, job.title);
+  if (own && isRemoved(own, client.notCompany)) data.clientCompany = 'Individual';
+  else if (!own && realCompany(client.company, job.title) && !isRemoved(client.company, client.notCompany)) data.clientCompany = client.company;
   if (!job.clientCity && client.city) data.clientCity = client.city;
   if (!job.clientCountry && client.country) data.clientCountry = client.country;
   if (!job.clientMemberSince && client.memberSince) data.clientMemberSince = client.memberSince;
@@ -338,6 +343,7 @@ async function shareTyped(before: JobRow, job: JobRow, clientId: string): Promis
   for (const other of others) {
     const data: JobFill = {};
     if (job.clientCompany !== before.clientCompany && other.clientCompany !== job.clientCompany) data.clientCompany = job.clientCompany;
+    if (job.clientNotCompany.join('\n') !== before.clientNotCompany.join('\n')) data.clientNotCompany = job.clientNotCompany;
     if (job.clientWebsite !== before.clientWebsite && other.clientWebsite !== job.clientWebsite) data.clientWebsite = job.clientWebsite;
     for (const field of ['clientCity', 'clientCountry'] as const) {
       if (job[field] !== before[field] && other[field] !== job[field] && (!other[field] || other[field] === before[field])) data[field] = job[field];
@@ -384,6 +390,7 @@ export async function clientRetyped(before: JobRow, jobId: string): Promise<void
           name: job.clientName,
           names: job.clientNames,
           company: realCompany(job.clientCompany, job.title),
+          notCompany: job.clientNotCompany,
           city: job.clientCity,
           country: job.clientCountry,
           keys: client.keys.filter((k) => !gone.has(k)),
@@ -412,8 +419,9 @@ const factsOfClient = (client: ClientRow): ClientFacts => ({
 async function absorb(into: ClientRow, twin: ClientRow): Promise<ClientRow> {
   const data: Prisma.UpworkClientUncheckedUpdateInput = { keys: [...new Set([...into.keys, ...twin.keys])] };
   for (const field of ['name', 'company', 'city', 'country', 'memberSince', 'industry', 'companySize'] as const) {
-    if (!into[field] && twin[field]) data[field] = twin[field];
+    if (!into[field] && twin[field] && !(field === 'company' && isRemoved(twin.company, into.notCompany))) data[field] = twin[field];
   }
+  if (twin.notCompany.length > 0) data.notCompany = [...new Set([...into.notCompany, ...twin.notCompany])].filter((one) => !isRemoved(one, [into.company ?? '']));
   if (into.names.length === 0 && twin.names.length > 0) data.names = twin.names;
   if (twin.upworkId && !into.upworkId) data.upworkId = twin.upworkId;
   const better = (mine: string | null, theirs: string | null) => isFinal(theirs) && (!isFinal(mine) || (mine === 'not_found' && theirs === 'found'));

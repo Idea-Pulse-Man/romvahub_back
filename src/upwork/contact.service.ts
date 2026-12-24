@@ -223,6 +223,7 @@ export function factsOf(job: JobRow, context: QuickFindContext | null = null): J
     city: job.clientCity,
     country: job.clientCountry,
     company,
+    notCompany: job.clientNotCompany,
     website: domain,
     industry: job.clientIndustry,
     companySize: job.clientCompanySize,

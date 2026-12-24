@@ -19,7 +19,7 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
-import { clientNames, companyByDomain, domainOf, isFamousHost, MAX_EACH, ownWebsite, realCompany, wrongCompany } from './contact-text.js';
+import { clientNames, companyByDomain, domainOf, isFamousHost, isRemoved, MAX_EACH, ownWebsite, realCompany, wrongCompany } from './contact-text.js';
 import { clientMatches, useMatch } from './client-match.js';
 import { clientRetyped, companyReread, linkJob, noteNobody } from './clients.js';
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
@@ -144,7 +144,7 @@ export function clientPeople(row: { clientName: string | null; clientNames: stri
  * have it too.
  */
 export function clientCompany(
-  row: { description: string; clientCompany: string | null; clientWebsite?: string | null; title?: string | null; clientHistory?: string | null },
+  row: { description: string; clientCompany: string | null; clientWebsite?: string | null; clientNotCompany?: string[]; title?: string | null; clientHistory?: string | null },
   found: { company: string | null; website: string | null; sure: boolean; mode: string } | null,
 ) {
   const typed = found?.mode === 'manual' ? found : null;
@@ -155,9 +155,11 @@ export function clientCompany(
   // 12-21: the client's own past job titles name their site too ("Website updates - theresortscollection.com").
   const given = domainOf(row.clientWebsite);
   const site = (given && !isFamousHost(given) ? given : null) || (cleared ? null : ownWebsite(row.description, own, row.title, row.clientHistory));
+  // Removed on the Client card (12-23, "First Call Racing LLC"): the found contact still names it, and showed it again.
+  const kept = (company: string | null) => (isRemoved(company, row.clientNotCompany) ? null : company);
   return {
     company:
-      typed?.company || own || (site ? companyByDomain(row.description, site) : null) || realCompany(sure?.company) || null,
+      typed?.company || kept(own) || kept(site ? companyByDomain(row.description, site) : null) || kept(realCompany(sure?.company)) || null,
     website: domainOf(typed?.website) || site || (cleared || isFamousHost(sure?.website) ? null : domainOf(sure?.website)) || null,
   };
 }
@@ -807,7 +809,8 @@ export async function setClientPerson(actor: UpworkActor, id: string, name: stri
  * The Client card corrected by hand (2026-12-21, the user: company "iPhone" read from "an app for iPhone and
  * Android"): name, company, website, city, country as typed; an empty one is emptied. Shared, like the job.
  * A later save by betaU never writes over them (`FILLED_ONCE`): an emptied company is kept as "Individual"
- * (no company) so it is not filled again. A contact typed by hand takes the new company and website too.
+ * (no company) and its name in `clientNotCompany`, so no save, search or found contact brings it back (12-23).
+ * A contact typed by hand takes the new company and website too.
  */
 export async function saveJobClient(actor: UpworkActor, id: string, input: ClientInfoInput) {
   const link = await findOwned(actor, id);
@@ -820,10 +823,15 @@ export async function saveJobClient(actor: UpworkActor, id: string, input: Clien
     data.clientName = names[0] ?? null;
     data.clientNames = names;
   }
-  const company = input.company ?? (realCompany(before.clientCompany, before.title) ? 'Individual' : before.clientCompany);
+  const had = clientCompany(before, contactView(before).info);
+  const removed = input.company
+    ? before.clientNotCompany.filter((one) => !isRemoved(input.company, [one]))
+    : [...new Set([...before.clientNotCompany, ...[had.company, realCompany(before.clientCompany, before.title)].filter((one): one is string => Boolean(one))])];
+  if (removed.length !== before.clientNotCompany.length) data.clientNotCompany = removed;
+  const company = input.company ?? (removed.length > 0 ? 'Individual' : before.clientCompany);
   if (company !== before.clientCompany) data.clientCompany = company;
   const website = input.website ? domainOf(input.website) : '';
-  if (website !== clientCompany(before, contactView(before).info).website) data.clientWebsite = website;
+  if (website !== had.website) data.clientWebsite = website;
   if (input.city !== before.clientCity) data.clientCity = input.city;
   if (input.country !== before.clientCountry) data.clientCountry = input.country;
   const typed = savedContact(before.contact);

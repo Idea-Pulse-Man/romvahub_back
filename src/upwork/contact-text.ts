@@ -134,6 +134,10 @@ export function clientNames(job: { clientName: string | null; clientNames?: stri
 export const squashCompany = (text: string | null | undefined) =>
   squash((text ?? '').replace(/[,.]?\s+(inc|llc|ltd|limited|corp|corporation|co|gmbh|pty|plc|bv|sarl|srl|llp|ag)\b\.?/gi, ' '));
 
+/** A company the user removed on the Client card (2026-12-23): no search, save or saved contact brings it back. */
+export const isRemoved = (company: string | null | undefined, removed: string[] | null | undefined): boolean =>
+  Boolean(company?.trim()) && (removed ?? []).some((one) => squashCompany(one) === squashCompany(company));
+
 /** Upwork's "Individual", what people write for "no company", and a platform a rule read as one ("an app for iPhone and Android", 12-21). */
 const NOT_A_COMPANY =
   /^(?:an? )?(?:individual(?: client)?|private(?: client| person| individual)?|personal|myself|me|self|self[- ]employed|freelancer?|independent|confidential|undisclosed|not (?:specified|disclosed|given)|n\/?a|none|unknown|nil|stealth(?: startup| mode)?|iphone|ipad|ios|android|macos|mac|windows|linux|web|mobile|desktop)$/i;

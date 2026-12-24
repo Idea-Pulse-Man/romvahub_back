@@ -38,7 +38,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { clientKey } from './client-key.js';
 import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, type Started } from './contact.service.js';
-import { clientNames, EMPTY_CONTACT, realCompany, withAll, type UpworkContact } from './contact-text.js';
+import { clientNames, EMPTY_CONTACT, isRemoved, realCompany, withAll, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
 import { mergeCards, addPeople, byText, isRunning, jobWritten, peopleJson, peopleOf, sameProfile, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
 import { isRestricted, newValues, recordSearch, type Values } from './activity.js';
@@ -199,7 +199,8 @@ async function fillFromAnswer(job: JobRow, answer: PeopleAnswer): Promise<void> 
   }
   // Not the job's title or "Individual": an AI may give those as the company.
   const company = realCompany(client.company, job.title);
-  if (!realCompany(job.clientCompany, job.title) && company) data.clientCompany = company.slice(0, 100);
+  // Nor the one the user removed on the Client card: the AI often finds the same wrong one again.
+  if (!realCompany(job.clientCompany, job.title) && company && !isRemoved(company, job.clientNotCompany)) data.clientCompany = company.slice(0, 100);
   if (!job.clientCity && client.city) data.clientCity = client.city.slice(0, 100);
   if (!job.clientCountry && client.country) data.clientCountry = client.country.slice(0, 100);
   if (Object.keys(data).length === 0) return;

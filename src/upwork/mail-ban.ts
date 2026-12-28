@@ -59,7 +59,7 @@ export async function refuseBanned(userId: string, to: string | string[], { anyw
   if (bounced.length) {
     throw new BadRequestError(
       `Address not found: an email to ${bounced.join(', ')} came back before, so romva does not send to it again. ` +
-        (others(bounced) ? 'Another romva user got that answer.' : 'If the address is right, remove its “Address not found” mark (✕) first.'),
+        (others(bounced) ? 'Another romva user got that answer.' : 'If the address is right, remove its “Doesn’t exist” mark (✕) first.'),
     );
   }
   if (stopped.length && !anyway) {

@@ -142,7 +142,7 @@ async function viewOf(row: DraftRow): Promise<DraftView> {
   const banned = await bannedAmong(row.userId, to.map((one) => one.email));
   const never = [...banned.stopped, ...banned.bounced];
   const blocked = to.filter((one) => never.includes(one.email));
-  if (blocked.length) problems.push(`${blocked.length} address${blocked.length > 1 ? 'es are' : ' is'} marked “No more emails” or “Address not found”: skipped.`);
+  if (blocked.length) problems.push(`${blocked.length} address${blocked.length > 1 ? 'es are' : ' is'} marked “No more emails” or “Doesn’t exist”: skipped.`);
   return {
     id: row.id,
     to,

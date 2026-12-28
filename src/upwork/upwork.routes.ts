@@ -699,7 +699,7 @@ upworkRouter.put('/jobs/:id/proposal/auto-follow', validate({ params: UpworkJobI
 
 /** PLAN.md §9: what the Inbox said about the people romva emailed (bounced, unsubscribed, replied), newest first. */
 upworkRouter.get('/mail-marks', async (req, res) => {
-  res.json({ marks: await replies.listMarks(actor(req).id) });
+  res.json({ marks: await replies.cardMarks(actor(req).id) });
 });
 
 /** The addresses that came back or are blocked, with who found them, and how good each service's emails are. */
@@ -710,7 +710,7 @@ upworkRouter.get('/mail-finders', async (req, res) => {
 upworkRouter.delete('/mail-marks/:markId', validate({ params: MailMarkParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { markId: string }>;
   await replies.removeMark(actor(req).id, valid.params.markId);
-  res.json({ marks: await replies.listMarks(actor(req).id) });
+  res.json({ marks: await replies.cardMarks(actor(req).id) });
 });
 
 upworkRouter.put('/jobs/:id/proposal/email/to', validate({ params: UpworkJobIdParamsSchema, body: MailToSchema }), async (req, res) => {

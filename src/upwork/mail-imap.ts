@@ -1,7 +1,8 @@
 /**
  * The server reads the Inbox of each app-password mailbox by IMAP (PLAN.md §9, 2026-12-21): replies, unsubscribes
  * and "address not found" emails for `mail-replies.ts`. Same app password as for sending; the Inbox is opened
- * read-only (EXAMINE), so nothing is marked read. Only emails from someone romva emailed, or from a mail system,
+ * read-only (EXAMINE), so nothing is marked read; an "address not found" email it marked an address for then goes to
+ * Trash (`trashNotFound`, 2026-12-28). Only emails from someone romva emailed, or from a mail system,
  * are read past their envelope.
  *
  * Outlook and Google sign-in mailboxes were given "send only" permission (Mail.Send, gmail.send): the server can't
@@ -12,6 +13,7 @@ import { simpleParser } from 'mailparser';
 import { decryptSecret } from '../crypto/secret-box.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
+import { trashNotFound } from './mail-folders.js';
 import { emailedBy, fromMailSystem, noteInbox, type InboxItem } from './mail-replies.js';
 
 const IMAP_HOSTS: Record<string, string> = {
@@ -112,6 +114,22 @@ export const imapCalls = {
   },
 };
 
+/** Mailboxes whose marked bounces are in Trash since the server started: the ones from before are moved once too. */
+const tidied = new Set<string>();
+
+/** The mailbox's "address not found" emails to Trash. Not possible now: tried again at the next read. */
+async function tidy(box: { id: string; userId: string }, newBounce: boolean): Promise<void> {
+  if (tidied.has(box.id) && !newBounce) return;
+  tidied.delete(box.id);
+  try {
+    const moved = await trashNotFound(box.userId, box.id);
+    tidied.add(box.id);
+    if (moved) logger.info({ mailboxId: box.id, moved }, 'Address not found emails moved to Trash');
+  } catch (error) {
+    logger.warn({ err: error, mailboxId: box.id }, 'Address not found emails stayed in the Inbox');
+  }
+}
+
 /** One mailbox read: its new emails handed to mail-replies.ts, its place kept, or why it could not be read. */
 async function readOne(box: Awaited<ReturnType<typeof prisma.upworkMailbox.findMany>>[number], emailed: Set<string>): Promise<void> {
   const host = imapHostOf(box);
@@ -136,8 +154,9 @@ async function readOne(box: Awaited<ReturnType<typeof prisma.upworkMailbox.findM
         snippet: mail.text ?? '',
         at: mail.at,
       }));
-    if (items.length) await noteInbox(box.userId, items, 'imap');
+    const noted = items.length ? await noteInbox(box.userId, items, 'imap') : null;
     await prisma.upworkMailbox.update({ where: { id: box.id }, data: { inboxUid: place.uid, inboxUidValidity: place.validity, inboxCheckedAt: new Date(), inboxError: null } });
+    await tidy(box, Boolean(noted?.bounced.length));
   } catch (error) {
     const why = error instanceof Error ? error.message : 'IMAP did not answer.';
     const plain = /auth|login|credential|password/i.test(why) ? `The Inbox could not be opened with the app password (${why}).` : `The Inbox could not be read: ${why}`;

@@ -15,6 +15,7 @@
  */
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
+import { isRestricted } from './activity.js';
 import { savedContact } from './contact.service.js';
 import { setStatus } from './live.js';
 import { jobRecipients, markNoMoreEmails, mailSettings } from './proposal-mail.js';
@@ -48,6 +49,8 @@ export interface MailMarkView {
   snippet: string;
   via: string;
   at: string;
+  /** Another romva user's email to it came back: refused for everyone (mail-ban.ts), and only they take it off. */
+  byOther?: true;
 }
 
 const EMAIL = /[\w.+'-]+@[\w-]+(?:\.[\w-]+)+/g;
@@ -228,6 +231,37 @@ const viewOf = (row: Awaited<ReturnType<typeof prisma.upworkMailMark.findMany>>[
 export async function listMarks(userId: string): Promise<MailMarkView[]> {
   const rows = await prisma.upworkMailMark.findMany({ where: { userId }, orderBy: { at: 'desc' }, take: 5000 });
   return rows.map(viewOf);
+}
+
+/**
+ * The marks as the cards show them: the user's own, and "doesn't exist" for an address on their jobs or cards that
+ * came back for another romva user (2026-12-28: it is refused for them too). Only the address and the day of those.
+ */
+export async function cardMarks(userId: string): Promise<MailMarkView[]> {
+  const [own, restricted] = await Promise.all([listMarks(userId), isRestricted(userId)]);
+  // A restricted user is not told of emails others found on their jobs: only their own cards count.
+  const others = await prisma.$queryRaw<{ email: string; at: Date }[]>`
+    WITH contacts AS (
+      SELECT c.contact AS info FROM upwork_person_cards c WHERE c."userId" = ${userId}::uuid
+      UNION ALL
+      SELECT p.person #> '{contact,info}' FROM upwork_saved_people p WHERE p."userId" = ${userId}::uuid AND NOT ${restricted}::boolean
+      UNION ALL
+      SELECT j.contact FROM upwork_jobs j JOIN upwork_job_users u ON u."jobId" = j.id WHERE u."userId" = ${userId}::uuid AND NOT ${restricted}::boolean
+    ), emails AS (
+      SELECT lower(info ->> 'email') AS email FROM contacts
+      UNION SELECT lower(info ->> 'companyEmail') FROM contacts
+      UNION SELECT lower(e.value) FROM contacts, jsonb_array_elements_text(CASE WHEN jsonb_typeof(info -> 'emails') = 'array' THEN info -> 'emails' ELSE '[]'::jsonb END) AS e(value)
+    )
+    SELECT m.email, max(m.at) AS at FROM upwork_mail_marks m JOIN emails ON emails.email = m.email
+    WHERE m.kind = 'bounced' AND m."userId" <> ${userId}::uuid AND NOT (m.via = 'betam' AND m.snippet ILIKE '%has been blocked%')
+    GROUP BY m.email LIMIT 5000`;
+  const mine = new Set(own.filter((mark) => mark.kind === 'bounced').map((mark) => mark.email));
+  return [
+    ...own,
+    ...others
+      .filter((one) => !mine.has(one.email))
+      .map((one): MailMarkView => ({ id: `other:${one.email}`, email: one.email, kind: 'bounced', name: null, mailbox: '', jobUserId: null, subject: '', snippet: '', via: '', at: one.at.toISOString(), byOther: true })),
+  ];
 }
 
 /** A wrong mark removed by the user (an unsubscribe's "No more emails" is undone on My profile → Mail). */

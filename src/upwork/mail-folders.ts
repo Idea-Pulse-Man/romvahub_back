@@ -6,7 +6,7 @@
  * mailbox. Only the user's own mailboxes: `ownMailbox` refuses everyone else's, an admin's request too.
  *
  * One connection per mailbox, kept a few minutes for the next click. `mail-imap.ts` (the 5-minute reader) has its
- * own and never writes. Google and Microsoft sign-in mailboxes are "send only", and browser ones have no password:
+ * own and never writes; the bounces it marked are put in Trash here (`trashNotFound`). Google and Microsoft sign-in mailboxes are "send only", and browser ones have no password:
  * they are not here.
  */
 import { load } from 'cheerio';
@@ -21,7 +21,7 @@ import type { RouteInput } from './methods.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
 import { imapHostOf, type ImapLogin } from './mail-imap.js';
 import { replyOf, type ReplyTo } from './mail-inbox.js';
-import { emailedBy } from './mail-replies.js';
+import { emailedBy, fromMailSystem } from './mail-replies.js';
 import { escapeHtml, letterHtml } from './mail-styles.js';
 import { savedContact } from './contact.service.js';
 import { seenByUser } from './person-cards.js';
@@ -761,6 +761,52 @@ export async function actOn(userId: string, id: string, input: { folder: FolderK
         }
       });
       return { done: uids.length };
+    },
+    { again: false },
+  );
+}
+
+/** How far back `trashNotFound` looks. */
+const NOT_FOUND_DAYS = 120;
+
+/**
+ * "Address not found" emails go from the Inbox to Trash by themselves (user, 2026-12-28), but only those romva marked
+ * an address for (mail-replies.ts): any other one, and one whose mark the user took off, stays. Trash, not for good:
+ * it can be looked at or restored there.
+ */
+export async function trashNotFound(userId: string, id: string): Promise<number> {
+  return withBox(
+    userId,
+    id,
+    async (conn, box) => {
+      const marks = await prisma.upworkMailMark.findMany({
+        where: { userId, kind: 'bounced', via: 'imap', mailbox: box.address.toLowerCase() },
+        orderBy: { at: 'desc' },
+        select: { key: true },
+        take: 2000,
+      });
+      if (!marks.length) return 0;
+      const keys = new Set(marks.map((mark) => mark.key));
+      const inbox = (await pathOf(conn, 'inbox'))!;
+      const trash = (await pathOf(conn, 'trash', true))!;
+      return inFolder(conn, inbox, async ({ exists, validity }) => {
+        if (!exists) return 0;
+        const senders = ['mailer-daemon', 'mailer_daemon', 'maildaemon', 'mail-daemon', 'postmaster', 'microsoftexchange', 'bounce', 'mail-delivery', 'maildelivery', 'mail delivery'];
+        const found = await conn.client.search({ since: new Date(Date.now() - NOT_FOUND_DAYS * 24 * 60 * MINUTE), or: senders.map((from) => ({ from })) }, { uid: true });
+        if (!found) throw new Error('the mail server refused this search');
+        const uids = [...found].sort((a, b) => b - a).slice(0, 500);
+        if (!uids.length) return 0;
+        const gone = (await conn.client.fetchAll(uids, { uid: true, envelope: true }, { uid: true }))
+          .filter((mail) => {
+            const from = mail.envelope?.from?.[0];
+            // The key mail-imap.ts gave it.
+            const key = (mail.envelope?.messageId?.trim() || `imap:${id}:${validity}:${mail.uid}`).slice(0, 500);
+            return fromMailSystem(from?.address ?? '', from?.name || null) && keys.has(key);
+          })
+          .map((mail) => mail.uid);
+        await moveTo(conn, gone, trash);
+        return gone.length;
+      });
     },
     { again: false },
   );

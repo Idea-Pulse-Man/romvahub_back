@@ -501,7 +501,7 @@ function followUpOf(
   const problem = !box
     ? `The mailbox the proposal went from (${bid.fromAddress}) is not on My profile → Mail any more.`
     : !to.length
-      ? 'Everyone the proposal went to is marked “No more emails” or “Address not found”.'
+      ? 'Everyone the proposal went to is marked “No more emails” or “Doesn’t exist”.'
       : mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')
         ? browserSender(mailTask.provider, mailTask.from, mailboxes).replace('this email', 'an email')
         : queued.some((one) => one.kind === 'followup' && one.status !== 'failed')
@@ -645,7 +645,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   }
   // Name, country and address may be empty (user, 2026-12-19): the footer just leaves those lines out.
   if (mine && !mailboxes.length) problems.push('Add a mailbox to send from.');
-  if (!to.length) problems.push(emails.length ? 'Every email of this job is marked “No more emails” or “Address not found”.' : 'No email found for this job: Find contact info first.');
+  if (!to.length) problems.push(emails.length ? 'Every email of this job is marked “No more emails” or “Doesn’t exist”.' : 'No email found for this job: Find contact info first.');
   // Phase 3: one email at a time from the browser (a second click would send it twice).
   if (mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')) {
     problems.push(browserSender(mailTask.provider, mailTask.from, mailboxes));

@@ -5,6 +5,7 @@
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
+import { imapCalls, readInboxes } from '../src/upwork/mail-imap.js';
 import { closeMailFolders, folderCalls, headerOf, keepSentCopy, partsOf, previewOf, wordsOf, type ImapClient } from '../src/upwork/mail-folders.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { createUser, type TestUser } from './helpers.js';
@@ -135,6 +136,34 @@ describe('PLAN.md §12: the mailbox folders', () => {
     expect([parts.text, parts.html, parts.files.map((file) => file.name)]).toEqual([['1.1'], ['1.2'], ['brief.pdf', 'attachment-3.eml']]);
     expect(headerOf('X: 1\r\nReferences: <a@x>\r\n\t<b@x>\r\n', 'references')).toBe('<a@x> <b@x>');
     expect(wordsOf('<style>p{}</style><p>Hi&nbsp;Alex,</p><p>call<br>me</p><script>x()</script>')).toBe('Hi Alex,\ncall\nme');
+  });
+
+  it('“address not found” emails romva marked go to Trash by themselves; another user’s card shows the mark too (2026-12-28)', async () => {
+    await prisma.upworkMailSent.create({ data: { mailboxId: boxId, fromAddress: 'alex@gmail.com', toAddress: 'gone@acme.com', subject: 'Your dashboard' } });
+    const bounce = (to: string, messageId: string) => ({ from: 'mailer-daemon@googlemail.com', subject: 'Delivery Status Notification (Failure)', text: `Address not found: ${to}`, messageId });
+    imap.put('INBOX', bounce('gone@acme.com', '<b1@google.com>'));
+    imap.put('INBOX', bounce('stranger@else.com', '<b2@google.com>')); // not emailed by romva: no mark
+    imap.put('INBOX', { from: 'danny@acme.com', messageId: '<d1@acme.com>' });
+    const read = imapCalls.read;
+    imapCalls.read = async () => ({
+      place: { uid: 200, validity: '7' },
+      mails: imap.boxes['INBOX']!.map((mail) => ({ uid: mail.uid, messageId: mail.messageId, fromEmail: mail.from, fromName: null, subject: mail.subject, at: null, text: mail.text })),
+    });
+    try {
+      await readInboxes();
+    } finally {
+      imapCalls.read = read;
+    }
+    expect(imap.boxes['INBOX']!.map((mail) => mail.messageId)).toEqual(['<b2@google.com>', '<d1@acme.com>']);
+    expect(imap.boxes['[Gmail]/Trash']!.map((mail) => mail.messageId)).toEqual(['<b1@google.com>']);
+
+    const other = await createUser();
+    await prisma.user.update({ where: { id: other.id }, data: { remoteAccess: false, upworkRole: 'USER' } });
+    await other.agent.post('/api/auth/login').send({ email: other.email, password: other.password }).expect(200);
+    const marks = async () => (await other.agent.get('/api/upwork/mail-marks').expect(200)).body.marks;
+    expect(await marks()).toEqual([]);
+    await prisma.upworkPersonCard.create({ data: { userId: other.id, name: 'Gina', contact: { email: 'fine@acme.com', emails: ['Gone@acme.com'] } } });
+    expect(await marks()).toMatchObject([{ email: 'gone@acme.com', kind: 'bounced', byOther: true, mailbox: '', snippet: '' }]);
   });
 
   it('lists, opens (read in the mailbox too), and moves out of Spam; another user is refused', async () => {

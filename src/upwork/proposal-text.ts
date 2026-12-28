@@ -738,7 +738,7 @@ export function proposalResult(answer: string): string {
     const end = /={2,}\s*END\s*={2,}/i.exec(text);
     if (end) body = text.slice(0, end.index);
   }
-  let out = body.trim();
+  let out = withoutPageLabels(body.trim(), !begin);
   // A code block or quotes around the whole result.
   const fence = /^```[\w-]*\n([\s\S]*?)\n```$/.exec(out);
   if (fence) out = (fence[1] ?? '').trim();
@@ -747,6 +747,20 @@ export function proposalResult(answer: string): string {
   if (/^["“][\s\S]*["”]$/.test(out) && !/["“”]/.test(out.slice(1, -1))) out = out.slice(1, -1).trim();
   out = withoutSectionLabels(out);
   return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
+}
+
+/** The AI page's own words, a whole line each: its heading, its thinking line, its composer's buttons. */
+const PAGE_LABEL =
+  /^(?:latest response|chatgpt said:?|thinking\W*|(?:thought|reasoned|worked) for .{1,40}|chatgpt(?: is ai and)? can make mistakes.*|auto|instant|minimal|light|low|medium|standard|high|extra high|max|extended|pro|gpt-[\w. -]{1,20}|ask anything)$/i;
+
+/**
+ * An older betaU handed in ChatGPT's "Latest response" heading and "High" thinking button as the proposal (2026-12-23):
+ * nothing but such words is no answer (it is asked again); before an answer without ===BEGIN===, the heading is taken off.
+ */
+function withoutPageLabels(text: string, noBegin: boolean): string {
+  const rows = text.split('\n').map((row) => row.trim());
+  if (rows.every((row) => !row || PAGE_LABEL.test(row))) return '';
+  return noBegin ? text.replace(/^(?:latest response|chatgpt said:?)[ \t]*\n\s*/i, '') : text;
 }
 
 // "Writing" (2026-12-18): ChatGPT's writing box, read above the title.

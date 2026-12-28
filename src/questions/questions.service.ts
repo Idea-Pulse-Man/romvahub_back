@@ -9,6 +9,7 @@
 import { BadGatewayError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { toMarkdown } from '../jobs/markdown.js';
+import { chatOnKeys } from '../ai/config-keys.js';
 import { resolveAiConfig } from '../ai-config/ai-config.service.js';
 import { loadProvider, type ChatMessage } from '../resume/providers/index.js';
 import { buildChatSystemPrompt, buildContext } from './prompt.js';
@@ -61,7 +62,7 @@ export async function startChat(input: ChatInput, userId?: string): Promise<Asyn
     let characters = 0;
 
     try {
-      for await (const delta of provider.chat(config, {
+      for await (const delta of chatOnKeys(provider, config, {
         system: buildChatSystemPrompt(),
         messages,
       })) {

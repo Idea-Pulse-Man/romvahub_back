@@ -14,6 +14,7 @@ import { ConflictError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
 import { logger } from '../logger.js';
 import { setStatus } from './live.js';
+import { refuseBanned } from './mail-ban.js';
 
 /**
  * The mail sites sent from in the browser: Gmail, Outlook.com, Outlook for work or school (betaU and betaM), and
@@ -74,7 +75,7 @@ export const mailTaskView = (row: TaskRow): MailTaskView => ({
 
 const providerName = (provider: string) => BROWSER_NAMES[provider as BrowserProvider] ?? provider;
 
-/** A new task for betaU: the email exactly as it goes out. */
+/** A new task for betaU: the email exactly as it goes out. Never to an address that bounced or unsubscribed. */
 export async function startMailTask(input: {
   userId: string;
   jobUserId: string | null;
@@ -88,6 +89,7 @@ export async function startMailTask(input: {
   /** Inbox first (PLAN.md §6): a plain letter while the job has a designed email. */
   heldDesign?: boolean;
 }): Promise<MailTaskView> {
+  await refuseBanned(input.userId, input.to);
   const row = await prisma.upworkMailTask.create({
     data: {
       kind: input.kind ?? 'proposal',
@@ -105,6 +107,10 @@ export async function startMailTask(input: {
   });
   return mailTaskView(row);
 }
+
+/** Past its time (`expireMailTasks` ends it at the next read of the job's email). */
+export const mailTaskLate = (task: { status: string; createdAt: Date; takenAt: Date | null }, now = Date.now()): boolean =>
+  task.status === 'waiting' ? now - task.createdAt.getTime() > WAIT_MS : now - (task.takenAt ?? task.createdAt).getTime() > SEND_MS;
 
 /** The user's tasks past their time end, with the reason (read before any view or take). */
 export async function expireMailTasks(userId: string, now = Date.now()): Promise<void> {
@@ -216,8 +222,8 @@ export async function recordSent(
   if (kind === 'proposal') {
     await (await import('./auto-follow.js')).planAutoFollow(link.id).catch((error: unknown) => logger.warn({ err: error, jobUserId }, 'Auto follow-up not planned'));
   }
-  // Applied, for the user who sent it (each user's own status); a Reply stays a Reply.
-  await setStatus(link.id, 'APPLIED', ['REPLY']);
+  // Applied, for the user who sent it (each user's own status); a Reply stays a Reply, a Warm a Warm.
+  await setStatus(link.id, 'APPLIED', ['REPLY', 'WARM']);
   if (sent.mailboxId) {
     await prisma.upworkUserSettings.upsert({
       where: { userId: link.userId },

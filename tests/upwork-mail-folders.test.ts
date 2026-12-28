@@ -5,7 +5,8 @@
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
-import { closeMailFolders, folderCalls, headerOf, keepSentCopy, partsOf, wordsOf, type ImapClient } from '../src/upwork/mail-folders.js';
+import { imapCalls, readInboxes } from '../src/upwork/mail-imap.js';
+import { closeMailFolders, folderCalls, headerOf, keepSentCopy, partsOf, previewOf, wordsOf, type ImapClient } from '../src/upwork/mail-folders.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { createUser, type TestUser } from './helpers.js';
 
@@ -20,7 +21,7 @@ interface FakeMail {
 
 /** Gmail-like folders, one plain email each. */
 class FakeBox {
-  boxes: Record<string, FakeMail[]> = { INBOX: [], '[Gmail]/Spam': [], '[Gmail]/Sent Mail': [], '[Gmail]/Trash': [] };
+  boxes: Record<string, FakeMail[]> = { INBOX: [], '[Gmail]/Spam': [], '[Gmail]/Sent Mail': [], '[Gmail]/Trash': [], '[Gmail]/All Mail': [] };
   usable = true;
   capabilities = new Map<string, boolean>();
   mailbox: { exists: number; uidValidity: bigint } | false = false;
@@ -43,7 +44,8 @@ class FakeBox {
     bodyStructure: { type: 'text/plain', size: mail.text.length },
     headers: Buffer.from(`References: <first@gmail.com>\r\n\t<second@acme.com>\r\nMessage-ID: ${mail.messageId}\r\n\r\n`),
   });
-  private pick(range: string | number[]) {
+  private pick(range: string | number[] | { seen: false }) {
+    if (typeof range === 'object' && !Array.isArray(range)) return this.now.filter((mail) => !mail.flags.has('\\Seen'));
     const uids = Array.isArray(range) ? range : range.split(',').map(Number);
     return this.now.filter((mail) => uids.includes(mail.uid));
   }
@@ -52,6 +54,7 @@ class FakeBox {
     { path: '[Gmail]/Spam', specialUse: '\\Junk', flags: new Set() },
     { path: '[Gmail]/Sent Mail', specialUse: '\\Sent', flags: new Set() },
     { path: '[Gmail]/Trash', specialUse: '\\Trash', flags: new Set() },
+    { path: '[Gmail]/All Mail', specialUse: '\\All', flags: new Set() },
   ];
   status = async (path: string) => ({ messages: this.boxes[path]!.length, unseen: this.boxes[path]!.filter((mail) => !mail.flags.has('\\Seen')).length });
   noop = async () => undefined;
@@ -60,7 +63,17 @@ class FakeBox {
     this.mailbox = { exists: this.now.length, uidValidity: 7n };
     return { release: () => undefined };
   };
-  search = async (query: { text?: string }) => this.now.filter((mail) => mail.text.includes(query.text!)).map((mail) => mail.uid);
+  /** Refuses a Focused/Other search when `noSplit`. */
+  noSplit = false;
+  search = async (query: { text?: string; seen?: boolean; flagged?: boolean; or?: Array<{ from?: string }>; not?: { or: unknown } }) => {
+    const senders = (query.or ?? (query.not?.or as Array<{ from?: string }> | undefined) ?? []).flatMap((one) => one.from ?? []);
+    if (this.noSplit && senders.length) return false;
+    const other = (mail: FakeMail) => senders.some((one) => mail.from.includes(one));
+    return this.now
+      .filter((mail) => (!query.text || mail.text.includes(query.text)) && (!query.or || other(mail)) && (!query.not || !other(mail)))
+      .filter((mail) => (query.seen !== false || !mail.flags.has('\\Seen')) && (!query.flagged || mail.flags.has('\\Flagged')))
+      .map((mail) => mail.uid);
+  };
   fetchAll = async (range: string | number[], _query: unknown, options?: { uid?: boolean }) => {
     if (options?.uid) return this.pick(range).map(this.view);
     const [from, to] = String(range).split(':').map(Number);
@@ -68,7 +81,7 @@ class FakeBox {
   };
   fetchOne = async (range: string) => this.pick(range).map(this.view)[0] ?? false;
   download = async (range: string) => ({ content: Readable.from([this.pick(range)[0]!.text]) });
-  messageFlagsAdd = async (range: string, flags: string[]) => this.pick(range).forEach((mail) => flags.forEach((flag) => mail.flags.add(flag)));
+  messageFlagsAdd = async (range: string | { seen: false }, flags: string[]) => this.pick(range).forEach((mail) => flags.forEach((flag) => mail.flags.add(flag)));
   messageFlagsRemove = async (range: string, flags: string[]) => this.pick(range).forEach((mail) => flags.forEach((flag) => mail.flags.delete(flag)));
   messageMove = async (range: string, path: string) => {
     const moved = this.pick(range);
@@ -125,12 +138,40 @@ describe('PLAN.md §12: the mailbox folders', () => {
     expect(wordsOf('<style>p{}</style><p>Hi&nbsp;Alex,</p><p>call<br>me</p><script>x()</script>')).toBe('Hi Alex,\ncall\nme');
   });
 
+  it('“address not found” emails romva marked go to Trash by themselves; another user’s card shows the mark too (2026-12-28)', async () => {
+    await prisma.upworkMailSent.create({ data: { mailboxId: boxId, fromAddress: 'alex@gmail.com', toAddress: 'gone@acme.com', subject: 'Your dashboard' } });
+    const bounce = (to: string, messageId: string) => ({ from: 'mailer-daemon@googlemail.com', subject: 'Delivery Status Notification (Failure)', text: `Address not found: ${to}`, messageId });
+    imap.put('INBOX', bounce('gone@acme.com', '<b1@google.com>'));
+    imap.put('INBOX', bounce('stranger@else.com', '<b2@google.com>')); // not emailed by romva: no mark
+    imap.put('INBOX', { from: 'danny@acme.com', messageId: '<d1@acme.com>' });
+    const read = imapCalls.read;
+    imapCalls.read = async () => ({
+      place: { uid: 200, validity: '7' },
+      mails: imap.boxes['INBOX']!.map((mail) => ({ uid: mail.uid, messageId: mail.messageId, fromEmail: mail.from, fromName: null, subject: mail.subject, at: null, text: mail.text })),
+    });
+    try {
+      await readInboxes();
+    } finally {
+      imapCalls.read = read;
+    }
+    expect(imap.boxes['INBOX']!.map((mail) => mail.messageId)).toEqual(['<b2@google.com>', '<d1@acme.com>']);
+    expect(imap.boxes['[Gmail]/Trash']!.map((mail) => mail.messageId)).toEqual(['<b1@google.com>']);
+
+    const other = await createUser();
+    await prisma.user.update({ where: { id: other.id }, data: { remoteAccess: false, upworkRole: 'USER' } });
+    await other.agent.post('/api/auth/login').send({ email: other.email, password: other.password }).expect(200);
+    const marks = async () => (await other.agent.get('/api/upwork/mail-marks').expect(200)).body.marks;
+    expect(await marks()).toEqual([]);
+    await prisma.upworkPersonCard.create({ data: { userId: other.id, name: 'Gina', contact: { email: 'fine@acme.com', emails: ['Gone@acme.com'] } } });
+    expect(await marks()).toMatchObject([{ email: 'gone@acme.com', kind: 'bounced', byOther: true, mailbox: '', snippet: '' }]);
+  });
+
   it('lists, opens (read in the mailbox too), and moves out of Spam; another user is refused', async () => {
     const uid = imap.put('INBOX', {});
     const junk = imap.put('[Gmail]/Spam', { subject: 'In spam' });
     await prisma.upworkPersonCard.create({ data: { userId: user.id, name: 'Danny Ross', contact: { email: 'Danny@acme.com' } } });
     const folders = (await user.agent.get(url('folders')).expect(200)).body.folders as Array<{ key: string; unread: number; found: boolean }>;
-    expect(folders.map((one) => `${one.key}:${one.found ? one.unread : '-'}`)).toEqual(['inbox:1', 'spam:1', 'sent:0', 'drafts:-', 'trash:0']);
+    expect(folders.map((one) => `${one.key}:${one.found ? one.unread : '-'}`)).toEqual(['inbox:1', 'spam:1', 'sent:0', 'drafts:-', 'archive:0', 'trash:0']);
     const [row] = (await user.agent.get(url('messages')).expect(200)).body.messages;
     expect(row).toMatchObject({ uid, unread: true, from: { name: 'Danny Ross', email: 'danny@acme.com' } });
     const mail = (await user.agent.get(url('message')).query({ folder: 'inbox', uid, validity: '7' }).expect(200)).body;
@@ -161,6 +202,43 @@ describe('PLAN.md §12: the mailbox folders', () => {
     expect(sent[0]!.text).toMatch(/^Yes, 10 AM works\.\n\nOn .+ Danny Ross <danny@acme\.com> wrote:\n> Can we talk tomorrow\?$/);
     expect(imap.boxes['INBOX']![0]!.flags.has('\\Answered')).toBe(true);
     expect(await prisma.upworkMailSent.count({ where: { mailboxId: boxId, kind: 'reply', jobUserId: null } })).toBe(1);
+  });
+
+  it('Focused and Other, flag, archive; a server that can not split shows all', async () => {
+    const client = imap.put('INBOX', {});
+    imap.put('INBOX', { from: 'mailer-daemon@googlemail.com', subject: 'Delivery Status Notification (Failure)' });
+    const list = async (query: Record<string, string>) => {
+      const { body } = await user.agent.get(url('messages')).query(query).expect(200);
+      return [body.split, body.total, body.messages.map((one: { from: { email: string } }) => one.from.email)];
+    };
+    expect(await list({ view: 'focused' })).toEqual([true, 1, ['danny@acme.com']]);
+    expect(await list({ view: 'other' })).toEqual([true, 1, ['mailer-daemon@googlemail.com']]);
+    imap.noSplit = true;
+    expect(await list({ view: 'focused', order: 'old' })).toEqual([false, 2, ['danny@acme.com', 'mailer-daemon@googlemail.com']]);
+
+    const act = (folder: string, uids: number[], action: string) => user.agent.post(url('act')).send({ folder, validity: '7', uids, action });
+    await act('inbox', [client], 'flag').expect(200);
+    expect(await list({ only: 'flagged' })).toEqual([true, 1, ['danny@acme.com']]);
+    await act('inbox', [client], 'archive').expect(200);
+    expect(imap.boxes['[Gmail]/All Mail']).toHaveLength(1);
+    await act('sent', [client], 'archive').expect(400);
+  });
+
+  it('forwards an email under the words typed, and marks a whole folder read', async () => {
+    const uid = imap.put('INBOX', { text: 'Can we <b>talk</b>?' });
+    await user.agent.post(url('forward')).send({ folder: 'inbox', uid, validity: '7', to: ['sophia@new.com'], text: 'See below.' }).expect(200);
+    expect(sent[0]).toMatchObject({ to: 'sophia@new.com', subject: 'Fwd: Re: Your dashboard' });
+    expect(sent[0]!.inReplyTo).toBeUndefined();
+    expect(sent[0]!.text).toMatch(/^See below\.\n\n-+ Forwarded message -+\nFrom: Danny Ross <danny@acme\.com>[\s\S]+Can we <b>talk<\/b>\?$/);
+    expect(sent[0]!.html).toContain('Can we &lt;b&gt;talk');
+    expect(await prisma.upworkMailSent.count({ where: { mailboxId: boxId, kind: 'forward' } })).toBe(1);
+    await user.agent.post(url('read-all')).send({ folder: 'inbox' }).expect(200);
+    expect(imap.boxes['INBOX']!.every((mail) => mail.flags.has('\\Seen'))).toBe(true);
+  });
+
+  it('the preview reads a part cut anywhere', () => {
+    expect(previewOf(Buffer.from('Hi Al=\r\nex, caf=C3=A9 at=C3'), { html: false, encoding: 'quoted-printable', charset: 'utf-8' })).toBe('Hi Alex, café at');
+    expect(previewOf(Buffer.from(Buffer.from('<style>p{}</style><p>Can we talk?</p><p cla').toString('base64')), { html: true, encoding: 'base64', charset: 'utf-8' })).toBe('Can we talk?');
   });
 
   it('adds a copy to Sent only where the service kept none', async () => {

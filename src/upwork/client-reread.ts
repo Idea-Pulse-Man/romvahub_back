@@ -8,10 +8,12 @@
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import { newerRules } from './client-read.js';
+import { newerRules, titledHistory } from './client-read.js';
 import { wrongCompany } from './contact-text.js';
 import { readClient, RULES_VERSION } from './client-rules.js';
+import { backfillReviews } from './client-reviews.js';
 import { companyReread, linkJob } from './clients.js';
+import { notAName } from './not-a-name.js';
 
 const BATCH = 25;
 const EVERY_MS = 10_000;
@@ -39,18 +41,21 @@ export async function rereadJobs(limit = BATCH): Promise<number> {
     },
   });
   for (const row of rows) {
+    const history = titledHistory(row);
     const read = readClient({
       title: row.title,
       description: row.description,
       // What the job has is kept as it is; the rules read the company from the description.
-      history: row.clientHistory,
+      history,
       reviewsText: row.clientReviewText,
       freelancerReviews: row.freelancerReviewText,
     });
     const { data } = newerRules(row, read);
+    // What an AI filled in stays known as an AI's (`uncheckedOf`).
+    const byAi = (row.rulesFacts as { byAi?: unknown } | null)?.byAi;
     const written = await prisma.upworkJob.update({
       where: { id: row.id },
-      data: { ...data, rulesVersion: RULES_VERSION, rulesFacts: read as unknown as Prisma.InputJsonObject },
+      data: { ...data, ...(history !== row.clientHistory ? { clientHistory: history } : {}), rulesVersion: RULES_VERSION, rulesFacts: { ...read, ...(byAi ? { byAi } : {}) } as unknown as Prisma.InputJsonObject },
     });
     if (Object.keys(data).length === 0) continue;
     if (data.clientCompany) await companyReread(written, row.clientCompany).catch(() => undefined);
@@ -106,6 +111,49 @@ export async function healCompanies(): Promise<number> {
   }
 }
 
+const sameList = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * Once at each start (2026-12-23, the client "Training"): an ordinary word kept as a client's name is taken off
+ * the client records and their jobs. A job left with no name gets the one its own texts say. How many were mended.
+ */
+export async function healNames(): Promise<number> {
+  let healed = 0;
+  const clients = await prisma.upworkClient.findMany({ where: { OR: [{ name: { not: null } }, { names: { isEmpty: false } }] }, select: { id: true, name: true, names: true } });
+  for (const { id, name, names } of clients) {
+    if (!notAName(name) && !names.some(notAName)) continue;
+    const good = names.filter((one) => !notAName(one));
+    await prisma.upworkClient.update({ where: { id }, data: { names: good, ...(notAName(name) ? { name: good[0] ?? null } : {}) } });
+  }
+  const jobs = await prisma.upworkJob.findMany({ where: { OR: [{ clientName: { not: null } }, { clientNames: { isEmpty: false } }] }, select: { id: true, clientName: true, clientNames: true } });
+  for (const { id, clientName, clientNames } of jobs) {
+    if (!notAName(clientName) && !clientNames.some(notAName)) continue;
+    try {
+      const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id } });
+      let good = row.clientNames.filter((one) => !notAName(one));
+      if (!good.length && (!row.clientName || notAName(row.clientName))) {
+        good = readClient({
+          title: row.title,
+          description: row.description,
+          history: row.clientHistory,
+          reviewsText: row.clientReviewText,
+          freelancerReviews: row.freelancerReviewText,
+        }).clientNames;
+      }
+      const data = { clientNames: good, clientName: notAName(row.clientName) ? (good[0] ?? null) : row.clientName };
+      // The rules' own answer stays theirs, for newer rules.
+      const facts = (row.rulesFacts ?? null) as Prisma.InputJsonObject | null;
+      const byRules = facts && sameList(facts['clientNames'], row.clientNames);
+      const written = await prisma.upworkJob.update({ where: { id }, data: { ...data, ...(byRules ? { rulesFacts: { ...facts, ...data } } : {}) } });
+      if (data.clientName !== row.clientName) await linkJob(written);
+      healed += 1;
+    } catch (err) {
+      logger.warn({ err, jobId: id }, 'Upwork: a wrong name was not taken off');
+    }
+  }
+  return healed;
+}
+
 /** In the background from the server's start: a batch every 10 seconds while there are jobs to read. */
 export function startClientReread(): void {
   let running = false;
@@ -121,6 +169,10 @@ export function startClientReread(): void {
           toHeal = false;
           const healed = await healCompanies();
           if (healed) logger.info({ healed }, 'Upwork: wrong companies replaced from the jobs’ own texts');
+          const names = await healNames();
+          if (names) logger.info({ names }, 'Upwork: ordinary words taken off the clients’ names');
+          const reviewed = await backfillReviews();
+          if (reviewed) logger.info({ reviewed }, 'Upwork: clients whose reviews were taken from their saved jobs');
         }
         idleUntil = Date.now() + IDLE_MS;
       }

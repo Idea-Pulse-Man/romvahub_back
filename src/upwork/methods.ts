@@ -30,7 +30,7 @@ import { keysToTry, usableKeys, withFallback, type ResolvedKey, type UsableKey }
 import { apiOf, obj, resolveModels, windowOf, type ApiEffort, type ApiPick, type WindowPick } from './ai-models.js';
 import { reportProblem } from './problems.js';
 
-export const METHODS = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml'] as const;
+export const METHODS = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv'] as const;
 export type Method = (typeof METHODS)[number];
 
 export const PROPOSAL_STEPS = [1, 2, 3, 4] as const;
@@ -47,6 +47,7 @@ export const METHOD_NAMES: Record<Method, string> = {
   proposal3: 'Proposal 3 · Hand-written',
   proposal4: 'Proposal 4 · Anti-spam',
   proposalHtml: 'Proposal · HTML email',
+  proposalCv: 'Proposal · CV',
 };
 
 /** How hard each method's AI works unless the user chose models: the quick find and the anti-spam step are light. */
@@ -61,6 +62,8 @@ export const METHOD_LEVEL: Record<Method, SearchLevel> = {
   proposal4: 'light',
   // The HTML email (2026-12-17): the letter is written; the AI only lays it out.
   proposalHtml: 'light',
+  // The CV (2026-12-23): chooses and words the facts for the job.
+  proposalCv: 'deep',
 };
 
 /** The quick find's AI when the user chose none: Gemini (its own Google Search). */
@@ -353,7 +356,10 @@ export async function routeFor(userId: string, method: Method, given: RouteInput
     return { ...base, via: 'api', key, backups: await backupsOf(keys) };
   }
   if (!same || setting.via !== 'key') return { ...base, via: 'tab', key: null, backups: [] };
-  const keys = setting.keyId ? await keysToTry(userId, 'upwork', service, setting.keyId).catch(() => []) : await ownKeys(userId, service);
+  let keys = setting.keyId ? await keysToTry(userId, 'upwork', service, setting.keyId).catch(() => []) : await ownKeys(userId, service);
+  // The method's own key failed before (its page says why): its owner's working keys go first until it is refreshed
+  // (2026-12-23), else every run would start on the failed key again.
+  if (keys[0]?.problem) keys = [...keys.filter((key) => !key.problem), ...keys.filter((key) => key.problem)];
   // The first key not at its cap: the method's own, else the next of the same owner.
   let start = -1;
   let capped: KeyCap | null = null;

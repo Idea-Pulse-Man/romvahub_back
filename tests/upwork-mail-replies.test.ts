@@ -4,7 +4,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
-import { addBrowserMailbox, mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { addBrowserMailbox, mailSenders, sendFrom, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { startMailTask } from '../src/upwork/upwork-mail-tasks.js';
+import { bannedAmong } from '../src/upwork/mail-ban.js';
 import { reportBrowser } from '../src/upwork/betam.js';
 import { isAutoReply, isBounce, isUnsubscribe, noteInbox } from '../src/upwork/mail-replies.js';
 import { followTime, tickAutoFollow } from '../src/upwork/auto-follow.js';
@@ -20,6 +22,10 @@ describe('PLAN.md §9', () => {
     };
     expect(isBounce(gmailBounce)).toBe(true);
     expect(isBounce({ ...gmailBounce, subject: 'Delivery Status Notification (Delay)', snippet: 'will retry for 46 more hours' })).toBe(false);
+    // Gmail's feed cut before the server's reason counts; a refusal of the sender (spam, policy) is no bounce.
+    const blocked = 'Message blocked Your message to chad@acme.com has been blocked. See technical details below for more information.';
+    expect(isBounce({ ...gmailBounce, snippet: blocked })).toBe(true);
+    expect(isBounce({ ...gmailBounce, snippet: `${blocked} The response from the remote server was: 550 5.7.1 Recipient address rejected: spam` })).toBe(false);
     expect(isUnsubscribe({ subject: 'Re: Your sales dashboard', snippet: 'Please remove me from your contact list.' })).toBe(true);
     // romva's own footer, quoted under a real reply, is not the client unsubscribing.
     expect(isUnsubscribe({ subject: 'Re: Your sales dashboard', snippet: 'Sounds good, call Tuesday?\n\nOn Mon, Alex wrote:\n> click here to unsubscribe' })).toBe(false);
@@ -92,6 +98,74 @@ describe('PLAN.md §9', () => {
       expect(await choose(forced, true)).toBe('on');
       expect(await apply(forced)).toBe('waiting');
       expect(await choose(forced, false)).toBe('off');
+    });
+
+    it('who found each address that came back or is blocked, and each service’s rates (2026-12-23)', async () => {
+      const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+      await prisma.upworkMailSent.createMany({
+        data: ['gone@acme.com', 'fine@acme.com', 'typed@acme.com', 'who@acme.com'].map((toAddress) => ({ mailboxId: box.id, fromAddress: 'alex@gmail.com', toAddress, subject: 'Hi' })),
+      });
+      await prisma.upworkActivity.createMany({
+        data: [
+          { userId: user.id, kind: 'contact', service: 'prospeo', services: ['prospeo', 'icypeas'], status: 'found', emails: ['Gone@acme.com'] },
+          { userId: user.id, kind: 'contact', service: 'icypeas', services: ['icypeas'], status: 'found', emails: ['fine@acme.com'] },
+          { userId: user.id, kind: 'contact', service: 'icypeas', services: ['icypeas'], status: 'failed' },
+          { userId: user.id, kind: 'typed', service: 'manual', emails: ['typed@acme.com'] },
+        ],
+      });
+      const bounce = { mailbox: 'alex@gmail.com', key: 'b1', fromEmail: 'mailer-daemon@googlemail.com', fromName: 'Mail Delivery Subsystem', subject: 'Delivery Status Notification (Failure)', snippet: "Address not found Your message wasn't delivered to gone@acme.com because the address couldn't be found", at: null };
+      await noteInbox(user.id, [bounce], 'imap');
+      await user.agent.post('/api/upwork/me/no-more-emails').send({ email: 'typed@acme.com', on: true }).expect(200);
+      const { blocked, finders } = (await user.agent.get('/api/upwork/mail-finders').expect(200)).body;
+      expect(blocked.map((one: { email: string; why: string; finder: string }) => [one.email, one.why, one.finder])).toEqual([
+        ['gone@acme.com', 'not_found', 'Icypeas'],
+        ['typed@acme.com', 'marked', 'By hand'],
+      ]);
+      const of = (name: string | null) => finders.find((one: { finder: string | null }) => one.finder === name);
+      expect(of('Icypeas')).toMatchObject({ searches: 2, found: 2, emailed: 2, notFound: 1 });
+      expect(of('Prospeo')).toMatchObject({ searches: 1, found: 0, emailed: 0 });
+      expect(of(null)).toMatchObject({ emailed: 1, notFound: 0 });
+    });
+
+    it('Microsoft 365’s “Message blocked” (550 5.4.1) bans only the refused address, from every mailbox, until its mark is removed', async () => {
+      const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+      const mail = (to: string) => ({ fromName: null, to, subject: 'Website design', html: '<p>Hi</p>', text: 'Hi' });
+      await prisma.upworkMailSent.create({ data: { mailboxId: box.id, fromAddress: 'alex@gmail.com', toAddress: 'gone@acme.com, privacy@shop.com', subject: 'Website design' } });
+      const snippet =
+        '** Message blocked **\n\nYour message to gone@acme.com has been blocked. See technical details below for more information.\n\nThe response from the remote server was:\n550 5.4.1 Recipient address rejected: Access denied.';
+      const read = await noteInbox(user.id, [{ mailbox: 'alex@gmail.com', key: 'ms1', fromEmail: 'mailer-daemon@googlemail.com', fromName: 'Mail Delivery Subsystem', subject: 'Delivery Status Notification (Failure)', snippet, at: null }], 'imap');
+      expect(read.bounced).toEqual(['gone@acme.com']);
+      await expect(sendFrom(user.id, box.id, mail('privacy@shop.com, Gone@acme.com'))).rejects.toThrow(/gone@acme\.com came back before/);
+      const { fromName: _name, ...task } = mail('gone@acme.com');
+      await expect(startMailTask({ userId: user.id, jobUserId: null, mailbox: box, ...task })).rejects.toThrow(/came back before/);
+      expect(sent).toHaveLength(0);
+      await sendFrom(user.id, box.id, mail('privacy@shop.com'));
+      const mark = (await user.agent.get('/api/upwork/mail-marks').expect(200)).body.marks[0];
+      await user.agent.delete(`/api/upwork/mail-marks/${mark.id}`).expect(200);
+      await sendFrom(user.id, box.id, mail('gone@acme.com'));
+      expect(sent.map((one) => one.to)).toEqual(['privacy@shop.com', 'gone@acme.com']);
+    });
+
+    it('an unsubscribe or a bounce of one user bans the address for every romva user; a bounce without its reason only for its own', async () => {
+      const other = await createUser();
+      const add = (userId: string, address: string) => prisma.upworkMailbox.create({ data: { userId, kind: 'browser', provider: 'gmail', address, secret: '' } });
+      await add(user.id, 'alex@gmail.com');
+      const box = await add(other.id, 'olga@gmail.com');
+      await prisma.upworkMailSent.create({ data: { mailboxId: (await prisma.upworkMailbox.findFirstOrThrow({ where: { userId: user.id } })).id, fromAddress: 'alex@gmail.com', toAddress: 'chad@acme.com, gone@acme.com, maybe@acme.com', subject: 'Dashboard' } });
+      const bounce = (key: string, snippet: string) => ({ mailbox: 'alex@gmail.com', key, fromEmail: 'mailer-daemon@googlemail.com', fromName: null, subject: 'Delivery Status Notification (Failure)', snippet, at: null });
+      await noteInbox(user.id, [
+        { mailbox: 'alex@gmail.com', key: 'u', fromEmail: 'chad@acme.com', fromName: null, subject: 'Re: Dashboard', snippet: 'unsubscribe', at: null },
+        bounce('b', 'Address not found: gone@acme.com'),
+        bounce('m', 'Message blocked Your message to maybe@acme.com has been blocked.'),
+      ], 'betam');
+      const send = (to: string) => startMailTask({ userId: other.id, jobUserId: null, mailbox: box, to, subject: 'Hi', html: '<p>Hi</p>', text: 'Hi' });
+      await expect(send('Chad@acme.com')).rejects.toThrow(/unsubscribed .*another romva user/);
+      await expect(send('gone@acme.com')).rejects.toThrow(/Another romva user got that answer/);
+      await send('maybe@acme.com');
+      expect((await bannedAmong(user.id, 'maybe@acme.com')).bounced).toEqual(['maybe@acme.com']);
+      // The one who got it takes the unsubscribe off (a mistake): free for all again.
+      await user.agent.delete('/api/upwork/me/no-more-emails').query({ email: 'chad@acme.com' }).expect(200);
+      await send('chad@acme.com');
     });
 
     it('a bounce moves the auto follow-up to the person’s other email; an unsubscribe stops the whole person; a reply turns the job Reply', async () => {

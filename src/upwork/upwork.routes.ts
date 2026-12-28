@@ -7,6 +7,8 @@ import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } fro
 import { validate, type ValidatedRequest } from '../http/validate.js';
 import {
   AiTaskAnswerSchema,
+  CvFileQuerySchema,
+  CvOnSchema,
   MailActSchema,
   MailBoxDraftSchema,
   MailBoxParamsSchema,
@@ -15,7 +17,11 @@ import {
   MailListParamsSchema,
   MailListQuerySchema,
   MailPlaceSchema,
+  MailForwardSchema,
+  MailReadAllSchema,
   MailReplyAiSchema,
+  MailTrackPersonSchema,
+  MailTrackQuerySchema,
   MailReplySchema,
   AiTaskFailedSchema,
   AiTaskParamsSchema,
@@ -41,6 +47,7 @@ import {
   JobPromptSchema,
   BidderSchema,
   BidderQuerySchema,
+  BidderProfileSchema,
   AddMailboxSchema,
   AddBrowserMailboxSchema,
   BetamReportSchema,
@@ -54,6 +61,8 @@ import {
   MailTaskFailedSchema,
   OutlookConnectSchema,
   UpworkMailSettingsSchema,
+  SignatureSchema,
+  SignatureQuerySchema,
   NoMoreEmailSchema,
   MailStyleSchema,
   MailStyleChangeSchema,
@@ -84,6 +93,7 @@ import {
   MailToSchema,
   ListUpworkJobsQuerySchema,
   MarkPersonSchema,
+  MergePersonSchema,
   MyUpworkSchema,
   PersonContactSchema,
   PersonParamsSchema,
@@ -104,6 +114,7 @@ import {
   UpworkJobIdParamsSchema,
   ClientPersonSchema,
   ClientInfoSchema,
+  UseClientMatchSchema,
   UpworkTokenIdParamsSchema,
   WatchBeatSchema,
   BetaULogsSchema,
@@ -118,6 +129,7 @@ import {
   type PersonContactInput,
   type SaveContactInput,
   type ClientInfoInput,
+  type UseClientMatchInput,
   type SaveKeyInput,
   type SaveUpworkJobsInput,
   type UpdateUpworkJobInput,
@@ -142,6 +154,7 @@ import { knowsNobody, knownOnlyByCountry, withRules } from './client-read.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
 import { activityReport } from './activity.js';
+import { mailFinders } from './mail-finders.js';
 import { watchBeat } from './watch.js';
 import { hasKey } from '../keys/key-access.js';
 import { changer, openStream } from './live.js';
@@ -149,8 +162,10 @@ import * as telegram from '../telegram/upwork-alerts.js';
 import { API_MODELS, MODEL_OPTIONS } from './ai-models.js';
 import { modelsForUser } from '../ai/key-models.js';
 import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type MethodInput } from './methods.js';
+import * as bidders from './bidders.js';
 import * as proposal from './proposal.service.js';
 import * as proposalMail from './proposal-mail.js';
+import { CV_FACTS_MAX, cvTemplateFile, exampleTemplate } from './proposal-cv.js';
 import * as mailboxes from './upwork-mailboxes.js';
 import * as mailTasks from './upwork-mail-tasks.js';
 import * as betam from './betam.js';
@@ -162,6 +177,7 @@ import * as mailImages from './mail-images.js';
 import * as mailAi from './mail-ai.js';
 import * as compose from './mail-compose.js';
 import * as folders from './mail-folders.js';
+import * as track from './mail-track.js';
 import { contentDisposition } from '../http/content-disposition.js';
 import { blockQuestion, lookOf } from './mail-design.js';
 import { pictureOf } from './site-picture.js';
@@ -198,6 +214,7 @@ import { requirePage } from '../auth/pages.js';
  *   PUT    /jobs/:id/client-person    { name } shows and contacts another of the client's people
  *   PUT    /jobs/:id/client   { name?, company?, website?, city?, country? } the Client card corrected by hand
  *                             (empty: emptied); the client record follows. The page then searches again.
+ *   POST   /jobs/:id/people/:personId/merge    { withId } two cards of one person made one
  *   DELETE /jobs/:id/people/:personId          removes a suggested person
  *   PUT    /jobs/:id/people/:personId/contact  a person's contact typed in by hand
  *   GET    /person-cards   Person cards: { cards (own), fromJobs (the people on own jobs) }
@@ -226,6 +243,9 @@ import { requirePage } from '../auth/pages.js';
  *   POST   /betam/mailboxes       (betaM) adds a browser mailbox { provider, address }
  *   POST   /betam/inbox           (betaM, PLAN.md §9) Inbox emails from people romva emailed, and bounces
  *   GET    /mail-marks            bounced / unsubscribed / replied, per address   DELETE /mail-marks/:markId
+ *   GET    /mail/track/mails, /mail/track/contacts, /mail/track/person?email=, /mail/track/person/mails?email=
+ *                                 (PLAN.md §17) the emails romva sent, everyone they went to, one person's history
+ *   GET    /mail-finders          the addresses never emailed again, who found each, and each service's rates
  *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up off or on (also before the proposal goes)
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
@@ -238,7 +258,7 @@ import { requirePage } from '../auth/pages.js';
  *   GET    /token          with an Upwork token (betaU): whose it is, until when it works, the newest betaU on romva
  *   GET    /betau          the newest betaU on romva; GET /betau/download: it, as this user's own copy (a zip)
  *   POST   /betau-logs     (betaU 3.1.0+) { install, entries } lines of its log, kept 30 days
- *   GET    /betau-logs     (Super Admin) who has lines; GET /betau-logs/download?user=&days=: them, as a text file
+ *   GET    /betau-logs     (Super Admin) who has lines; GET /betau-logs/download?user=&days=&new=1: them, as a text file
  *   POST   /betau          (Upwork Admin) a betaU .zip (multipart `zip`): only its own files are kept
  *   GET    /tokens         (Upwork Admin) every Upwork token
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
@@ -438,6 +458,22 @@ upworkRouter.put(
   },
 );
 
+/** The saved clients that may be this job's (same reviews, name, numbers that grew), and the one picked. No AI. */
+upworkRouter.get('/jobs/:id/client-matches', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await upwork.findJobClientMatches(actor(req), valid.params.id));
+});
+
+upworkRouter.post('/jobs/:id/client-matches/use', validate({ params: UpworkJobIdParamsSchema, body: UseClientMatchSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<UseClientMatchInput, { id: string }>;
+  res.json(await upwork.useJobClientMatch(actor(req), valid.params.id, valid.body));
+});
+
+upworkRouter.post('/jobs/:id/people/:personId/merge', validate({ params: PersonParamsSchema, body: MergePersonSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<{ withId: string }, { id: string; personId: string }>;
+  res.json(await upwork.mergeJobPerson(actor(req), valid.params.id, valid.params.personId, valid.body.withId));
+});
+
 upworkRouter.delete('/jobs/:id/people/:personId', validate({ params: PersonParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { id: string; personId: string }>;
   res.json(await upwork.removeJobPerson(actor(req), valid.params.id, valid.params.personId));
@@ -557,6 +593,50 @@ upworkRouter.put('/jobs/:id/proposal/bidder', validate({ params: UpworkJobIdPara
   res.json(await proposal.saveBidder(actor(req), valid.params.id, valid.body));
 });
 
+// The CV with the proposal (2026-12-23, proposal-cv.ts): the tick, the bidder's Word template and facts, the run, the files.
+const cvUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024, files: 1, fieldSize: CV_FACTS_MAX * 4 } });
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+upworkRouter.put('/jobs/:id/proposal/cv', validate({ params: UpworkJobIdParamsSchema, body: CvOnSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof CvOnSchema>, { id: string }>;
+  res.json(await proposal.saveCvOn(actor(req), valid.params.id, valid.body.on));
+});
+
+/** Multipart: `facts`, and `template` (a .docx; left out: the one there stays). */
+upworkRouter.post('/jobs/:id/proposal/cv/template', cvUpload.single('template'), validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  const file = (req as typeof req & { file?: Express.Multer.File }).file;
+  const facts = (req.body as { facts?: unknown } | undefined)?.facts;
+  res.json(await proposal.saveCv(actor(req), valid.params.id, { file: file ? { name: file.originalname, bytes: file.buffer } : null, facts: typeof facts === 'string' ? facts : '' }));
+});
+
+upworkRouter.get('/jobs/:id/proposal/cv/template', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  const { name, bytes } = await cvTemplateFile(await proposal.cvTemplateFor(actor(req), valid.params.id));
+  res.setHeader('Content-Type', DOCX);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', name));
+  res.send(bytes);
+});
+
+upworkRouter.get('/cv-example', async (_req, res) => {
+  res.setHeader('Content-Type', DOCX);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', 'CV example.docx'));
+  res.send(await exampleTemplate());
+});
+
+upworkRouter.post('/jobs/:id/proposal/cv/generate', validate({ params: UpworkJobIdParamsSchema, body: GenerateStepSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof GenerateStepSchema>, { id: string }>;
+  res.json(startedView(await proposal.generateCv(actor(req), valid.params.id, valid.body)));
+});
+
+upworkRouter.get('/jobs/:id/proposal/cv/file', validate({ params: UpworkJobIdParamsSchema, query: CvFileQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }, z.infer<typeof CvFileQuerySchema>>;
+  const file = await proposal.downloadCv(actor(req), valid.params.id, valid.query.format);
+  res.setHeader('Content-Type', file.contentType);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', file.filename));
+  res.send(file.content);
+});
+
 // The proposal by email (PLAN.md §1 phase 2): the email as it would go out, its style, the AI's HTML, Apply.
 upworkRouter.get('/jobs/:id/proposal/email', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { id: string }>;
@@ -619,13 +699,18 @@ upworkRouter.put('/jobs/:id/proposal/auto-follow', validate({ params: UpworkJobI
 
 /** PLAN.md §9: what the Inbox said about the people romva emailed (bounced, unsubscribed, replied), newest first. */
 upworkRouter.get('/mail-marks', async (req, res) => {
-  res.json({ marks: await replies.listMarks(actor(req).id) });
+  res.json({ marks: await replies.cardMarks(actor(req).id) });
+});
+
+/** The addresses that came back or are blocked, with who found them, and how good each service's emails are. */
+upworkRouter.get('/mail-finders', async (req, res) => {
+  res.json(await mailFinders(actor(req).id));
 });
 
 upworkRouter.delete('/mail-marks/:markId', validate({ params: MailMarkParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { markId: string }>;
   await replies.removeMark(actor(req).id, valid.params.markId);
-  res.json({ marks: await replies.listMarks(actor(req).id) });
+  res.json({ marks: await replies.cardMarks(actor(req).id) });
 });
 
 upworkRouter.put('/jobs/:id/proposal/email/to', validate({ params: UpworkJobIdParamsSchema, body: MailToSchema }), async (req, res) => {
@@ -669,8 +754,15 @@ upworkRouter.get('/contact-services', async (req, res) => {
   // Own, provided by an admin, or chosen: any key a search would use.
   const id = actor(req).id;
   const has = (service: keys.KeyService) => hasKey(id, 'upwork', service);
-  const [hunter, tavily, prospeo, icypeas, signalhire] = await Promise.all([has('hunter'), has('tavily'), has('prospeo'), has('icypeas'), has('signalhire')]);
-  res.json({ website: true, hunter, tavily, prospeo, icypeas, signalhire });
+  const [hunter, tavily, prospeo, icypeas, signalhire, contactout] = await Promise.all([
+    has('hunter'),
+    has('tavily'),
+    has('prospeo'),
+    has('icypeas'),
+    has('signalhire'),
+    has('contactout'),
+  ]);
+  res.json({ website: true, hunter, tavily, prospeo, icypeas, signalhire, contactout });
 });
 
 // ------------------------------------------------------------------ My profile (the website's sign-in only)
@@ -716,10 +808,19 @@ upworkRouter.put('/prompt-defaults', validate({ body: PromptsSchema }), async (r
   res.json(await proposal.saveDefaultPrompts(actor(req), body));
 });
 
-/** The × in the bidder ▾: a name out of the user's list. */
+/** My profile → Bidder profiles (2026-12-23, bidders.ts): the list, one saved, one taken out (also the × in the bidder ▾). */
+upworkRouter.get('/me/bidders', async (req, res) => {
+  res.json({ bidders: await bidders.listBidders(actor(req).id) });
+});
+
+upworkRouter.put('/me/bidders', validate({ body: BidderProfileSchema }), async (req, res) => {
+  const { oldName, ...input } = (req as ValidatedRequest<z.infer<typeof BidderProfileSchema>>).valid.body;
+  res.json(await bidders.saveBidderProfile(actor(req).id, oldName ?? null, input));
+});
+
 upworkRouter.delete('/me/bidders', validate({ query: BidderQuerySchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof BidderQuerySchema>>;
-  res.json(await proposal.removeBidder(actor(req).id, valid.query.name));
+  res.json(await bidders.removeBidder(actor(req).id, valid.query.name));
 });
 
 // My profile → Mail (PLAN.md §1 phase 2): the mailboxes proposals go out from, the US cold-email footer, No more emails.
@@ -802,6 +903,22 @@ upworkRouter.put('/me/mail', validate({ body: UpworkMailSettingsSchema }), async
   res.json(await proposalMail.saveMailSettings(actor(req).id, valid.body));
 });
 
+/** The footer's signature of a bidder (2026-12-23): saved, taken out, or shown before saving. */
+upworkRouter.put('/me/signature', validate({ body: SignatureSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof SignatureSchema>>;
+  res.json(await proposalMail.saveSignature(actor(req).id, valid.body.bidder, valid.body));
+});
+
+upworkRouter.delete('/me/signature', validate({ query: SignatureQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof SignatureQuerySchema>>;
+  res.json(await proposalMail.saveSignature(actor(req).id, valid.query.bidder, null));
+});
+
+upworkRouter.post('/me/signature/preview', validate({ body: SignatureSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof SignatureSchema>>;
+  res.json(await proposalMail.signaturePreview(actor(req).id, valid.body));
+});
+
 upworkRouter.post('/me/no-more-emails', validate({ body: NoMoreEmailSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof NoMoreEmailSchema>>;
   res.json(await proposalMail.markNoMoreEmails(actor(req).id, valid.body.email, true));
@@ -834,6 +951,9 @@ upworkRouter.delete('/mail-styles/:styleId', validate({ params: StyleParamsSchem
 });
 
 // ------------------------------------------------------------------ PLAN.md §4: brand styles, pictures, mail AI, Compose
+
+// Part of the HTML Style page (user, 2026-12-23): Brand styles, the edit tools' AI and Compose only with it.
+upworkRouter.use(['/me/brands', '/mail-ai/brand', '/mail-ai/block', '/mail/drafts', '/mail/follow-up'], requirePage('htmlStyle'));
 
 upworkRouter.get('/me/brands', async (req, res) => {
   res.json({ ...(await brands.listBrands(actor(req).id)), fonts: brands.FONTS });
@@ -967,8 +1087,8 @@ upworkRouter.get('/mail/boxes/:boxId/folders', validate({ params: MailBoxParamsS
 
 upworkRouter.get('/mail/boxes/:boxId/messages', validate({ params: MailListParamsSchema, query: MailListQuerySchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, z.infer<typeof MailListParamsSchema>, z.infer<typeof MailListQuerySchema>>;
-  const { folder, page, q, fresh } = valid.query;
-  res.json(await folders.listMessages(actor(req).id, valid.params.boxId, { folder, page, q, fresh: fresh === '1' }));
+  const { fresh, ...ask } = valid.query;
+  res.json(await folders.listMessages(actor(req).id, valid.params.boxId, { ...ask, fresh: fresh === '1' }));
 });
 
 upworkRouter.get('/mail/boxes/:boxId/message', validate({ params: MailBoxParamsSchema, query: MailPlaceSchema }), async (req, res) => {
@@ -996,6 +1116,39 @@ upworkRouter.post('/mail/boxes/:boxId/act', validate({ params: MailBoxParamsSche
 upworkRouter.post('/mail/boxes/:boxId/reply', validate({ params: MailBoxParamsSchema, body: MailReplySchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof MailReplySchema>, BoxParams>;
   res.json(await folders.replyTo(actor(req).id, valid.params.boxId, valid.body));
+});
+
+upworkRouter.post('/mail/boxes/:boxId/forward', validate({ params: MailBoxParamsSchema, body: MailForwardSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailForwardSchema>, BoxParams>;
+  res.json(await folders.forwardTo(actor(req).id, valid.params.boxId, valid.body));
+});
+
+upworkRouter.post('/mail/boxes/:boxId/read-all', validate({ params: MailListParamsSchema, body: MailReadAllSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailReadAllSchema>, z.infer<typeof MailListParamsSchema>>;
+  res.json(await folders.readAll(actor(req).id, valid.params.boxId, valid.body.folder));
+});
+
+// Tracking (PLAN.md §17): what romva sent for this user, and everyone it went to.
+upworkRouter.get('/mail/track/mails', validate({ query: MailTrackQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof MailTrackQuerySchema>>;
+  res.json(await track.trackMails(actor(req).id, valid.query));
+});
+
+upworkRouter.get('/mail/track/contacts', validate({ query: MailTrackQuerySchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof MailTrackQuerySchema>>;
+  res.json(await track.trackContacts(actor(req).id, valid.query));
+});
+
+upworkRouter.get('/mail/track/person', validate({ query: MailTrackPersonSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof MailTrackPersonSchema>>;
+  res.json(await track.trackPerson(actor(req).id, valid.query.email));
+});
+
+/** The real emails with them, read from the password mailboxes now. */
+upworkRouter.get('/mail/track/person/mails', validate({ query: MailTrackPersonSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, unknown, z.infer<typeof MailTrackPersonSchema>>;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await folders.mailsWith(actor(req).id, valid.query.email));
 });
 
 upworkRouter.post('/mail/boxes/:boxId/reply-ai', validate({ params: MailBoxParamsSchema, body: MailReplyAiSchema }), async (req, res) => {
@@ -1252,12 +1405,12 @@ upworkRouter.get('/betau-logs', requireSuperAdmin, async (_req, res) => {
   res.json(await logUsers());
 });
 
-/** `user` left out: every user; `days` 1–30 (7). Written a piece at a time: a month can be large. */
+/** `user` left out: every user; `new=1`: the lines not downloaded before, else `days` 1–30 (7). It marks its lines. */
 upworkRouter.get('/betau-logs/download', requireSuperAdmin, validate({ query: BetaULogFileQuerySchema }), async (req, res) => {
-  const { user, days } = (req as ValidatedRequest<unknown, unknown, BetaULogFileQuery>).valid.query;
+  const { user, days, new: onlyNew } = (req as ValidatedRequest<unknown, unknown, BetaULogFileQuery>).valid.query;
   res.setHeader('content-type', 'text/plain; charset=utf-8');
   res.setHeader('content-disposition', `attachment; filename="betaU-logs-${new Date().toISOString().slice(0, 10)}.txt"`);
-  await pipeline(Readable.from(logFile({ ...(user ? { userId: user } : {}), days })), res);
+  await pipeline(Readable.from(logFile({ ...(user ? { userId: user } : {}), days, onlyNew: onlyNew === '1' })), res);
 });
 
 upworkRouter.get('/tokens', requireArea('upwork', 'admin'), async (_req, res) => {

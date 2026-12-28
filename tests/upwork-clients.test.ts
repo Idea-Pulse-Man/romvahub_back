@@ -227,4 +227,27 @@ describe('the Upwork client record', () => {
     await relinkRecent();
     for (const { id } of [first, second]) expect((await view(id)).client.company).toBe('Automatic Gates');
   });
+
+  it('2026-12-23 "First Call Racing LLC": a company removed on the Client card is gone, and no search or next job brings it back', async () => {
+    const card = { name: 'Justin', website: null, city: 'Atlanta', country: 'United States' };
+    replies.push(answer([JUSTIN]), answer([JUSTIN]), answer([], { name: 'Bistro Works', website: 'bistroworks.com' }));
+    const first = await save();
+    await find(first.jobId);
+    expect((await view(first.id)).client.company).toBe('Tasty Apps');
+
+    const saved = (await user.agent.put(`/api/upwork/jobs/${first.id}/client`).send({ ...card, company: null }).expect(200)).body;
+    expect(saved.client).toMatchObject({ company: null, website: null });
+    // The AI is told, and its same answer is not taken.
+    await find(first.jobId, { again: true });
+    expect(questions[1]![0]!.text).toContain('not_the_company');
+    expect((await view(first.id)).client.company).toBeNull();
+    const next = await save({ description: 'Company: Tasty Apps' });
+    expect((await view(next.id)).client.company).toBeNull();
+
+    // Another company is taken; the removed one typed again is the user's word.
+    await find(first.jobId, { again: true });
+    expect((await view(first.id)).client.company).toBe('Bistro Works');
+    await user.agent.put(`/api/upwork/jobs/${first.id}/client`).send({ ...card, company: 'Tasty Apps' }).expect(200);
+    for (const { id } of [first, next]) expect((await view(id)).client.company).toBe('Tasty Apps');
+  });
 });

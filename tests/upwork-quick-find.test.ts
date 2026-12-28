@@ -278,7 +278,7 @@ describe('the quick find', () => {
       expect(body).toMatchObject({ why: null, ask: { site: 'gemini', level: 'light' } });
       // A written prompt: the job's data in its first JSON block, the answer's shape after it.
       const question = questionData(body.ask.question) as { job: Record<string, string>; client: Record<string, unknown> };
-      expect(question.job).toMatchObject({ title: 'React developer for Apps Built With AI', client_reviews: context.reviews });
+      expect(question.job).toMatchObject({ title: 'React developer for Apps Built With AI', client_reviews: context.reviews.split('\nTo freelancer:')[0] });
       expect(question.job.description).toContain('Apps Built With AI builds apps');
       expect(question.client).toMatchObject({
         about_the_client: context.about,
@@ -438,7 +438,7 @@ describe('the quick find', () => {
       await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ again: true }).expect(202);
       const task = await prisma.upworkAiTask.findFirstOrThrow({ where: { jobId } });
       expect(task).toMatchObject({ site: 'chatgpt', level: 'deep', auto: false, kind: 'linkedin' });
-      expect((questionData(task.question)?.['job'] as { client_reviews?: string }).client_reviews).toBe(quiet.reviews);
+      expect((questionData(task.question)?.['job'] as { client_reviews?: string }).client_reviews).toBe(quiet.reviews.split('\nTo freelancer:')[0]);
     });
 
     it('what the rules found stays; a failed ask is the job’s failure, not a second search', async () => {

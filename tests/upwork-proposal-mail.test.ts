@@ -9,6 +9,7 @@ import { providers, type Turn } from '../src/ai/web-search/index.js';
 import { FREE_MAIL } from '../src/upwork/contact-text.js';
 import { imapHostOf } from '../src/upwork/mail-imap.js';
 import { BUILTIN_STYLES, emailText, fillStyle, withFooter, type EmailParts } from '../src/upwork/mail-styles.js';
+import { cleanSignature } from '../src/upwork/mail-signature.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { sendDue } from '../src/upwork/mail-compose.js';
 import { googleCalls, saveGoogleSettings, type GmailOutgoing } from '../src/mail/google.js';
@@ -55,6 +56,29 @@ describe('HTML styles and the US cold-email footer', () => {
     expect(html).not.toContain('Reply &quot;no&quot;');
     expect(emailText(on)).toMatch(/click this link and I won't email you again: mailto:alex@example\.com\?subject=Unsubscribe&body=/);
   });
+
+  it('a bidder with a signature (2026-12-23): role, phones, website and banner in place of the name and address lines', () => {
+    const signature = cleanSignature({ bidder: 'Alex Smith', title: 'Director', address: 'Level 3\nPO Box 1', phone: '+48 (0) 22 100', whatsapp: '+48 600 100 200', website: 'smithlabs.example', banner: 'https://a.example/b.png' });
+    const signed = { ...PARTS, signature };
+    const html = withFooter('<html><body><p>Styled.</p></body></html>', signed);
+    expect(html).toContain('<div data-romva-footer="1"');
+    expect(html).toContain('>Director</div>');
+    expect(html).toContain('Level 3<br>PO Box 1<br>Poland');
+    expect(html).toContain('href="tel:+4822100"');
+    expect(html).toContain('WhatsApp <a href="https://wa.me/48600100200"');
+    expect(html).not.toContain('alex@example.com');
+    expect(html).toContain('<a href="https://smithlabs.example"');
+    expect(html).toContain('src="https://a.example/b.png"');
+    expect(html).toContain('Reply &quot;no&quot;');
+    expect(html).not.toContain('12 Main St');
+    expect(emailText(signed)).toContain('Alex Smith\nDirector\nLevel 3\nPO Box 1\nPoland\nT +48 (0) 22 100\nWhatsApp +48 600 100 200\nsmithlabs.example');
+    expect(() => cleanSignature({ bidder: 'A', website: 'javascript:alert(1)' })).toThrow();
+    // The "logo" look: the logo, a line, and an icon a row; a WhatsApp number without its country code is no link.
+    const look = withFooter('<html><body></body></html>', { ...PARTS, signature: cleanSignature({ ...signature, layout: 'logo', logo: 'https://a.example/logo.png', whatsapp: '0600 100 200' }) });
+    expect(look).toMatch(/src="https:\/\/a\.example\/logo\.png".*border-left:1px solid.*>Alex Smith<.*>Director<.*icon\/phone\.png.*tel:\+4822100.*icon\/whatsapp\.png.*icon\/place\.png.*icon\/link\.png.*b\.png/s);
+    expect(look).not.toMatch(/wa\.me|icon\/mobile/);
+    expect(() => cleanSignature({ bidder: 'A', logo: 'http://a.example/logo.png' })).toThrow('https');
+  });
 });
 
 describe('Apply and the AI’s HTML', () => {
@@ -92,6 +116,15 @@ describe('Apply and the AI’s HTML', () => {
   const emailOf = async (id: string) => (await user.agent.get(`/api/upwork/jobs/${id}/proposal/email`).expect(200)).body;
   /** PLAN.md §7: no gap, so a second email goes at once. */
   const noGap = async (boxId: string) => user.agent.put(`/api/upwork/me/mailboxes/${boxId}/gap`).send({ minutes: 0 }).expect(200);
+
+  it('keeps a signature per bidder, shows it before saving, and takes it out (2026-12-23)', async () => {
+    const body = { bidder: 'Alex Smith', title: 'Director' };
+    expect((await user.agent.post('/api/upwork/me/signature/preview').send(body).expect(200)).body.html).toContain('Director');
+    expect((await user.agent.put('/api/upwork/me/signature').send(body).expect(200)).body.signatures).toHaveLength(1);
+    const again = (await user.agent.put('/api/upwork/me/signature').send({ bidder: 'alex smith', title: 'CTO' }).expect(200)).body.signatures;
+    expect(again.map((one: { title: string }) => one.title)).toEqual(['CTO']);
+    expect((await user.agent.delete('/api/upwork/me/signature').query({ bidder: 'Alex Smith' }).expect(200)).body.signatures).toEqual([]);
+  });
 
   it('Murena (2026-12-22): its own servers for sending and the Inbox; murena.io is mail anyone can open', async () => {
     let login: unknown;
@@ -206,14 +239,18 @@ describe('Apply and the AI’s HTML', () => {
     expect(new Date(email.queued[0].at).getTime() - Date.now()).toBeGreaterThan(4.5 * 60_000);
     await user.agent.post(`/api/upwork/jobs/${id}/proposal/apply`).send({ mailboxId: box.id }).expect(400);
     expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).not.toBe('applied');
-    expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0].queue.waiting).toBe(1);
+    // The Jobs list says when it goes (instead of Ready).
+    const listed = async () => (await user.agent.get('/api/upwork/jobs').expect(200)).body.items.find((one: { id: string }) => one.id === id);
+    expect((await listed()).outgoing).toEqual({ kind: 'proposal', status: 'waiting', at: email.queued[0].at, to: 'justin@acme.com' });
+    expect((await listed()).emailedAt).toBeNull();
+    expect((await user.agent.get('/api/upwork/me/mailboxes').expect(200)).body.mailboxes[0].queue).toEqual({ waiting: 1, next: email.queued[0].at, until: email.queued[0].at });
 
     await sendDue(new Date(Date.now() + 6 * 60_000));
     expect(sent).toHaveLength(2);
     email = await emailOf(id);
     expect(email.queued).toEqual([]);
     expect(email.sent[0]).toMatchObject({ kind: 'proposal', from: 'alex@gmail.com' });
-    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).toBe('applied');
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body).toMatchObject({ status: 'applied', outgoing: null, emailedAt: email.sent[0].sentAt });
 
     // A follow-up waits too, and Cancel drops it.
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/follow-up`).send({ text: 'Hi Justin,\n\nA quick idea.' }).expect(200);

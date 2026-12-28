@@ -15,7 +15,8 @@ const MAX_CONTINUATIONS = 3;
 function translate(error: unknown): Error {
   if (error instanceof Anthropic.AuthenticationError) return new AiKeyError('Claude refused the API key.');
   if (error instanceof Anthropic.PermissionDeniedError) return new AiKeyError('This Claude API key may not be used for this.');
-  if (error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message)) {
+  // Prepaid credit gone, the account's own spend limit ("reached your specified API usage limits"), or a payment due (402).
+  if (error instanceof Anthropic.APIError && (error.status === 402 || (error.status === 400 && /credit balance|usage limits/i.test(error.message)))) {
     return new AiKeyError('The Claude API account has no credit left.', 'credits');
   }
   if (error instanceof Anthropic.RateLimitError) return new AiError('Claude: too many requests now. Try again in a minute.', true);

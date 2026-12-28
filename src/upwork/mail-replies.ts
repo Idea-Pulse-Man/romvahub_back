@@ -15,6 +15,7 @@
  */
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
+import { isRestricted } from './activity.js';
 import { savedContact } from './contact.service.js';
 import { setStatus } from './live.js';
 import { jobRecipients, markNoMoreEmails, mailSettings } from './proposal-mail.js';
@@ -48,6 +49,8 @@ export interface MailMarkView {
   snippet: string;
   via: string;
   at: string;
+  /** Another romva user's email to it came back: refused for everyone (mail-ban.ts), and only they take it off. */
+  byOther?: true;
 }
 
 const EMAIL = /[\w.+'-]+@[\w-]+(?:\.[\w-]+)+/g;
@@ -70,14 +73,21 @@ const BOUNCE_SUBJECT =
   /undeliverable|undelivered|delivery status notification \(failure\)|address not found|delivery (has )?failed|failure notice|returned mail|mail delivery failed|could not be delivered|message not delivered|delivery failure|non-?delivery/i;
 const BOUNCE_TEXT =
   /address not found|couldn['’]?t be found|could not be found|does ?n[o'’]t exist|no such (user|address|mailbox|recipient)|user unknown|unknown (user|recipient)|recipient (address )?rejected|invalid (recipient|address|mailbox)|mailbox (unavailable|not found|does not exist)|account (has been )?(disabled|deleted)|wasn['’]?t delivered|couldn['’]?t be delivered|could not be delivered|undeliverable|permanent (error|failure)|5\.1\.\d|5\.4\.\d|domain not found|dns error/i;
-/** A delay or a full mailbox: the address exists, it is no bounce. */
-const NOT_GONE = /\(delay\)|delayed|will (retry|keep trying)|temporar(y|ily)|mailbox (is )?full|over quota|quota exceeded/i;
+/**
+ * A delay, a full mailbox, or a refusal of the sender (5.7.x: spam, policy, not allowed): the address exists, it is no
+ * bounce.
+ */
+const NOT_GONE = /(?<![\d.])5\.7\.\d{1,3}(?!\.?\d)|\(delay\)|delayed|will (retry|keep trying)|temporar(y|ily)|mailbox (is )?full|over quota|quota exceeded/i;
+
+/** Gmail's "Message blocked" in its feed, cut before the server's reason (with the reason, that decides). */
+const BLOCKED = /your message to \S+@\S+ has been blocked/i;
+const REASON = /response from the (remote|other) server|\b[45]\d\d[ -]\d?/i;
 
 /** A bounce saying the address can't get mail. */
 export function isBounce(item: Pick<InboxItem, 'fromEmail' | 'fromName' | 'subject' | 'snippet'>): boolean {
   const looks = fromMailSystem(item.fromEmail, item.fromName) || BOUNCE_SUBJECT.test(item.subject);
   const text = `${item.subject}\n${item.snippet}`;
-  return looks && BOUNCE_TEXT.test(text) && !NOT_GONE.test(text);
+  return looks && (BOUNCE_TEXT.test(text) || (BLOCKED.test(text) && !REASON.test(text))) && !NOT_GONE.test(text);
 }
 
 const AUTO_REPLY =
@@ -223,22 +233,47 @@ export async function listMarks(userId: string): Promise<MailMarkView[]> {
   return rows.map(viewOf);
 }
 
+/**
+ * The marks as the cards show them: the user's own, and "doesn't exist" for an address on their jobs or cards that
+ * came back for another romva user (2026-12-28: it is refused for them too). Only the address and the day of those.
+ */
+export async function cardMarks(userId: string): Promise<MailMarkView[]> {
+  const [own, restricted] = await Promise.all([listMarks(userId), isRestricted(userId)]);
+  // A restricted user is not told of emails others found on their jobs: only their own cards count.
+  const others = await prisma.$queryRaw<{ email: string; at: Date }[]>`
+    WITH contacts AS (
+      SELECT c.contact AS info FROM upwork_person_cards c WHERE c."userId" = ${userId}::uuid
+      UNION ALL
+      SELECT p.person #> '{contact,info}' FROM upwork_saved_people p WHERE p."userId" = ${userId}::uuid AND NOT ${restricted}::boolean
+      UNION ALL
+      SELECT j.contact FROM upwork_jobs j JOIN upwork_job_users u ON u."jobId" = j.id WHERE u."userId" = ${userId}::uuid AND NOT ${restricted}::boolean
+    ), emails AS (
+      SELECT lower(info ->> 'email') AS email FROM contacts
+      UNION SELECT lower(info ->> 'companyEmail') FROM contacts
+      UNION SELECT lower(e.value) FROM contacts, jsonb_array_elements_text(CASE WHEN jsonb_typeof(info -> 'emails') = 'array' THEN info -> 'emails' ELSE '[]'::jsonb END) AS e(value)
+    )
+    SELECT m.email, max(m.at) AS at FROM upwork_mail_marks m JOIN emails ON emails.email = m.email
+    WHERE m.kind = 'bounced' AND m."userId" <> ${userId}::uuid AND NOT (m.via = 'betam' AND m.snippet ILIKE '%has been blocked%')
+    GROUP BY m.email LIMIT 5000`;
+  const mine = new Set(own.filter((mark) => mark.kind === 'bounced').map((mark) => mark.email));
+  return [
+    ...own,
+    ...others
+      .filter((one) => !mine.has(one.email))
+      .map((one): MailMarkView => ({ id: `other:${one.email}`, email: one.email, kind: 'bounced', name: null, mailbox: '', jobUserId: null, subject: '', snippet: '', via: '', at: one.at.toISOString(), byOther: true })),
+  ];
+}
+
 /** A wrong mark removed by the user (an unsubscribe's "No more emails" is undone on My profile → Mail). */
 export async function removeMark(userId: string, id: string): Promise<void> {
   await prisma.upworkMailMark.deleteMany({ where: { id, userId } });
 }
 
-/** The addresses never to email because they bounced. */
-export async function bouncedEmails(userId: string): Promise<string[]> {
-  const rows = await prisma.upworkMailMark.findMany({ where: { userId, kind: 'bounced' }, select: { email: true }, distinct: ['email'], take: 5000 });
-  return rows.map((row) => row.email);
-}
-
 async function addMark(userId: string, item: InboxItem, via: string, mark: { email: string; kind: MarkKind; name: string | null; jobUserId: string | null }): Promise<boolean> {
   const key = item.key.slice(0, 500);
-  const done = await prisma.upworkMailMark.findUnique({ where: { userId_key_email: { userId, key, email: mark.email } }, select: { id: true } });
-  if (done) return false;
-  await prisma.upworkMailMark.create({
+  // The same email read twice, or the link pressed twice at once: one mark.
+  const { count } = await prisma.upworkMailMark.createMany({
+    skipDuplicates: true,
     data: {
       userId,
       key,
@@ -253,11 +288,51 @@ async function addMark(userId: string, item: InboxItem, via: string, mark: { ema
       at: item.at ?? new Date(),
     },
   });
-  return true;
+  return count > 0;
 }
 
 async function bell(userId: string, title: string, message: string, link: string): Promise<void> {
   await prisma.notification.create({ data: { recipientId: userId, title: title.slice(0, 200), message: message.slice(0, 1000), link } }).catch(() => undefined);
+}
+
+/**
+ * Someone unsubscribed: the whole person (user, 2026-12-21), every email of theirs on "No more emails" and marked, so
+ * the cards show it and no romva user emails them again (mail-ban.ts). Null: this email was read before.
+ */
+async function unsubscribePerson(userId: string, item: InboxItem, via: string, email: string, sent: Sent[]): Promise<{ name: string | null; emails: string[]; job: JobOf | null } | null> {
+  const jobs = await jobsOf([...new Set(sent.map((one) => one.jobUserId).filter((id): id is string => Boolean(id)))]);
+  const person = await personEmails(userId, email, jobs);
+  if (!(await addMark(userId, item, via, { email, kind: 'unsubscribed', name: person.name, jobUserId: jobAnswered(item, sent) }))) return null;
+  const blocked = (await mailSettings(userId)).noMoreEmails;
+  for (const one of person.emails) {
+    if (one !== email) await addMark(userId, item, via, { email: one, kind: 'unsubscribed', name: person.name, jobUserId: null });
+    if (!blocked.includes(one)) await markNoMoreEmails(userId, one, true);
+  }
+  return { ...person, job: jobs[0] ?? null };
+}
+
+/**
+ * The one-click unsubscribe link (mail-inbox.ts) was pressed in an email to `to`: who of them pressed it is not
+ * known, so all of them (user, 2026-12-23: a ban, not only a bell). The user's own mailboxes are left out (a test).
+ */
+export async function unsubscribeByLink(userId: string, mailbox: string, to: string): Promise<string[]> {
+  const emails = [...new Set(to.split(/[,;]/).map((one) => one.trim().toLowerCase()).filter((one) => one.includes('@')))];
+  const own = await prisma.upworkMailbox.findMany({ where: { userId }, select: { address: true } });
+  const emailed = await emailedBy(userId);
+  const gone: string[] = [];
+  let job: JobOf | null = null;
+  for (const email of emails.filter((one) => !own.some((box) => box.address.toLowerCase() === one))) {
+    const item: InboxItem = { mailbox, key: `link:${email}`, fromName: null, fromEmail: email, subject: '', snippet: 'Pressed Unsubscribe in the email.', at: null };
+    const person = await unsubscribePerson(userId, item, 'link', email, emailed.get(email) ?? []);
+    if (!person) continue;
+    gone.push(...person.emails);
+    job ??= person.job;
+  }
+  const all = [...new Set(gone)];
+  if (all.length) {
+    await bell(userId, `Unsubscribed: ${all.join(', ')}`, `${emails.join(', ')} pressed Unsubscribe in an email from ${mailbox}. No romva user will email ${all.join(', ')} again.`, job ? `/upwork/jobs/${job.id}/proposal` : '/upwork/profile/mail');
+  }
+  return all;
 }
 
 /** The job's auto follow-up stops, with why (only one still waiting). */
@@ -316,19 +391,13 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
       const jobIds = [...new Set(sent.map((one) => one.jobUserId).filter((id): id is string => Boolean(id)))];
       const jobs = await jobsOf(jobIds);
       if (isUnsubscribe(item)) {
-        const person = await personEmails(userId, item.fromEmail, jobs);
-        if (!(await addMark(userId, item, via, { email: item.fromEmail, kind: 'unsubscribed', name: person.name, jobUserId: jobAnswered(item, sent) }))) continue;
-        // The whole person (user, 2026-12-21): every email of theirs, and a mark on each so the cards show it.
-        const blocked = (await mailSettings(userId)).noMoreEmails;
-        for (const email of person.emails) {
-          if (!blocked.includes(email)) await markNoMoreEmails(userId, email, true);
-          if (email !== item.fromEmail) await addMark(userId, item, via, { email, kind: 'unsubscribed', name: person.name, jobUserId: null });
-        }
+        const person = await unsubscribePerson(userId, item, via, item.fromEmail, sent);
+        if (!person) continue;
         out.unsubscribed.push(...person.emails);
         await bell(
           userId,
           `Unsubscribed: ${person.name ?? item.fromEmail}`,
-          `${item.fromEmail} wrote “${newPart(item.snippet).slice(0, 160)}”. romva won't email ${person.emails.join(', ')} again (No more emails on My profile → Mail).`,
+          `${item.fromEmail} wrote “${newPart(item.snippet).slice(0, 160)}”. No romva user will email ${person.emails.join(', ')} again (No more emails on My profile → Mail).`,
           jobs[0] ? `/upwork/jobs/${jobs[0].id}/proposal` : '/upwork/profile/mail',
         );
         continue;
@@ -341,7 +410,7 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
       out.replied.push(item.fromEmail);
       if (job) {
         await stopAutoFollow(job.id, `${name ?? item.fromEmail} replied.`);
-        await setStatus(job.id, 'REPLY');
+        await setStatus(job.id, 'REPLY', ['WARM']); // a Warm job stays Warm
       }
       await bell(
         userId,

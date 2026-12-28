@@ -7,6 +7,7 @@
  */
 import { jsonIn } from '../ai/web-search/index.js';
 import { isFamous, isFamousHost, goodEmail, goodPhone, linkedinUrl, MAX_EACH, plainSentence } from './contact-text.js';
+import { withoutClientsReviews } from './reviews.js';
 
 /** What a question says about the job. The user's own notes only in a Find people they started (`notes`). */
 export interface JobFacts {
@@ -16,6 +17,8 @@ export interface JobFacts {
   city: string | null;
   country: string | null;
   company: string | null;
+  /** Companies the user removed on the Client card: not the client's. */
+  notCompany?: string[];
   website: string | null;
   industry: string | null;
   companySize: string | null;
@@ -35,7 +38,16 @@ export interface JobFacts {
   reviews?: string | null;
   /** The user's own notes on the job (the Notes box): only when they start Find people themselves. */
   notes?: string | null;
+  /**
+   * Find people clicked on romva (12-23, the user: "every case of click… search again, one by one"): the search starts
+   * from the job's own words and place, and checks the name and company known so far.
+   */
+  fresh?: boolean;
+  /** Of the name, company and website above, those a program read or an AI found: they may be wrong ("IC"). */
+  unchecked?: Unchecked[];
 }
+
+export type Unchecked = 'name' | 'company' | 'website';
 
 /** What betaU read on the job page for the question only (not kept): the client's box and their reviews. */
 export interface QuickFindContext {
@@ -56,12 +68,19 @@ const DESCRIPTION_CHARS = 4_000;
 
 /** Enough of the reviews for the names in them; the client's box is short. */
 const REVIEWS_CHARS = 6_000;
+/** The freelancers' reviews of the client only: the client's own of their freelancers say nothing of who they are. */
+const reviewsOf = (job: { reviews?: string | null }) => withoutClientsReviews(job.reviews?.trim() ?? '').slice(0, REVIEWS_CHARS);
 const NOTES_CHARS = 3_000;
 
 /** The user's own notes on the job, sent with a Find people they started: what they found by hand. */
 const NOTES_RULE =
   'Start from "my_notes" in the job data: what I (the person asking) found about this client by hand, such as a name, a company, a website, a LinkedIn link or a city. Trust them as strong clues and follow every name and link in them first; still check each person on the web, and fill in what the notes leave out.';
 const ABOUT_CHARS = 1_500;
+
+/** The company the user removed on the Client card (2026-12-23): the search looks for another one. */
+const NOT_COMPANY_RULE =
+  '"not_the_company" in the client data: I checked these, they are NOT the client’s company. Never answer with them or with people found only because they work there; look for the right company or person instead.';
+const notCompanyRule = (job: JobFacts) => (job.notCompany?.length ? [NOT_COMPANY_RULE] : []);
 
 const has = (value: unknown) => value !== null && value !== undefined && value !== '';
 
@@ -70,7 +89,9 @@ const clientOf = (job: JobFacts) => ({
   city: job.city ?? '',
   country: job.country ?? '',
   company: job.company ?? '',
+  ...(job.notCompany?.length ? { not_the_company: job.notCompany } : {}),
   website: job.website ?? '',
+  ...(job.fresh && job.unchecked?.length ? { not_checked: job.unchecked } : {}),
   industry: job.industry ?? '',
   company_size: job.companySize ?? '',
   on_upwork_since: job.memberSince ?? '',
@@ -176,17 +197,48 @@ function startFrom(job: JobFacts): string[] {
   ];
 }
 
+/** A clicked Find people: every clue of the job in turn, the job's own words before what a program read from them. */
+function oneByOne(job: JobFacts): string[] {
+  const unchecked = job.unchecked ?? [];
+  return [
+    'Search from the beginning, one clue at a time, in this order. When a clue gives nothing, go on to the next one; do not stop at the first try.',
+    'a) "client_reviews" (when there are any): freelancers write there about this client. Take every person and every company they name as the client ("Working with Anna at Acme was great"). The freelancers’ own names are not the client.',
+    'b) "description": a company, brand, app, product or domain name, a signature, and what the business does and for whom. Search each name in quotes, and one or two unusual sentences of the description in quotes (the same post on the company’s own site or another job board names the company).',
+    `c) The place: search each name and business found in a) and b) again with the client’s ${job.city && job.country ? 'city and with their country' : job.city ? 'city' : job.country ? 'country' : 'place, when a clue tells it'}, then the kind of business with that place and "owner", "founder" or "CEO".`,
+    ...(unchecked.length
+      ? [
+          `d) Only then ${unchecked.map((one) => `"${one}"`).join(' and ')} in the client data ("not_checked"): a program read ${unchecked.length > 1 ? 'them' : 'it'} from the page, or an earlier search found ${unchecked.length > 1 ? 'them' : 'it'}, and it is often wrong (a short form, a product, a freelancer’s name). It is a clue, not a fact: check it against a), b) and c).`,
+        ]
+      : []),
+  ];
+}
+
+/** Where a clicked Find people starts: a company nobody checked is not "known". */
+const startFresh = (job: JobFacts): string[] => {
+  const no = (one: Unchecked) => job.unchecked?.includes(one);
+  const known = { ...job, company: no('company') ? null : job.company, website: no('website') ? null : job.website };
+  // With a company or website still to check, the "NO company and NO website" case would contradict the data.
+  const open = !known.company && !known.website && Boolean(job.company || job.website);
+  return [...oneByOne(job), ...(open ? (isPersonalAccount(job) ? [PERSONAL_ACCOUNT] : []) : startFrom(known))];
+};
+
+const CHECK_RULES = [
+  '"name_check" and "company_check": whether "name" and "company" in the client data are the client’s: "right", "wrong" or "unknown" (also when they are empty). "wrong" only when the reviews, the description or a web page shows another one: then give the right one in "poster_name" or "company"."name".',
+  '"poster_name": the client’s own person, as the freelancers’ reviews or the description name them; never a freelancer who worked for them.',
+];
+
 /**
  * Find people: who the client is (their company and website, from the job's text
  * and the web), and the job's poster and the owner, CEO or co-founder of their
  * company, each with their role at the company, LinkedIn, email and phone when a
  * public page shows them. A written prompt (what to do, step by step, by what the
  * job gives to start from), with the job as JSON data and the answer's JSON shape.
- * The quick find (light) and "Find people" (deep) ask the same question.
+ * The quick find (light) and "Find people" (deep) ask the same question; a clicked one (`fresh`) goes through
+ * the job's clues one by one and checks the name and company known so far.
  */
 export function linkedinQuestion(job: JobFacts): string {
   const about = job.about?.trim().slice(0, ABOUT_CHARS) ?? '';
-  const reviews = job.reviews?.trim().slice(0, REVIEWS_CHARS) ?? '';
+  const reviews = reviewsOf(job);
   const notes = job.notes?.trim().slice(0, NOTES_CHARS) ?? '';
   const data = {
     task: 'find_people',
@@ -207,6 +259,7 @@ export function linkedinQuestion(job: JobFacts): string {
     poster_name: '',
     client_city: '',
     client_country: '',
+    ...(job.fresh ? { name_check: 'unknown', company_check: 'unknown' } : {}),
     company: { name: '', website: '', linkedin: DETAIL, email: DETAIL, phone: DETAIL, more_emails: [DETAIL], more_phones: [DETAIL] },
     people: [
       {
@@ -238,7 +291,8 @@ export function linkedinQuestion(job: JobFacts): string {
     '',
     'WHERE TO START',
     ...(notes ? [NOTES_RULE] : []),
-    ...startFrom(job),
+    ...notCompanyRule(job),
+    ...(job.fresh ? startFresh(job) : startFrom(job)),
     '',
     'STEPS (do every step before you answer)',
     '1. Read the job data for clues: names in the reviews (each review is a freelancer writing about this client: "Working with Anna was great", "Thanks Mike"), a signature in the description, company, brand, product, app, shop or domain names, links, email addresses, the industry, the city and country, and what the business does. The client’s numbers (money spent, hires, company size) tell how big the business is.',
@@ -256,6 +310,7 @@ export function linkedinQuestion(job: JobFacts): string {
     '- "role": "poster" (posted this job), "ceo", "founder", "cofounder", "owner" or "other". The same person once, with all they are (a poster who is also the CEO: role "poster", title "CEO").',
     ...PERSON_RULES.map((rule) => `- ${rule}`),
     '- "poster_name", "client_city", "client_country": as the job data, the reviews or the web give them; empty when you do not know them.',
+    ...(job.fresh ? CHECK_RULES.map((rule) => `- ${rule}`) : []),
     '- "company"."name": the business’s real name, as its website, LinkedIn page or the job data names it. Never the job’s title or a part of it, the product or project being built, or "Individual" (Upwork’s word for a client without a company). Never a famous company, tool or platform the job works with (Unity, Shopify, Google…): it is not the client, and neither are its website, its founder or its CEO. Empty when you did not find the company.',
     '- Under "company": the client’s own company, website, LinkedIn page, email and phone, each with the page it was found on. More than one email or phone: the main one in "email" / "phone", the rest in "more_emails" / "more_phones" (up to 4 each).',
     '- Up to 5 people, the most likely first. When nobody fits, "people": [].',
@@ -286,7 +341,7 @@ export const onlyNameAndPlace = (job: JobFacts, person: PersonFacts | null) =>
  */
 export function contactQuestion(job: JobFacts, person: PersonFacts | null): string {
   const about = job.about?.trim().slice(0, ABOUT_CHARS) ?? '';
-  const reviews = job.reviews?.trim().slice(0, REVIEWS_CHARS) ?? '';
+  const reviews = reviewsOf(job);
   const stats = statsOf(job);
   const hard = onlyNameAndPlace(job, person);
   const who = person ? 'this person' : 'the client';
@@ -310,6 +365,7 @@ export function contactQuestion(job: JobFacts, person: PersonFacts | null): stri
           : 'Find public contact details of the client who posted this Upwork job, or of the owner, CEO or co-founder of the client’s company: email, phone and LinkedIn, and the company’s own email, phone and LinkedIn page.',
         'The client HIRES on Upwork: a business person (an owner, founder, CEO, manager, agent or entrepreneur), not a developer. Read the job description, "about_the_client" and "client_reviews" for clues: names, a company, brand, app or domain name, the industry, and what the business does.',
         ...(isPersonalAccount(job) ? [PERSONAL_ACCOUNT] : []),
+        ...notCompanyRule(job),
         ...(hard
           ? [
               `Only a name and a place are known (no company, no website, no LinkedIn). Do not give up early: from the job description, work out what kind of business ${who} runs, then search for the most likely BUSINESS person with that name in that city and country whose work fits the job: "<name> <city> <kind of business> site:linkedin.com/in", "<name> <city> owner", "<name> <country> <industry>". Also look for the job itself on other sites (job boards that copy Upwork jobs) for more clues.`,
@@ -436,6 +492,9 @@ export interface FoundClient {
   posterName?: string | null;
   city?: string | null;
   country?: string | null;
+  /** A clicked Find people: the name / company the job had is not the client's; the right one is in `posterName` / `company`. */
+  nameWrong?: boolean;
+  companyWrong?: boolean;
   company: string | null;
   website: string | null;
   companyLinkedin: string | null;
@@ -461,6 +520,8 @@ const atClientOf = (value: unknown): 'yes' | 'no' | null => {
   const said = String(value ?? '').trim().toLowerCase();
   return said === 'yes' || said === 'true' ? 'yes' : said === 'no' || said === 'false' ? 'no' : null;
 };
+
+const isWrong = (value: unknown) => String(value ?? '').trim().toLowerCase() === 'wrong';
 
 /** The name as given, else its first and last name ("first_name", "last_name"). */
 const nameOf = (row: Json): string | null =>
@@ -559,6 +620,8 @@ export function parseLinkedinAnswer(answer: string): PeopleAnswer | null {
       posterName: text(json['poster_name'], 50),
       city: text(json['client_city'], 100),
       country: text(json['client_country'], 100),
+      nameWrong: isWrong(json['name_check']),
+      companyWrong: isWrong(json['company_check']),
       company: famous ? null : text(company['name'], 150),
       website: famous ? null : siteOf(company['website']),
       companyLinkedin: famous ? null : companyLinkedin(),

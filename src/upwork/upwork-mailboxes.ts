@@ -25,6 +25,7 @@ import { microsoftApp, safeOrigin } from '../mail/mail.service.js';
 import { signState, type OAuthState } from '../mail/oauth-state.js';
 import { checkDomain, newMessageId, sentLastDay, unsubscribeHeaders, warmupOf, type DomainCheck, type ReplyTo } from './mail-inbox.js';
 import { connectedIn } from './betam.js';
+import { refuseBanned } from './mail-ban.js';
 import { BROWSER_NAMES, startMailTask, type BrowserProvider, type MailTaskView } from './upwork-mail-tasks.js';
 
 /** The app-password services romva knows the server of. */
@@ -72,8 +73,8 @@ export interface MailboxView {
   gap: { minutes: number; random: boolean };
   /** The auto follow-up of the proposals sent from this mailbox (2026-12-21). */
   autoFollow: boolean;
-  /** PLAN.md §7: emails waiting for the gap, and when the next one goes. */
-  queue: { waiting: number; next: string | null };
+  /** PLAN.md §7: emails waiting for the gap, when the next one goes, and when the last one does (booked until then). */
+  queue: { waiting: number; next: string | null; until: string | null };
   /** PLAN.md §9: an app-password mailbox's Inbox, read by the server (IMAP): when, and why not (null: not yet). */
   inbox?: { checkedAt: string | null; error: string | null };
 }
@@ -104,7 +105,7 @@ export interface OutgoingMail {
   threadId?: string | null;
   /** List-Unsubscribe and List-Unsubscribe-Post (PLAN.md §6: one click). */
   headers?: Record<string, string>;
-  /** A mailbox draft's files (PLAN.md §12). */
+  /** A mailbox draft's files (PLAN.md §12), or the proposal's CV (2026-12-23). */
   attachments?: MailAttachment[];
 }
 
@@ -195,7 +196,7 @@ const viewOf = (row: MailboxRow): MailboxView => ({
   warmup: null,
   gap: { minutes: row.sendGapMinutes, random: row.sendGapRandom },
   autoFollow: row.autoFollow,
-  queue: { waiting: 0, next: null },
+  queue: { waiting: 0, next: null, until: null },
 });
 
 const EMAIL = /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;]+$/;
@@ -250,7 +251,7 @@ export async function listMailboxes(userId: string): Promise<MailboxView[]> {
   if (!rows.length) return [];
   const [settings, waiting] = await Promise.all([
     rows.some((row) => row.warmupFrom) ? prisma.upworkUserSettings.findUnique({ where: { userId }, select: { mailDailyLimit: true } }) : null,
-    prisma.upworkMailQueue.groupBy({ by: ['mailboxId'], where: { userId, status: { in: ['waiting', 'sending'] } }, _count: { _all: true }, _min: { sendAfter: true } }),
+    prisma.upworkMailQueue.groupBy({ by: ['mailboxId'], where: { userId, status: { in: ['waiting', 'sending'] } }, _count: { _all: true }, _min: { sendAfter: true }, _max: { sendAfter: true } }),
   ]);
   const limit = settings?.mailDailyLimit ?? 50;
   const where = rows.some((row) => row.kind === 'browser') ? await connectedIn(userId) : new Map<string, Array<{ name: string; seenAt: string }>>();
@@ -261,7 +262,7 @@ export async function listMailboxes(userId: string): Promise<MailboxView[]> {
       return {
         ...viewOf(row),
         warmup: warm ? { ...warm, sent: (await sentLastDay(row.id)).length } : null,
-        queue: { waiting: queue?._count._all ?? 0, next: queue?._min.sendAfter?.toISOString() ?? null },
+        queue: { waiting: queue?._count._all ?? 0, next: queue?._min.sendAfter?.toISOString() ?? null, until: queue?._max.sendAfter?.toISOString() ?? null },
         ...(row.kind === 'browser' ? { connected: where.get(row.address) ?? [] } : {}),
         ...(row.kind === 'smtp' ? { inbox: { checkedAt: row.inboxCheckedAt?.toISOString() ?? null, error: row.inboxError } } : {}),
       };
@@ -580,16 +581,18 @@ export async function finishGoogleConnect(state: OAuthState, query: Record<strin
 
 /**
  * Sends one email from the user's mailbox; the mailbox notes when, or why it failed. `unsubscribe`: a
- * List-Unsubscribe header to the mailbox itself (the US cold-email style; Graph cannot set it).
+ * List-Unsubscribe header to the mailbox itself (the US cold-email style; Graph cannot set it). Never to an address
+ * that bounced or unsubscribed (`anyway`: a reply by hand to someone who unsubscribed).
  */
 export async function sendFrom(
   userId: string,
   mailboxId: string,
-  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text' | 'attachments'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null },
+  mail: Pick<OutgoingMail, 'to' | 'subject' | 'html' | 'text' | 'attachments'> & { fromName: string | null; unsubscribe?: boolean; reply?: ReplyTo | null; anyway?: boolean },
 ): Promise<{ messageId: string | null; threadId: string | null; from: string; mailboxId: string }> {
   const row = await ownMailbox(userId, mailboxId);
   if (row.kind === 'browser') throw new BadRequestError(`${row.address} sends through betaU in your browser, not from romva.`);
-  const { fromName, unsubscribe, reply, ...rest } = mail;
+  const { fromName, unsubscribe, reply, anyway, ...rest } = mail;
+  await refuseBanned(userId, mail.to, { anyway });
   const outgoing: OutgoingMail = {
     ...rest,
     from: { name: fromName ?? row.fromName, address: row.address },

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptSecret } from '../src/crypto/secret-box.js';
 import { BadGatewayError } from '../src/http/errors.js';
 import { prisma } from '../src/prisma.js';
+import type { Prisma } from '../src/generated/prisma/client.js';
 import { providers } from '../src/ai/web-search/index.js';
 import { EMPTY_CONTACT, companyByDomain, companyInTitle, goodEmail, goodPhone, isSharedHost, linkedinUrl, linkText, ownWebsite, plainSentence, readPage, realCompany, splitTitle, withoutFamous } from '../src/upwork/contact-text.js';
 import { addPeople, peopleOf } from '../src/upwork/people.js';
@@ -357,6 +358,32 @@ describe('Find contact info', () => {
     };
     const contact = await find(await addJob(), { service: 'icypeas' });
     expect(contact.info).toMatchObject({ name: 'Jane Doe', linkedin: 'https://www.linkedin.com/in/janedoe', email: 'jane@appsbuiltwithai.com', sources: ['Icypeas'] });
+  });
+
+  it('one man on three cards (12-23): "Said", "Arislanov" and "Saidakhmad Arislanov" on said-arislanov-… are one; Merge does the rest by hand', async () => {
+    const linkedin = 'https://www.linkedin.com/in/said-arislanov-65758bba';
+    const none = { status: 'none', message: null, at: null, by: null, info: null };
+    const on = (email: string) => ({ ...none, status: 'found', info: { ...EMPTY_CONTACT, linkedin, email, emails: [email] } }) as unknown as Prisma.InputJsonObject;
+    const poster = (cid: string, name: string, contact: Prisma.InputJsonObject = none, extra = {}) => ({ id: cid, name, role: 'poster', match: 'strong', reason: 'r', foundBy: 'Job page', addedAt: new Date().toISOString(), contact, ...extra });
+    const three = [poster('a', 'Arislanov', on('said@asosystems.com')), poster('b', 'Said'), poster('c', 'Saidakhmad Arislanov', on('stars3@asosystems.com'), { title: 'Founder' })];
+    for (const order of [three, [...three].reverse(), [three[1], three[2], three[0]]]) {
+      const people = peopleOf(structuredClone(order));
+      expect(people.map((p) => p.name)).toEqual(['Saidakhmad Arislanov']);
+      expect(people[0]!.contact.info!.emails).toEqual(expect.arrayContaining(['said@asosystems.com', 'stars3@asosystems.com']));
+    }
+    expect(peopleOf(structuredClone(three.slice(0, 2))).map((p) => p.name)).toEqual(['Said Arislanov']);
+    // Another first name on that LinkedIn is someone else.
+    expect(peopleOf([poster('a', 'Said Arislanov', on('said@asosystems.com')), poster('b', 'Olga')])).toHaveLength(2);
+
+    const id = await addJob({ clientName: 'Mike' });
+    const jobId = await jobOf(id);
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { people: [poster('m', 'Mike'), poster('w', 'Xin Wang', { ...none, status: 'found', info: { ...EMPTY_CONTACT, email: 'xin@wang.example', emails: ['xin@wang.example'] } as unknown as Prisma.InputJsonObject })] } });
+    await user.agent.post(`/api/upwork/jobs/${id}/people/m/merge`).send({ withId: 'nobody' }).expect(404);
+    const merged = (await user.agent.post(`/api/upwork/jobs/${id}/people/m/merge`).send({ withId: 'w' }).expect(200)).body.people;
+    expect(merged).toMatchObject([{ id: 'm', name: 'Xin Wang', aka: ['Mike'], contact: { info: { email: 'xin@wang.example' } } }]);
+    // Found under the old name again: still that card.
+    const again = peopleOf([...merged, poster('x', 'Mike')]);
+    expect(again.map((p) => p.name)).toEqual(['Xin Wang']);
   });
 
   it('Icypeas with only a LinkedIn: reads it, then asks for the email at the employer’s website it names', async () => {
@@ -728,6 +755,76 @@ describe('Find contact info', () => {
     expect(sent['app.icypeas.com/api/email-search']).toEqual({ firstname: 'Jason', lastname: 'Coleman', domainOrCompany: 'nwacpr.com' });
     expect(contact.info).toMatchObject({ email: 'jason@nwacpr.com', sources: ['Prospeo', 'Icypeas'] });
     expect(contact.message).toContain('Then Icypeas: Icypeas');
+  });
+
+  it('Icypeas out of credits (a 200 with success: false) goes on with the next key too (2026-12-23)', async () => {
+    const a = await giveKey(user.id, 'icypeas', 'icypeas-key-AAAA');
+    const b = await prisma.userServiceKey.create({ data: { userId: user.id, service: 'icypeas', keyEncrypted: encryptSecret('icypeas-key-BBBB'), last4: 'BBBB', position: 1 } });
+    const id = await addJob();
+    await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Jane Doe' }).expect(200);
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) => {
+      const path = new URL(input).pathname;
+      if (path === '/api/email-search') {
+        const empty = (init.headers as Record<string, string>)['authorization']!.endsWith('AAAA');
+        return new Response(JSON.stringify(empty ? { success: false, error: 'insufficient_credits' } : { success: true, item: { _id: 'x1' } }));
+      }
+      if (path === '/api/bulk-single-searchs/read') return new Response(JSON.stringify({ items: [{ status: 'DEBITED', results: { emails: [{ email: 'jane@appsbuiltwithai.com', certainty: 'ultra_sure' }] } }] }));
+      return new Response('{}', { status: 404 });
+    });
+    const contact = await find(id, { service: 'icypeas' });
+    expect(contact).toMatchObject({ status: 'found', info: { email: 'jane@appsbuiltwithai.com' } });
+    expect(contact.message).toContain('Icypeas key ····AAAA failed, so key ····BBBB was used.');
+    const keys = await prisma.userServiceKey.findMany({ where: { userId: user.id, service: 'icypeas' }, orderBy: { position: 'asc' } });
+    expect(keys.map((k) => k.id)).toEqual([b.id, a.id]);
+  });
+
+  describe('ContactOut (2026-12-23)', () => {
+    const CO = 'api.contactout.com/v1/people';
+    const LI = 'https://www.linkedin.com/in/robin-neuss';
+
+    it('by the LinkedIn: the checked work email first, every one kept; no credits goes on with the next key', async () => {
+      await giveKey(user.id, 'contactout', 'contactout-key-AAAA');
+      await prisma.userServiceKey.create({ data: { userId: user.id, service: 'contactout', keyEncrypted: encryptSecret('contactout-key-BBBB'), last4: 'BBBB', position: 1 } });
+      const id = await addJob({ clientCompany: 'Wow House Studio', description: 'Fix the site.' });
+      await user.agent.put(`/api/upwork/jobs/${id}/contact`).send({ name: 'Robin Neuss', linkedin: LI }).expect(200);
+      const asked: string[] = [];
+      vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) => {
+        const url = new URL(input);
+        if (url.pathname !== '/v1/people/linkedin') return new Response('{}', { status: 404 });
+        const key = (init.headers as Record<string, string>)['token']!.slice(-4);
+        asked.push(`${key} ${url.searchParams.get('include_phone')}`);
+        if (key === 'AAAA') return new Response(JSON.stringify({ status_code: 403, message: "You're out of credits, please email your sales manager" }), { status: 403 });
+        return new Response(JSON.stringify({ status_code: 200, profile: {
+          url: LI, email: ['robin@gmail.com', 'info@wowhouse.studio', 'robin@wowhouse.studio'], work_email: ['info@wowhouse.studio', 'robin@wowhouse.studio'],
+          work_email_status: { 'info@wowhouse.studio': 'Unverified', 'robin@wowhouse.studio': 'Verified' }, personal_email: ['robin@gmail.com'], phone: ['+15125550199'],
+        } }));
+      });
+      const contact = await find(id, { service: 'contactout', again: true });
+      // Out of credits: asked again without the phone (its own credits), then the next key.
+      expect(asked).toEqual(['AAAA true', 'AAAA false', 'BBBB true']);
+      expect(contact).toMatchObject({ status: 'found', info: { name: 'Robin Neuss', email: 'robin@wowhouse.studio', sources: expect.arrayContaining(['ContactOut']) } });
+      expect(contact.info.phone).toContain('512');
+      expect(contact.info.emails).toEqual(expect.arrayContaining(['robin@wowhouse.studio', 'robin@gmail.com']));
+      expect(contact.message).toContain('ContactOut key ····AAAA failed, so key ····BBBB was used.');
+    });
+
+    it('no LinkedIn: the full name at the company; no name: its people search, then the one picked', async () => {
+      await giveKey(user.id, 'contactout');
+      answers[`${CO}/enrich`] = { body: { status_code: 200, profile: { url: LI, full_name: 'Robin Neuss', work_email: ['robin@wowhouse.studio'], phone: [], company: { name: 'Wow House Studio' } } } };
+      const byName = await find(await addJob({ clientCompany: 'Wow House Studio', clientName: 'Robin Neuss', description: 'x' }), { service: 'contactout', again: true });
+      expect(sent[`${CO}/enrich`]).toEqual({ full_name: 'Robin Neuss', company: ['Wow House Studio'], include: ['work_email', 'personal_email', 'phone'] });
+      expect(byName.info).toMatchObject({ name: 'Robin Neuss', email: 'robin@wowhouse.studio', linkedin: LI });
+
+      answers[`${CO}/search`] = { body: { status_code: 200, profiles: { 'https://linkedin.com/in/ben-d': { full_name: 'Benjamin Desmarez', title: 'Co-Founder & CEO', company: { name: 'Kohabit' } } } } };
+      answers[`${CO}/linkedin`] = { body: { status_code: 200, profile: { email: ['ben@kohabit.ca'], work_email: ['ben@kohabit.ca'] } } };
+      const top = await find(await addJob({ clientCompany: 'Kohabit', description: 'y' }), { service: 'contactout', again: true });
+      expect(top.info).toMatchObject({ name: 'Benjamin Desmarez', email: 'ben@kohabit.ca', linkedin: 'https://www.linkedin.com/in/ben-d', sure: false });
+
+      // Not known: said, nothing found.
+      answers[`${CO}/enrich`] = { status: 404, body: { status_code: 404, message: 'Not Found' } };
+      const none = await find(await addJob({ clientCompany: 'Oakline Studio', clientName: 'Marc Roy', description: 'z' }), { service: 'contactout', again: true });
+      expect(none).toMatchObject({ status: 'not_found', message: 'ContactOut has no match for Marc Roy at Oakline Studio.' });
+    });
   });
 
   describe('SignalHire (2026-12-08)', () => {
@@ -1727,6 +1824,6 @@ describe('Find contact info', () => {
     await vi.waitFor(async () =>
       expect((await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } })).contactStatus).not.toBe('finding'),
     );
-    expect((await user.agent.get('/api/upwork/contact-services').expect(200)).body).toEqual({ website: true, hunter: false, tavily: false, prospeo: false, icypeas: false, signalhire: false });
+    expect((await user.agent.get('/api/upwork/contact-services').expect(200)).body).toEqual({ website: true, hunter: false, tavily: false, prospeo: false, icypeas: false, signalhire: false, contactout: false });
   });
 });

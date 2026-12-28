@@ -19,19 +19,23 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { AreaLevel } from '../auth/access.js';
 import { contactView, saveContact, savedContact, savePersonContact, startContact, startContactAll, type Started } from './contact.service.js';
-import { clientNames, companyByDomain, domainOf, isFamousHost, MAX_EACH, ownWebsite, realCompany, wrongCompany } from './contact-text.js';
+import { clientNames, companyByDomain, domainOf, isFamousHost, isRemoved, MAX_EACH, ownWebsite, realCompany, wrongCompany } from './contact-text.js';
+import { clientMatches, useMatch } from './client-match.js';
 import { clientRetyped, companyReread, linkJob, noteNobody } from './clients.js';
 import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast, withRules } from './client-read.js';
 import { RULES_VERSION } from './client-rules.js';
 import { afterWatchSave } from './page-check.js';
-import { linkedinView, markPerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
+import { linkedinView, markPerson, mergePerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
 import { contactInEnglish, jobWritten, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
+import { mailTaskLate } from './upwork-mail-tasks.js';
 import { isRestricted, ownFinds, restrictJob } from './activity.js';
+import { jobSearch } from './job-search.js';
 import { questionsOf } from './proposal-text.js';
-import { reviewsToCopy } from './reviews.js';
+import { copyTexts, keepReviews } from './client-reviews.js';
+import { pastJobsOfTexts } from './reviews.js';
 import { keepBeforeRemoving } from './saved-people.js';
 import type {
   FindAllContactsInput,
@@ -59,7 +63,7 @@ const isAdmin = (actor: UpworkActor) => actor.upwork === 'admin';
 export const TRASH_DAYS = 10;
 const TRASH_MS = TRASH_DAYS * 86_400_000;
 /** The Applied tab's statuses: applied to, and a reply came. */
-const APPLIED_TAB: Array<'APPLIED' | 'REPLY'> = ['APPLIED', 'REPLY'];
+const APPLIED_TAB: Array<'APPLIED' | 'REPLY' | 'WARM'> = ['APPLIED', 'REPLY', 'WARM'];
 
 /** Whose jobs a request reads: the user's own, or (admin) everyone's or one user's. */
 function scopeUserId(actor: UpworkActor, requested?: string): string | null {
@@ -120,6 +124,9 @@ type LinkRow = Prisma.UpworkJobUserGetPayload<{
     job: true;
     user: { select: { id: true; email: true; profile: { select: { firstName: true; lastName: true } } } };
     proposalSteps: { select: { step: true } };
+    mailQueue: { select: { kind: true; status: true; sendAfter: true; toEmail: true } };
+    mailTasks: { select: { kind: true; status: true; createdAt: true; takenAt: true; toAddress: true } };
+    mailSent: { select: { sentAt: true } };
   };
 }>;
 type JobRow = LinkRow['job'];
@@ -142,7 +149,7 @@ export function clientPeople(row: { clientName: string | null; clientNames: stri
  * have it too.
  */
 export function clientCompany(
-  row: { description: string; clientCompany: string | null; clientWebsite?: string | null; title?: string | null; clientHistory?: string | null },
+  row: { description: string; clientCompany: string | null; clientWebsite?: string | null; clientNotCompany?: string[]; title?: string | null; clientHistory?: string | null },
   found: { company: string | null; website: string | null; sure: boolean; mode: string } | null,
 ) {
   const typed = found?.mode === 'manual' ? found : null;
@@ -153,9 +160,11 @@ export function clientCompany(
   // 12-21: the client's own past job titles name their site too ("Website updates - theresortscollection.com").
   const given = domainOf(row.clientWebsite);
   const site = (given && !isFamousHost(given) ? given : null) || (cleared ? null : ownWebsite(row.description, own, row.title, row.clientHistory));
+  // Removed on the Client card (12-23, "First Call Racing LLC"): the found contact still names it, and showed it again.
+  const kept = (company: string | null) => (isRemoved(company, row.clientNotCompany) ? null : company);
   return {
     company:
-      typed?.company || own || (site ? companyByDomain(row.description, site) : null) || realCompany(sure?.company) || null,
+      typed?.company || kept(own) || kept(site ? companyByDomain(row.description, site) : null) || kept(realCompany(sure?.company)) || null,
     website: domainOf(typed?.website) || site || (cleared || isFamousHost(sure?.website) ? null : domainOf(sure?.website)) || null,
   };
 }
@@ -216,8 +225,6 @@ function jobView(link: LinkRow, full: boolean) {
     ...(full
       ? {
           description: row.description,
-          /** The freelancers' reviews of the client (not shown: the page copies them; never the client's own of them). */
-          reviewText: reviewsToCopy(row),
           /** The screening questions (null: betaU has not read them yet; []: none). */
           screeningQuestions: questionsOf(row.screeningQuestions),
         }
@@ -266,9 +273,13 @@ function jobView(link: LinkRow, full: boolean) {
     people: people.map(personView),
     /** The list's LinkedIn, email and phone, for the person picked (else the poster). */
     reach: { ...reach, person: english(reach.person) },
-    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'flagged' | 'skipped',
-    /** The Proposal tab's cards 2, 3 and 4 all have text (2026-12-21): shown as "Ready to bid", never stored as a status. */
+    status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'warm' | 'flagged' | 'skipped',
+    /** The Proposal tab's cards 2, 3 and 4 all have text (2026-12-21): shown as "Ready", never stored as a status. */
     readyToBid: READY_STEPS.every((step) => link.proposalSteps.some((one) => one.step === step)),
+    /** Its email on the way out (2026-12-23): shown instead of "Ready", with when it goes. */
+    outgoing: outgoingOf(link),
+    /** Its last email went out then (null: none sent from romva): shown as "Sent". */
+    emailedAt: link.mailSent[0]?.sentAt.toISOString() ?? null,
     notes: link.notes,
     source: link.source,
     /** Read by this user since (null: unread): the list shows it faded. */
@@ -308,16 +319,39 @@ async function learnJobsEnglish(
   );
 }
 
-/** The Proposal tab's cards 2, 3 and 4: all three with text = "Ready to bid" (shown only, not a status). */
+/** The Proposal tab's cards 2, 3 and 4: all three with text = "Ready" (shown only, not a status). */
 const READY_STEPS = [2, 3, 4];
 /** Only which of cards 2–4 have text (not the texts): for `readyToBid`. Kept out of `as const` (Prisma's arrays are not read-only). */
 const readyWhere: Prisma.UpworkProposalStepWhereInput = { step: { in: READY_STEPS }, NOT: [{ text: null }, { text: '' }] };
 const readySteps = { where: readyWhere, select: { step: true } } as const;
 
+/** The job's emails not sent yet: in the mailbox's queue (PLAN.md §7), or with the browser that sends them. */
+const queueWhere: Prisma.UpworkMailQueueWhereInput = { status: { in: ['waiting', 'sending'] } };
+const taskWhere: Prisma.UpworkMailTaskWhereInput = { status: { in: ['waiting', 'sending'] } };
+const outgoingQueue = { where: queueWhere, orderBy: { sendAfter: 'asc' }, take: 1, select: { kind: true, status: true, sendAfter: true, toEmail: true } } as const;
+const outgoingTasks = { where: taskWhere, orderBy: { createdAt: 'desc' }, take: 1, select: { kind: true, status: true, createdAt: true, takenAt: true, toAddress: true } } as const;
+
+const lastSent = { orderBy: { sentAt: 'desc' }, take: 1, select: { sentAt: true } } as const;
+
+/** The email going out next: `waiting` goes about `at`; `sending` is going now. A browser's email past its time is not. */
+function outgoingOf(link: Pick<LinkRow, 'mailQueue' | 'mailTasks'>) {
+  const kindOf = (kind: string) => (kind === 'followup' ? ('followup' as const) : ('proposal' as const));
+  const task = link.mailTasks[0];
+  if (task && !mailTaskLate(task)) return { kind: kindOf(task.kind), status: 'sending' as const, at: null, to: task.toAddress };
+  const row = link.mailQueue[0];
+  if (!row) return null;
+  return row.status === 'sending'
+    ? { kind: kindOf(row.kind), status: 'sending' as const, at: null, to: row.toEmail }
+    : { kind: kindOf(row.kind), status: 'waiting' as const, at: row.sendAfter.toISOString(), to: row.toEmail };
+}
+
 const include = {
   job: true,
   user: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
   proposalSteps: readySteps,
+  mailQueue: outgoingQueue,
+  mailTasks: outgoingTasks,
+  mailSent: lastSent,
 } as const;
 
 /**
@@ -440,7 +474,10 @@ async function upsertJob(input: UpworkJobInput, betaUVersion: string | null) {
   }
   if (had && rules.data.clientCompany) await companyReread(row, had.clientCompany);
   // Its client (`clients.ts`): what was found for another job of theirs comes onto this one, and the client keeps this job's facts.
-  return linkJob(row);
+  const linked = await linkJob(row);
+  // The reviews of their past jobs, both sides (betaU before 3.1.3: from the texts it sent).
+  await keepReviews(linked.clientId, job.context?.pastJobs ?? pastJobsOfTexts(data));
+  return linked;
 }
 
 /** One job of the batch: the shared job, then this user's copy (made, or brought back from the Trash). */
@@ -557,9 +594,9 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     ...(query.status ? { status: query.status.toUpperCase() as 'NEW' } : {}),
     job,
   };
-  // The Applied tab: only Applied and Reply jobs (a reply came to one applied to); the Jobs tab: all but them
+  // The Applied tab: only Applied, Reply and Warm jobs (a reply came to one applied to); the Jobs tab: all but them
   // (a status asked for wins).
-  if (!trash && query.applied === 'true') where.status = query.status === 'reply' || query.status === 'applied' ? where.status : { in: APPLIED_TAB };
+  if (!trash && query.applied === 'true') where.status = query.status === 'reply' || query.status === 'warm' || query.status === 'applied' ? where.status : { in: APPLIED_TAB };
   else if (!trash && query.applied === 'false' && !query.status) where.status = { notIn: APPLIED_TAB };
   if (query.from || query.to) {
     where.createdAt = {
@@ -568,17 +605,8 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     };
   }
   if (query.q) {
-    const q = query.q;
-    job.OR = [
-      { title: { contains: q, mode: 'insensitive' } },
-      { description: { contains: q, mode: 'insensitive' } },
-      { skills: { has: q } },
-      { clientCountry: { contains: q, mode: 'insensitive' } },
-      { clientCity: { contains: q, mode: 'insensitive' } },
-      { clientName: { contains: q, mode: 'insensitive' } },
-      { clientCompany: { contains: q, mode: 'insensitive' } },
-      { clientIndustry: { contains: q, mode: 'insensitive' } },
-    ];
+    // The job, its proposal and its emails (`job-search.ts`).
+    where.OR = await jobSearch(query.q, userId, isAdmin(actor) || !(await isRestricted(actor.id)));
   }
   // Every header sorts: its own way first (UPWORK_SORT_DIR), clicked once more the other way round.
   // A job with nothing in that column is always last; then the newest saved.
@@ -730,10 +758,15 @@ async function asSeen<T extends { userId: string; job: Parameters<typeof restric
   );
 }
 
+/** One job in full, with the two review texts its page copies (not shown): freelancer → client and client → freelancer. */
+async function fullJob(row: LinkRow) {
+  return { ...toJob(row, { full: true }), ...(await copyTexts(row.job)) };
+}
+
 export async function getJob(actor: UpworkActor, id: string) {
   const row = await findOwned(actor, id);
   await learnJobsEnglish([row]);
-  return toJob(row, { full: true });
+  return fullJob(row);
 }
 
 export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpworkJobInput) {
@@ -751,7 +784,7 @@ export async function updateJob(actor: UpworkActor, id: string, input: UpdateUpw
   });
   publish([{ kind: 'updated', id: row.id, userId: row.userId }]);
   await learnJobsEnglish([row]);
-  return toJob(row, { full: true });
+  return fullJob(row);
 }
 
 /** The job after a search started: `task` is a question for the AI in a new tab, for the page to hand betaU. */
@@ -779,10 +812,10 @@ export async function stopJobSearch(actor: UpworkActor, id: string, input: { kin
   return getJob(actor, id);
 }
 
-/** Starts Find LinkedIn with the user's AI. */
+/** Starts Find people with the user's AI. Every click searches anew (12-23), also a client known from another job. */
 export async function findJobLinkedin(actor: UpworkActor, id: string, input: FindLinkedinInput) {
   const link = await findOwned(actor, id);
-  return started(actor, id, await startLinkedin(actor.id, link.jobId, input));
+  return started(actor, id, await startLinkedin(actor.id, link.jobId, { ...input, again: true }));
 }
 
 export async function saveJobContact(actor: UpworkActor, id: string, input: SaveContactInput) {
@@ -814,7 +847,8 @@ export async function setClientPerson(actor: UpworkActor, id: string, name: stri
  * The Client card corrected by hand (2026-12-21, the user: company "iPhone" read from "an app for iPhone and
  * Android"): name, company, website, city, country as typed; an empty one is emptied. Shared, like the job.
  * A later save by betaU never writes over them (`FILLED_ONCE`): an emptied company is kept as "Individual"
- * (no company) so it is not filled again. A contact typed by hand takes the new company and website too.
+ * (no company) and its name in `clientNotCompany`, so no save, search or found contact brings it back (12-23).
+ * A contact typed by hand takes the new company and website too.
  */
 export async function saveJobClient(actor: UpworkActor, id: string, input: ClientInfoInput) {
   const link = await findOwned(actor, id);
@@ -827,10 +861,15 @@ export async function saveJobClient(actor: UpworkActor, id: string, input: Clien
     data.clientName = names[0] ?? null;
     data.clientNames = names;
   }
-  const company = input.company ?? (realCompany(before.clientCompany, before.title) ? 'Individual' : before.clientCompany);
+  const had = clientCompany(before, contactView(before).info);
+  const removed = input.company
+    ? before.clientNotCompany.filter((one) => !isRemoved(input.company, [one]))
+    : [...new Set([...before.clientNotCompany, ...[had.company, realCompany(before.clientCompany, before.title)].filter((one): one is string => Boolean(one))])];
+  if (removed.length !== before.clientNotCompany.length) data.clientNotCompany = removed;
+  const company = input.company ?? (removed.length > 0 ? 'Individual' : before.clientCompany);
   if (company !== before.clientCompany) data.clientCompany = company;
   const website = input.website ? domainOf(input.website) : '';
-  if (website !== clientCompany(before, contactView(before).info).website) data.clientWebsite = website;
+  if (website !== had.website) data.clientWebsite = website;
   if (input.city !== before.clientCity) data.clientCity = input.city;
   if (input.country !== before.clientCountry) data.clientCountry = input.country;
   const typed = savedContact(before.contact);
@@ -841,6 +880,24 @@ export async function saveJobClient(actor: UpworkActor, id: string, input: Clien
   await prisma.upworkJob.update({ where: { id: link.jobId }, data });
   await clientRetyped(before, link.jobId);
   await jobWritten(link.jobId);
+  return getJob(actor, id);
+}
+
+/** "Find same client" (`client-match.ts`): the saved clients that may be this job's, for the user to pick from. No AI. */
+export async function findJobClientMatches(actor: UpworkActor, id: string) {
+  const link = await findOwned(actor, id);
+  return clientMatches(actor.id, link.jobId);
+}
+
+export async function useJobClientMatch(actor: UpworkActor, id: string, input: { matchId: string; personIds: string[] }) {
+  const link = await findOwned(actor, id);
+  await useMatch(actor.id, link.jobId, input.matchId, input.personIds);
+  return getJob(actor, id);
+}
+
+export async function mergeJobPerson(actor: UpworkActor, id: string, personId: string, withId: string) {
+  const link = await findOwned(actor, id);
+  await mergePerson(link.jobId, personId, withId);
   return getJob(actor, id);
 }
 
@@ -1021,7 +1078,7 @@ export async function dashboard(actor: UpworkActor, query: UpworkDashboardQuery)
       WHERE ${scope} AND j."experienceLevel" IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 5`,
   ]);
   const named = (rows: Array<{ name: string; count: bigint }>) => rows.map((row) => ({ name: row.name, count: num(row.count) }));
-  const statusCounts = { new: 0, saved: 0, applied: 0, reply: 0, flagged: 0, skipped: 0 };
+  const statusCounts = { new: 0, saved: 0, applied: 0, reply: 0, warm: 0, flagged: 0, skipped: 0 };
   for (const row of statuses) statusCounts[row.name as keyof typeof statusCounts] = num(row.count);
 
   let perUser: Array<{ id: string; email: string; name: string; total: number; last7: number; today: number }> | undefined;

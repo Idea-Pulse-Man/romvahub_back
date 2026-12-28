@@ -1,5 +1,7 @@
 /** Emails reach the Inbox (PLAN.md §6): warm-up, working hours, the domain check, one-click unsubscribe. */
 import { afterEach, describe, expect, it } from 'vitest';
+import { refuseBanned } from '../src/upwork/mail-ban.js';
+import { mailSettings } from '../src/upwork/proposal-mail.js';
 import { prisma } from '../src/prisma.js';
 import { checkDomain, dnsCalls, nextWorkTime, replyOf, unsubscribeToken, warmupLimitOn } from '../src/upwork/mail-inbox.js';
 import { createUser, request } from './helpers.js';
@@ -31,14 +33,16 @@ describe('PLAN.md §6', () => {
     expect(check.problems.join(' ')).toMatch(/DKIM[\s\S]*DMARC/);
   });
 
-  it('one-click unsubscribe: a bell notification for the sender, nothing else; a forged link is refused', async () => {
+  it('one-click unsubscribe bans everyone the email went to (not the user’s own mailbox) and rings once; a forged link is refused', async () => {
     const user = await createUser();
     const box = await prisma.upworkMailbox.create({ data: { userId: user.id, kind: 'smtp', provider: 'gmail', address: 'alex@gmail.com', secret: '' } });
-    const token = unsubscribeToken({ u: user.id, m: box.id, t: 'justin@acme.com' });
-    await request().post(`/api/mail/u/${token}`).type('form').send('List-Unsubscribe=One-Click').expect(200);
+    const token = unsubscribeToken({ u: user.id, m: box.id, t: 'justin@acme.com, info@acme.com, alex@gmail.com' });
+    for (let i = 0; i < 2; i += 1) await request().post(`/api/mail/u/${token}`).type('form').send('List-Unsubscribe=One-Click').expect(200);
     await request().post(`/api/mail/u/${token}x`).type('form').send('List-Unsubscribe=One-Click').expect(404);
     const notes = await prisma.notification.findMany({ where: { recipientId: user.id } });
     expect(notes).toHaveLength(1);
     expect(notes[0]!.message).toContain('justin@acme.com');
+    expect((await mailSettings(user.id)).noMoreEmails.sort()).toEqual(['info@acme.com', 'justin@acme.com']);
+    await expect(refuseBanned(user.id, 'justin@acme.com')).rejects.toThrow(/unsubscribed/);
   });
 });

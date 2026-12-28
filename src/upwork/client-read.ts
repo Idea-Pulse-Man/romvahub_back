@@ -52,14 +52,27 @@ export function newerRules(
   return { data, stamp: true };
 }
 
+/** A history that starts as the page writes it, titles and all. */
+const isTitledHistory = (text: string | null | undefined) => /^\s*client['’]s recent history/i.test(text ?? '');
+/** The history of a job saved before 12-23 without its past jobs' titles ("A job"): the kept reviews have them. */
+export function titledHistory(row: { clientHistory: string | null; clientReviewText: string | null }): string | null {
+  const untitled = !row.clientHistory || /\nA job\nJan 2000 - Jan 2000\n/.test(row.clientHistory);
+  return untitled && isTitledHistory(row.clientReviewText) ? row.clientReviewText : row.clientHistory;
+}
+
 /** The job with the client the rules read. */
 export function withRules(job: UpworkJobInput): UpworkJobInput & ClientRead {
   return { ...job, ...readInput(job) };
 }
 
-/** The client's history to keep on the job for the next rules: as the page showed it, or Upwork's own items as text. */
+/**
+ * The client's history to keep on the job for the next rules: as the page showed it, or Upwork's own items as text.
+ * 12-23: a watch's job sends its items without the past jobs' titles, but its `reviews` is the same history with them
+ * ("Web content writing for www.izonemart.com"), so that one is kept.
+ */
 export function historyOf(job: UpworkJobInput): string | null {
   if (job.context?.history) return job.context.history;
+  if (isTitledHistory(job.context?.reviews)) return job.context!.reviews!;
   const items = (job.context?.historyItems ?? []).filter((item) => item.review);
   if (!items.length) return null;
   return [

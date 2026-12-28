@@ -89,6 +89,8 @@ enum UpworkJobStatus {
   APPLIED @map("applied")
   /// The client replied to the proposal (stays on the Applied tab).
   REPLY   @map("reply")
+  /// A warm client, set by the user (2026-12-23); stays on the Applied tab.
+  WARM    @map("warm")
   /// Marked by the user to look at again (2026-12-21); stays on the Jobs tab.
   FLAGGED @map("flagged")
   SKIPPED @map("skipped")
@@ -198,6 +200,8 @@ model User {
   upworkMailAi          UpworkMailAi[]
   upworkMailDrafts      UpworkMailDraft[]
   upworkMailQueue       UpworkMailQueue[]
+  /// The CV templates and facts, one per bidder (2026-12-23, `upwork/proposal-cv.ts`).
+  upworkCvTemplates     UpworkCvTemplate[]
   /// Every search this user ran and the credits it cost (the admin's Activity page, `upwork/activity.ts`).
   upworkActivity        UpworkActivity[]
   /// The lines of this user's betaU logs, kept 30 days (`upwork/betau-logs.ts`).
@@ -421,6 +425,8 @@ model UpworkMailQueue {
   fromName   String?
   /// Inbox first (PLAN.md §6): a plain letter while the job has a designed email.
   heldDesign Boolean          @default(false)
+  /// The CV that goes with it: { json, sha256, name } (`upwork/proposal-cv.ts` CvBuild); null: none.
+  cv         Json?
   mailboxId  String           @db.Uuid
   toEmail    String
   toName     String?
@@ -572,6 +578,8 @@ model UpworkJob {
   /// The client's website, typed by the user on the Client card (2026-12-21). Null: never typed;
   /// "": the user emptied it (no website, not the one found).
   clientWebsite         String?
+  /// Companies a user removed on the Client card (2026-12-23): never shown or filled in again by a search or a save.
+  clientNotCompany      String[] @default([])
   /// "$17.25 /hr avg hourly rate paid", and the hours the client has paid for.
   clientAvgHourly       Float?
   clientHours           Int?
@@ -664,6 +672,8 @@ model UpworkClient {
   name        String?
   names       String[] @default([])
   company     String?
+  /// Companies a user removed on a Client card: none of the client's jobs takes them again.
+  notCompany  String[] @default([])
   city        String?
   country     String?
   memberSince String?
@@ -685,10 +695,37 @@ model UpworkClient {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  jobs UpworkJob[]
+  jobs    UpworkJob[]
+  reviews UpworkClientReview[]
 
   @@index([keys], type: Gin)
   @@map("upwork_clients")
+}
+
+/// One review of an Upwork client's past job (`upwork/client-reviews.ts`, 2026-12-24), kept when their jobs are
+/// deleted. For the job page's two copy buttons and the client analysis, never for finding their contact.
+model UpworkClientReview {
+  id         String       @id @default(uuid()) @db.Uuid
+  clientId   String       @db.Uuid
+  client     UpworkClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// Who wrote it: `freelancer` (about the client) or `client` (about the freelancer, "To freelancer:").
+  side       String
+  /// The same review read again has the same key.
+  key        String
+  /// The past job: its title and "Mar 2025 - Apr 2025".
+  title      String       @default("")
+  dates      String?
+  endedAt    DateTime?
+  /// The freelancer of that job ("Sam K."), whoever wrote the review.
+  freelancer String       @default("")
+  /// The stars, 0–5. Null: not read.
+  rating     Float?
+  /// "": stars without words.
+  text       String       @default("")
+  createdAt  DateTime     @default(now())
+
+  @@unique([clientId, key])
+  @@map("upwork_client_reviews")
 }
 
 /// One user's own person card (Upwork → Person cards, 2026-12-10): a person typed in by hand (a LinkedIn
@@ -778,6 +815,8 @@ model UpworkJobUser {
   /// "Use value" on step 1 (2026-12-08): step 2 gets the links of the works ticked there, only the links.
   /// Off (not clicked): step 2 gets nothing from step 1.
   proposalUseLinks      Boolean              @default(false)
+  /// "CV" ticked (2026-12-23): Run all makes the bidder's CV for this job too, and the email carries it as a PDF.
+  proposalCv            Boolean              @default(false)
   /// The bidder this proposal goes out as (2026-12-17, PLAN.md §1): the name and country on the Proposal tab.
   proposalBidderName    String?
   proposalBidderCountry String?
@@ -876,7 +915,7 @@ model UpworkAiTask {
 }
 
 /// One step of one user's proposal for one job (the job page's Proposal tab): 1 reference work,
-/// 2 write, 3 hand-written, 4 spam clean. Each step works on the text of the step before.
+/// 2 write, 3 hand-written, 4 spam clean (5: the HTML email, 6: the CV's JSON). Each step works on the text of the step before.
 model UpworkProposalStep {
   id         String        @id @default(uuid()) @db.Uuid
   /// The user's own copy of the job: a proposal is one user's, never shared.
@@ -918,6 +957,25 @@ model UpworkProposalStep {
 
   @@unique([jobUserId, step])
   @@map("upwork_proposal_steps")
+}
+
+/// A bidder's CV template (2026-12-23, `upwork/proposal-cv.ts`): the Word file's name and hash (its bytes are in
+/// `resume_template_versions`), and the facts the CV may say.
+model UpworkCvTemplate {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bidder    String
+  /// The bidder's name in small letters.
+  bidderKey String
+  fileName  String
+  sha256    String
+  facts     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, bidderKey])
+  @@map("upwork_cv_templates")
 }
 
 /// One Upwork search a user ran, or the credits a contact service's key lost after one (2026-12-21,
@@ -973,6 +1031,8 @@ model UpworkBetauLog {
   kind      String
   text      String
   url       String?
+  /// When the Super Admin last downloaded it. Null: not downloaded yet ("Download new").
+  downloadedAt DateTime?
   createdAt DateTime @default(now())
 
   @@unique([install, n])
@@ -1141,6 +1201,8 @@ model UpworkUserSettings {
   /// The "click here" unsubscribe link at the end (2026-12-19): on, the footer's last line is a mailto link to the
   /// sending mailbox instead of the "no more emails" line.
   mailUnsubscribeLink Boolean      @default(true)
+  /// The footer's signature per bidder name (2026-12-23, `upwork/mail-signature.ts`): [{ bidder, title, company, … }].
+  mailSignatures      Json?
   noMoreEmails        Json?
   mailStyleDefault    String?
   /// Compose (PLAN.md §4 phase 2): emails a mailbox sends a day at most.

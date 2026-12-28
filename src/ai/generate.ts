@@ -17,6 +17,7 @@ import type { z } from 'zod';
 import { BadGatewayError, GatewayTimeoutError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { resolveAiConfig } from '../ai-config/ai-config.service.js';
+import { onConfigKeys } from './config-keys.js';
 import { loadProvider, type AiConfig, type AiProvider } from '../resume/providers/index.js';
 
 /**
@@ -76,7 +77,8 @@ export async function generateStructured<T>(
   const started = Date.now();
   let raw: unknown;
   try {
-    raw = await provider.generate(config, request);
+    // The account's key, else (refused, no credit, too many requests) its owner's next one.
+    raw = await onConfigKeys(config, (one) => provider.generate(one, request));
   } catch (error) {
     // A 502 raised by the adapter is already the message we want the user to
     // read; anything else is the SDK's, and says more about our request than

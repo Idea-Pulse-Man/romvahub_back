@@ -1,5 +1,6 @@
 import type { ZodType } from 'zod';
 import { env } from '../../env.js';
+import type { ResolvedKey } from '../../keys/key-access.js';
 import { ServiceUnavailableError } from '../../http/errors.js';
 
 /**
@@ -21,6 +22,8 @@ export type AiEffort = 'none' | 'low' | 'medium' | 'high';
 export interface AiConfig {
   provider: AiProvider;
   apiKey: string;
+  /** A user's keys of this AI in order, `apiKey` the first: the next takes over when one fails (`ai/config-keys.ts`). */
+  keys?: { userId: string; list: ResolvedKey[] };
   model: string;
   /**
    * The effort the user chose for their own key (Remote → Preferences → My API

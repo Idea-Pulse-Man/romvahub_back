@@ -156,6 +156,9 @@ describe('the proposal’s words (no AI)', () => {
     expect(proposalResult('===BEGIN===\n```\nThe text\n```\n===END===')).toBe('The text');
     expect(proposalResult('"Just the text"')).toBe('Just the text');
     expect(proposalResult('===BEGIN===\n\n===END===')).toBe('');
+    // 2026-12-23: ChatGPT's own heading and thinking button, handed in before the answer was there.
+    expect(proposalResult('Latest response\n\nHigh')).toBe('');
+    expect(proposalResult('Latest response\n\nHi Justin,\nHigh quality work.\n===END===\n\nHigh')).toBe('Hi Justin,\nHigh quality work.');
     // 2026-12-12: the code box's label and A) B) section headings are taken out; the text stays.
     expect(proposalResult('Plain text\nA) Hook Sentence\n\nI’d start here.\n\nB) Closing\n\nThanks.')).toBe('I’d start here.\n\nThanks.');
     // A sign-off at the end: kept, else "Best Regards" before the screening answers.
@@ -869,11 +872,11 @@ describe('the Proposal tab', () => {
     seen = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Maria Lopez', country: 'Spain' }).expect(200)).body;
     expect(seen.bidder).toEqual({ name: 'Maria Lopez', country: 'Spain', address: null, rate: null });
     expect(seen.bidders).toEqual([
-      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null },
-      { name: 'Alex Smith', country: 'Poland', address: null, rate: null },
+      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null, profile: null },
+      { name: 'Alex Smith', country: 'Poland', address: null, rate: null, profile: null },
     ]);
     expect((await user.agent.delete('/api/upwork/me/bidders').query({ name: 'alex smith' }).expect(200)).body.bidders).toEqual([
-      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null },
+      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null, profile: null },
     ]);
 
     // The bidder signs (2026-12-18): step 2 is out of date; run again, a name from the job becomes the bidder's.

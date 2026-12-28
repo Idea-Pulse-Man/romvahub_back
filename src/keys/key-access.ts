@@ -258,6 +258,8 @@ export interface ResolvedKey {
   accountEmail: string | null;
   /** Prospeo: what a search asks for. */
   finds: KeyFinds;
+  /** Why it failed last (cleared once it is read or works again). */
+  problem: string | null;
 }
 
 /**
@@ -294,7 +296,7 @@ export async function keysToTry(actorId: string, area: Area, service: string, ke
     const row = rows.find((r) => r.id === pick.id);
     const key = decryptSecret(row?.keyEncrypted);
     if (!row || !key) continue;
-    out.push({ id: pick.id, ownerId: pick.ownerId, kind: pick.kind, key, last4: pick.last4, accountEmail: row.accountEmail, finds: keyFinds(row.finds) });
+    out.push({ id: pick.id, ownerId: pick.ownerId, kind: pick.kind, key, last4: pick.last4, accountEmail: row.accountEmail, finds: keyFinds(row.finds), problem: pick.problem });
   }
   return out;
 }

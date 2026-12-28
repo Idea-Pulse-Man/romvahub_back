@@ -1,6 +1,6 @@
 /**
  * Each user's own keys (Remote → Settings → My API keys, Upwork → My profile):
- * for the contact services (Hunter, Tavily, Prospeo, Icypeas, SignalHire) and for the AIs'
+ * for the contact services (Hunter, Tavily, Prospeo, Icypeas, SignalHire, ContactOut) and for the AIs'
  * APIs (OpenAI, Gemini, Anthropic, DeepSeek). Who else may use a key — one an
  * admin shares, or a user's key an admin controls — and which one a search
  * uses is decided in `keys/key-access.ts`.
@@ -25,6 +25,7 @@ import { AI_KEY_SERVICE, AiKeyError, checkAiKey, type AiKeyService, type AiSite 
 import {
   KEY_ORDER,
   effectiveShare,
+  keyFailedOver,
   keyFinds,
   loadPerson,
   markUsed,
@@ -34,7 +35,7 @@ import {
   type ShareWith,
 } from '../keys/key-access.js';
 
-export const CONTACT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire'] as const;
+export const CONTACT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'contactout'] as const;
 export type ContactService = (typeof CONTACT_SERVICES)[number];
 export const AI_SERVICES = ['openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const satisfies readonly AiKeyService[];
 export const KEY_SERVICES = [...CONTACT_SERVICES, ...AI_SERVICES] as const;
@@ -46,6 +47,7 @@ export const SERVICE_NAMES: Record<KeyService, string> = {
   prospeo: 'Prospeo',
   icypeas: 'Icypeas',
   signalhire: 'SignalHire',
+  contactout: 'ContactOut',
   openai: 'OpenAI',
   gemini: 'Gemini',
   anthropic: 'Anthropic',
@@ -54,6 +56,9 @@ export const SERVICE_NAMES: Record<KeyService, string> = {
 };
 
 const SITE_OF_KEY = Object.fromEntries(Object.entries(AI_KEY_SERVICE).map(([site, key]) => [key, site])) as Record<AiKeyService, AiSite>;
+
+/** Credits bought or given, with no plan amount: "low" is judged against the most seen (ContactOut: a prepaid key). */
+const NO_PLAN: readonly KeyService[] = ['icypeas', 'signalhire', 'contactout'];
 
 /** Left of the plan at or below this share: "credits low" (Telegram, and the page). */
 export const LOW_SHARE = 0.1;
@@ -162,6 +167,17 @@ export async function readAccount(service: KeyService, key: string, accountEmail
       if (status !== 200) throw new ServiceDown(`SignalHire answered ${status}.`);
       // Credits bought or given: no plan amount, so "low" is judged against the most seen.
       return { ...none, remaining: num(body['credits']) };
+    }
+    case 'contactout': {
+      const { status, body } = await get('ContactOut', 'https://api.contactout.com/v1/stats', { headers: { authorization: 'basic', token: key } });
+      // A 403 may only say the credits are gone: the key itself is good.
+      if (status === 403 && /credits/i.test(JSON.stringify(body))) return { ...none, remaining: 0 };
+      if (status === 401 || status === 403) throw new KeyRefused('ContactOut refused this key.');
+      if (status !== 200) throw new ServiceDown(`ContactOut answered ${status}.`);
+      // The email credits. A monthly plan gives `remaining` of its `quota`; a prepaid key's `quota` is what is left.
+      const usage = obj(body['usage']);
+      const left = num(usage['remaining']);
+      return left === null ? { ...none, remaining: num(usage['quota']) } : { ...none, remaining: left, limit: num(usage['quota']) };
     }
     default: {
       try {
@@ -349,7 +365,7 @@ export async function saveKey(
     last4: key.slice(-4),
     accountEmail,
     remaining: account?.remaining ?? null,
-    limit: account ? (service === 'icypeas' || service === 'signalhire' ? account.remaining : account.limit) : null,
+    limit: account ? (account.limit ?? (NO_PLAN.includes(service) ? account.remaining : null)) : null,
     unit: account?.unit ?? null,
     resetAt: account?.resetAt ?? null,
     checkedAt: account ? new Date() : null,
@@ -421,7 +437,7 @@ export async function refreshKey(userId: string, service: KeyService, keyId?: st
   if (!key) throw new BadRequestError(`No ${SERVICE_NAMES[service]} key is saved.`);
   try {
     const account = await readAccount(service, key, row.accountEmail);
-    const limit = service === 'icypeas' || service === 'signalhire' ? Math.max(row.limit ?? 0, account.remaining ?? 0) || null : account.limit;
+    const limit = account.limit ?? (NO_PLAN.includes(service) ? Math.max(row.limit ?? 0, account.remaining ?? 0) || null : null);
     return viewOne(userId, service, await stored(row.id, { ...account, limit, checkedAt: new Date(), problem: null }));
   } catch (error) {
     const problem = error instanceof KeyRefused ? error.message : `Not checked: ${error instanceof Error ? error.message : 'unknown'}`;
@@ -449,6 +465,13 @@ export function afterUse(key: UsedKey, service: KeyService, byUserId: string): v
     const after = await remaining();
     if ((CREDIT_SERVICES as readonly string[]).includes(service) && before !== null && after !== null && after < before) {
       await recordCredits(byUserId, service, Math.round((before - after) * 100) / 100);
+    }
+    // Its last credit went: the owner's next key is the default from now on, before a search fails on this one (2026-12-23).
+    if ((CONTACT_SERVICES as readonly string[]).includes(service) && after !== null && after <= 0) {
+      const next = await prisma.userServiceKey.count({
+        where: { userId: key.ownerId, service, id: { not: key.id }, problem: null, OR: [{ remaining: null }, { remaining: { gt: 0 } }] },
+      });
+      if (next > 0) await keyFailedOver(key.id, `${SERVICE_NAMES[service]} has no credits left.`);
     }
   };
   const next = (reads.get(key.id) ?? Promise.resolve())

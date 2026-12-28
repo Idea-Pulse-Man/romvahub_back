@@ -22,30 +22,38 @@ import { prisma } from '../prisma.js';
 import { savedContact } from './contact.service.js';
 import { peopleOf, samePerson } from './people.js';
 import { followUpQuestion, htmlQuestion } from './proposal-text.js';
+import { cvFile, type CvBuild } from './proposal-cv.js';
+import { biddersOf } from './bidders.js';
 import {
   clientOf,
+  cvForEmail,
   htmlPromptOf,
+  HtmlPromptMissingError,
   htmlRowOf,
   ownLink,
   portfolioOf,
   proposalView,
+  refuseCvInBrowser,
   startHtmlRun,
   type ProposalLink,
   type ProposalStarted,
   type ProposalView,
   type StepInput,
 } from './proposal.service.js';
-import { DEFAULT_OPT_OUT, DEFAULT_STYLE, STYLE_MAX, emailText, fillStyle, letterFor, listStyles, styleOf, withFooter, type EmailParts, type StyleView, type WorkCard } from './mail-styles.js';
+import { DEFAULT_OPT_OUT, DEFAULT_STYLE, STYLE_MAX, emailText, fillStyle, footerHtml, letterFor, listStyles, styleOf, withFooter, type EmailParts, type StyleView, type WorkCard } from './mail-styles.js';
+import { cleanSignature, signatureFor, signaturesOf, withSignature, type MailSignature, type SignatureInput } from './mail-signature.js';
 import { brandOf, brandWarnings } from './mail-brand.js';
 import { addedWords, cleanEmailHtml, emailChecks, styleFromEmail, withoutFooter, type EmailChecks } from './mail-clean.js';
 import { colorsIn, recolor } from './mail-colors.js';
 import { freeQuestion, lookOf, pictureChoice, websiteQuestion, workCards, type PictureChoice } from './mail-design.js';
 import { DESIGN_SPLIT, hasEmail } from './proposal-text.js';
 import { browserSender, isEmail, listMailboxes, ownMailbox, sendFrom, shownMailboxId, type MailboxView } from './upwork-mailboxes.js';
+import { publish } from './live.js';
 import { expireMailTasks, latestMailTask, recordSent, startMailTask, type MailTaskView, type SentKind } from './upwork-mail-tasks.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
 import { checkWarmup, inMailboxTurn, nextSlot, threadOf, zoneOf } from './mail-inbox.js';
-import { bouncedEmails, stopAutoFollow } from './mail-replies.js';
+import { stopAutoFollow } from './mail-replies.js';
+import { bannedAmong, refuseBanned } from './mail-ban.js';
 import { mailboxConnected } from './betam.js';
 import type { RouteInput } from './methods.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
@@ -72,6 +80,9 @@ export interface MailSettings {
   /** Auto follow-up (PLAN.md §9): on, and how many days after the proposal email. */
   autoFollow: boolean;
   autoFollowDays: number;
+  /** The footer's signatures (2026-12-23), one per bidder name, and the bidders one can be made for. */
+  signatures: MailSignature[];
+  bidders: Array<{ name: string; country: string | null; address: string | null; title: string | null; whatsapp: string | null }>;
 }
 
 /** The days an auto follow-up may wait (PLAN.md §9). */
@@ -81,6 +92,7 @@ const listOf = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && isEmail(v)).map((v) => v.trim().toLowerCase()) : [];
 
 export async function mailSettings(userId: string): Promise<MailSettings> {
+  const unsubscribed = prisma.upworkMailMark.findMany({ where: { userId, kind: 'unsubscribed' }, orderBy: { at: 'desc' }, select: { email: true }, distinct: ['email'], take: 5000 });
   const row = await prisma.upworkUserSettings.findUnique({
     where: { userId },
     select: {
@@ -94,12 +106,15 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
       mailWorkHours: true,
       mailAutoFollow: true,
       mailAutoFollowDays: true,
+      mailSignatures: true,
+      proposalBidders: true,
     },
   });
   return {
     optOut: row?.mailOptOut?.trim() || DEFAULT_OPT_OUT,
     unsubscribeLink: row?.mailUnsubscribeLink ?? true,
-    noMoreEmails: listOf(row?.noMoreEmails),
+    // With those who unsubscribed from this user, so each can be seen and taken off.
+    noMoreEmails: [...new Set([...listOf(row?.noMoreEmails), ...(await unsubscribed).map((mark) => mark.email)])],
     defaultStyle: row?.mailStyleDefault || DEFAULT_STYLE,
     lastMailboxId: row?.lastMailboxId ?? null,
     dailyLimit: row?.mailDailyLimit ?? 50,
@@ -107,6 +122,8 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
     workHours: row?.mailWorkHours ?? true,
     autoFollow: row?.mailAutoFollow ?? true,
     autoFollowDays: row?.mailAutoFollowDays ?? 1,
+    signatures: signaturesOf(row?.mailSignatures),
+    bidders: biddersOf(row?.proposalBidders).map(({ name, country, address, profile }) => ({ name, country, address, title: profile?.title ?? null, whatsapp: profile?.whatsapp ?? null })),
   };
 }
 
@@ -136,13 +153,44 @@ export async function saveMailSettings(
   return mailSettings(userId);
 }
 
-/** "No more emails" on an address (from Apply ▾), or off again (My profile → Mail). */
+/** A bidder's signature kept (`signature`), or taken out (null: the short footer again). */
+export async function saveSignature(userId: string, bidder: string, signature: SignatureInput | null): Promise<MailSettings> {
+  const { signatures } = await mailSettings(userId);
+  const next = withSignature(signatures, bidder, signature ? cleanSignature(signature) : null);
+  const data = { mailSignatures: next as unknown as Prisma.InputJsonArray };
+  await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, ...data }, update: data });
+  return mailSettings(userId);
+}
+
+/** The footer as it would go out with this signature, before it is saved. */
+export async function signaturePreview(userId: string, signature: SignatureInput): Promise<{ html: string }> {
+  const [settings, mailboxes] = await Promise.all([mailSettings(userId), listMailboxes(userId)]);
+  const clean = cleanSignature(signature);
+  const bidder = settings.bidders.find((one) => one.name.toLowerCase() === clean.bidder.toLowerCase());
+  const from = (mailboxes.find((box) => box.id === settings.lastMailboxId) ?? mailboxes[0])?.address ?? null;
+  const html = footerHtml({
+    subject: '',
+    letter: '',
+    bidder: clean.bidder,
+    bidderCountry: bidder?.country ?? null,
+    client: null,
+    clientLocation: null,
+    address: bidder?.address ?? '',
+    optOut: settings.optOut,
+    unsubscribeTo: settings.unsubscribeLink ? from : null,
+    signature: signatureFor({ signatures: [clean], bidders: settings.bidders }, clean.bidder),
+  });
+  return { html };
+}
+
+/** "No more emails" on an address (from Apply ▾), or off again (My profile → Mail): its "Unsubscribed" marks go too. */
 export async function markNoMoreEmails(userId: string, email: string, on: boolean): Promise<MailSettings> {
   const value = email.trim().toLowerCase();
   if (!isEmail(value)) throw new BadRequestError('That is not an email address.');
   const now = (await mailSettings(userId)).noMoreEmails;
   const next = on ? [value, ...now.filter((one) => one !== value)].slice(0, 5000) : now.filter((one) => one !== value);
   await prisma.upworkUserSettings.upsert({ where: { userId }, create: { userId, noMoreEmails: next }, update: { noMoreEmails: next } });
+  if (!on) await prisma.upworkMailMark.deleteMany({ where: { userId, email: value, kind: 'unsubscribed' } });
   return mailSettings(userId);
 }
 
@@ -238,6 +286,7 @@ function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSetti
     address: link.proposalBidderAddress?.trim() || '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? from : null,
+    signature: signatureFor(settings, link.proposalBidderName),
   };
 }
 
@@ -452,7 +501,7 @@ function followUpOf(
   const problem = !box
     ? `The mailbox the proposal went from (${bid.fromAddress}) is not on My profile → Mail any more.`
     : !to.length
-      ? 'Everyone the proposal went to is marked “No more emails” or “Address not found”.'
+      ? 'Everyone the proposal went to is marked “No more emails” or “Doesn’t exist”.'
       : mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')
         ? browserSender(mailTask.provider, mailTask.from, mailboxes).replace('this email', 'an email')
         : queued.some((one) => one.kind === 'followup' && one.status !== 'failed')
@@ -519,17 +568,17 @@ function styleDesigned(style: StyleView): boolean {
 async function emailView(link: ProposalLink, actorId: string, from: string | null = null, toGiven: string[] | null = null): Promise<EmailView> {
   const mine = link.userId === actorId;
   await expireMailTasks(link.userId);
-  const [proposal, settings, row, sentRows, mailTask, queueRows, bounced] = await Promise.all([
+  const [proposal, settings, row, sentRows, mailTask, queueRows] = await Promise.all([
     proposalView(link, actorId),
     mailSettings(link.userId),
     htmlRowOf(link),
     prisma.upworkMailSent.findMany({ where: { jobUserId: link.id }, orderBy: { sentAt: 'desc' }, take: 10 }),
     latestMailTask(link.id),
     prisma.upworkMailQueue.findMany({ where: { jobUserId: link.id, status: { not: 'sent' } }, orderBy: { sendAfter: 'asc' }, take: 10 }),
-    bouncedEmails(link.userId),
   ]);
-  // Never emailed: "No more emails" and, PLAN.md §9, the addresses that bounced.
-  const blocked = [...new Set([...settings.noMoreEmails, ...bounced])];
+  // Never emailed: "No more emails" and, PLAN.md §9, those who unsubscribed and the addresses that bounced.
+  const { bounced, stopped } = await bannedAmong(link.userId, [...jobRecipients(link.job).list.map((one) => one.email), ...sentRows.map((one) => one.toAddress)]);
+  const blocked = [...new Set([...stopped, ...bounced])];
   const mailboxes = mine ? await listMailboxes(link.userId) : [];
   const queued: QueuedMail[] = queueRows.map((one) => ({
     id: one.id,
@@ -543,7 +592,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   const sender = from ?? (mailboxes.find((box) => box.id === settings.lastMailboxId) ?? mailboxes[0])?.address ?? null;
   const { by, style, brand, prompt, choice, cards, pending, parts } = await designOf(link, proposal, settings, sender);
   const savedHash = row?.inputs && typeof row.inputs === 'object' && !Array.isArray(row.inputs) ? (row.inputs as Record<string, unknown>)['html'] : null;
-  const outOfDate = Boolean(row?.text && parts && savedHash !== htmlInputs(by, prompt.text, style.html, parts).html);
+  const outOfDate = Boolean(row?.text && parts && savedHash !== htmlInputs(by, prompt.madeWith, style.html, parts).html);
   const running = Boolean(row && RUNNING.includes(row.status));
   const task = running && row?.taskId ? await prisma.upworkAiTask.findUnique({ where: { id: row.taskId }, select: { id: true, site: true, auto: true } }) : null;
 
@@ -596,7 +645,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   }
   // Name, country and address may be empty (user, 2026-12-19): the footer just leaves those lines out.
   if (mine && !mailboxes.length) problems.push('Add a mailbox to send from.');
-  if (!to.length) problems.push(emails.length ? 'Every email of this job is marked “No more emails” or “Address not found”.' : 'No email found for this job: Find contact info first.');
+  if (!to.length) problems.push(emails.length ? 'Every email of this job is marked “No more emails” or “Doesn’t exist”.' : 'No email found for this job: Find contact info first.');
   // Phase 3: one email at a time from the browser (a second click would send it twice).
   if (mailTask && (mailTask.status === 'waiting' || mailTask.status === 'sending')) {
     problems.push(browserSender(mailTask.provider, mailTask.from, mailboxes));
@@ -641,7 +690,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     emails,
     recipients: found.list,
     to,
-    noMoreEmails: emails.filter((email) => settings.noMoreEmails.includes(email)),
+    noMoreEmails: emails.filter((email) => stopped.includes(email)),
     bounced: emails.filter((email) => bounced.includes(email)),
     autoFollow: mine ? autoFollowOf(link, settings) : null,
     mailboxes,
@@ -711,6 +760,7 @@ async function startHtml(link: ProposalLink, given: StepInput & { mode?: Exclude
   const mode: Exclude<HtmlBy, 'romva'> = given.mode ?? (now === 'romva' ? 'ai' : now);
   const [proposal, settings] = await Promise.all([proposalView(link, link.userId), mailSettings(link.userId)]);
   const design = await designOf({ ...link, proposalHtmlBy: mode }, proposal, settings, null);
+  if (design.prompt.source === 'missing') throw new HtmlPromptMissingError(mode === 'ai' ? 'html' : 'website');
   const parts = design.parts;
   if (!parts) throw new BadRequestError('Write the proposal first (step 2 or later).');
   if (!parts.subject) throw new BadRequestError('No title yet: generate the proposal, or type a title on its card (✎).');
@@ -817,7 +867,9 @@ export async function sendTest(actor: UpworkActor, id: string, mailboxId: string
   const link = await ownLink(actor, id);
   const box = await ownMailbox(link.userId, mailboxId);
   const to = toGiven?.trim().toLowerCase() || box.address;
-  if ((await mailSettings(link.userId)).noMoreEmails.includes(to)) throw new BadRequestError(`${to} is marked “No more emails”: romva does not send to it.`);
+  await refuseBanned(link.userId, to);
+  const cv = await cvForEmail(link);
+  if (cv) await refuseCvInBrowser(link.userId, box.id);
   const now = await emailView(link, link.userId, box.address, null);
   if (!now.subject || !now.html || !now.text) throw new BadRequestError(now.problems[0] ?? 'The email is not ready yet.');
   const subject = `[Test] ${now.subject}`;
@@ -827,7 +879,7 @@ export async function sendTest(actor: UpworkActor, id: string, mailboxId: string
     const testTask = await startMailTask({ userId: link.userId, jobUserId: null, mailbox: box, to, subject, html, text: now.text });
     return { ...now, testTask };
   }
-  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text: now.text, unsubscribe: true });
+  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text: now.text, unsubscribe: true, ...(cv ? { attachments: [await cvFile(cv, 'pdf')] } : {}) });
   return now;
 }
 
@@ -847,15 +899,17 @@ export async function applyByEmail(actor: UpworkActor, id: string, input: { mail
 /** Sends the job's email from `mailboxId` to `toGiven` (null: who the page shows), in one email to them all. */
 async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] | null): Promise<void> {
   const box = await ownMailbox(link.userId, mailboxId);
-  const blocked = (await mailSettings(link.userId)).noMoreEmails;
   const asked = toGiven?.map((one) => one.trim().toLowerCase()).filter(Boolean) ?? null;
-  for (const one of asked ?? []) if (blocked.includes(one)) throw new BadRequestError(`${one} is marked “No more emails”: romva does not send to it.`);
+  if (asked) await refuseBanned(link.userId, asked);
   // The email as it goes out from this mailbox (the unsubscribe link carries its address) to these people.
   const now = await emailView(link, link.userId, box.address, asked);
   if (asked?.some((one) => !now.emails.includes(one))) throw new BadRequestError('Send only to an email found for this job.');
   const blocking = now.problems.filter((problem) => !problem.startsWith('Add a mailbox'));
   if (blocking.length) throw new BadRequestError(blocking[0]!);
   if (!now.subject || !now.html || !now.text || !now.to.length) throw new BadRequestError('The email is not ready yet.');
+  // The CV ticked on the Proposal tab (2026-12-23) goes with it, as a PDF.
+  const cv = await cvForEmail(link);
+  if (cv) await refuseCvInBrowser(link.userId, box.id);
   await checkWarmup(box, (await mailSettings(link.userId)).dailyLimit);
   const to = now.to.join(', ');
   // Inbox first (PLAN.md §6): the plain letter; the designed email waits for the Follow up.
@@ -870,8 +924,9 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
   }
   const subject = now.subject;
   const text = now.text;
-  await sendOrQueue(link, box, 'proposal', { to, subject, html, text, fromName: link.proposalBidderName, heldDesign }, async () => {
-    const sent = await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text, unsubscribe: true });
+  await sendOrQueue(link, box, 'proposal', { to, subject, html, text, fromName: link.proposalBidderName, heldDesign, cv }, async () => {
+    const attachments = cv ? [await cvFile(cv, 'pdf')] : undefined;
+    const sent = await sendFrom(link.userId, mailboxId, { attachments, fromName: link.proposalBidderName, to, subject, html, text, unsubscribe: true });
     await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject, messageId: sent.messageId, threadId: sent.threadId, heldDesign });
   });
 }
@@ -884,7 +939,7 @@ async function sendOrQueue(
   link: ProposalLink,
   box: { id: string; sendGapMinutes: number; sendGapRandom: boolean },
   kind: SentKind,
-  mail: { to: string; subject: string; html: string; text: string; fromName: string | null; heldDesign?: boolean },
+  mail: { to: string; subject: string; html: string; text: string; fromName: string | null; heldDesign?: boolean; cv?: CvBuild | null },
   sendNowWork: () => Promise<void>,
 ): Promise<void> {
   await inMailboxTurn(box.id, async () => {
@@ -904,9 +959,12 @@ async function sendOrQueue(
         html: mail.html,
         text: mail.text,
         heldDesign: mail.heldDesign ?? false,
+        ...(mail.cv ? { cv: { ...mail.cv } } : {}),
         sendAfter: slot,
       },
     });
+    // The Jobs list shows when it goes.
+    publish([{ kind: 'updated', id: link.id, userId: link.userId }]);
   });
 }
 
@@ -914,6 +972,7 @@ async function sendOrQueue(
 export async function cancelQueued(actor: UpworkActor, id: string): Promise<EmailView> {
   const link = await ownLink(actor, id);
   await prisma.upworkMailQueue.deleteMany({ where: { jobUserId: link.id, status: { in: ['waiting', 'failed'] } } });
+  publish([{ kind: 'updated', id: link.id, userId: link.userId }]);
   return emailView(await ownLink(actor, id), actor.id);
 }
 
@@ -986,6 +1045,7 @@ export async function followUpSend(fresh: ProposalLink): Promise<void> {
     address: fresh.proposalBidderAddress?.trim() || '',
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? box.address : null,
+    signature: signatureFor(settings, follow.bidderName),
   };
   await checkWarmup(box, settings.dailyLimit);
   const jobStyle = await styleOf(fresh.userId, fresh.proposalStyle ?? settings.defaultStyle);

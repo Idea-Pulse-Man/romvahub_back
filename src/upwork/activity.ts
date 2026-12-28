@@ -24,7 +24,7 @@ import { NO_CONTACT, type UpworkPerson } from './people.js';
 export type ActivityKind = 'people' | 'contact' | 'card' | 'typed' | 'credits';
 
 /** The contact services whose credits are counted (an AI's key spends money, not credits: its searches are counted). */
-export const CREDIT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire'] as const;
+export const CREDIT_SERVICES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'contactout'] as const;
 
 // ------------------------------------------------------------------ values
 

@@ -150,6 +150,10 @@ export async function tickAutoFollow(now = new Date()): Promise<number> {
         await stopAutoFollow(link.id, 'The client replied.');
         continue;
       }
+      if (link.status === 'WARM') {
+        await stopAutoFollow(link.id, 'The job is marked Warm.');
+        continue;
+      }
       const rows = await prisma.upworkMailSent.findMany({ where: { jobUserId: link.id }, orderBy: { sentAt: 'desc' }, take: 20, select: { kind: true, sentAt: true } });
       const bid = rows.find((one) => one.kind !== 'followup');
       if (!bid) {

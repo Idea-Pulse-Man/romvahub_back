@@ -20,11 +20,12 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { AppError, BadRequestError, ConflictError, ForbiddenError } from '../http/errors.js';
+import { seesPage } from '../auth/pages.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { Prisma, type UpworkProposalStep } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type Turn } from '../ai/web-search/index.js';
-import { onRouteKeys, PROPOSAL_STEPS, routeFor, stepMethod, type ProposalStep, type Route, type RouteInput } from './methods.js';
+import { METHOD_NAMES, onRouteKeys, PROPOSAL_STEPS, routeFor, stepMethod, type Method, type ProposalStep, type Route, type RouteInput } from './methods.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
 import {
   AGAIN_QUESTION,
@@ -53,6 +54,8 @@ import {
   type ScreeningAnswer,
   type StepData,
 } from './proposal-text.js';
+import { CV_STEP, cvAgain, cvBuildOf, cvDetailsOf, cvFailed, cvFile, cvFileName, cvQuestion, cvTemplateOf, readCvAnswer, saveCvTemplate, type CvBuild, type CvFormat, type CvTemplate } from './proposal-cv.js';
+import { biddersOf, bidderNamed, bidderUsed, rateOf, type Bidder, type SavedBidder } from './bidders.js';
 import { afterUse } from './service-keys.js';
 import { savedContact } from './contact.service.js';
 import { peopleOf } from './people.js';
@@ -236,16 +239,25 @@ const defaultsOf = (admin: Partial<Record<PromptKey, string>>) =>
  * its sites, its sign-off). Every other user fills in their own before the first run.
  */
 const OWN_FIRST: readonly PromptKey[] = ['1', '2', '3'];
+/**
+ * The HTML prompts (user, 2026-12-23): only accounts with the HTML Style page (`auth/pages.ts`) see them, and they
+ * write their own: the default is never shown to them. An account without the page keeps running on the default
+ * (an email set to the AI's HTML before), which it cannot see.
+ */
+const HTML_PROMPTS: readonly PromptKey[] = ['html', 'website'];
+
+/** The keys this user writes their own prompt for before the first run. */
+const ownFirstOf = (defaults: boolean, htmlPage: boolean): readonly PromptKey[] => (defaults ? [] : htmlPage ? [...OWN_FIRST, ...HTML_PROMPTS] : OWN_FIRST);
 
 /**
  * One system prompt for a user: their custom one (an admin's change never touches it), else the default (an admin's,
- * else romva's). `defaults` false: cards 1–3 have none until the user fills it in (`missing`, no text).
+ * else romva's). A key in `ownFirst` has none until the user fills it in (`missing`, no text).
  */
-function promptNow(key: PromptKey, own: Partial<Record<PromptKey, string>>, admin: Partial<Record<PromptKey, string>>, defaults: boolean): PromptNow {
+function promptNow(key: PromptKey, own: Partial<Record<PromptKey, string>>, admin: Partial<Record<PromptKey, string>>, ownFirst: readonly PromptKey[]): PromptNow {
   const custom = own[key];
   const byAdmin = admin[key];
   if (custom) return { text: custom, custom: true, source: 'custom' };
-  if (!defaults && OWN_FIRST.includes(key)) return { text: '', custom: false, source: 'missing' };
+  if (ownFirst.includes(key)) return { text: '', custom: false, source: 'missing' };
   if (byAdmin) return { text: byAdmin, custom: false, source: 'default' };
   return { text: BUILTIN_PROMPTS[key], custom: false, source: 'builtin' };
 }
@@ -257,31 +269,51 @@ export function promptsOf(
 ): Record<ProposalStep, PromptNow> {
   const own = savedTexts(settings?.proposalPrompts);
   const out = {} as Record<ProposalStep, PromptNow>;
-  for (const step of PROPOSAL_STEPS) out[step] = promptNow(String(step) as StepKey, own, admin, settings?.proposalDefaults ?? false);
+  for (const step of PROPOSAL_STEPS) out[step] = promptNow(String(step) as StepKey, own, admin, ownFirstOf(settings?.proposalDefaults ?? false, false));
   return out;
 }
 
-/** The HTML email's system prompt for a user (the HTML Style tab's AI option). */
-export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' = 'html'): Promise<PromptNow> {
-  const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
-  return promptNow(key, savedTexts(row?.proposalPrompts), admin, true);
+/**
+ * The HTML email's system prompt for a user (the HTML Style tab's AI option). `madeWith`: the text an HTML made
+ * before is compared with; while the user's own is `missing`, the default it was made with (it is not out of date).
+ */
+export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' = 'html'): Promise<PromptNow & { madeWith: string }> {
+  const [row, admin, page] = await Promise.all([settingsOf(userId), adminDefaults(), seesPage(userId, 'htmlStyle')]);
+  const now = promptNow(key, savedTexts(row?.proposalPrompts), admin, ownFirstOf(row?.proposalDefaults ?? false, page));
+  return { ...now, madeWith: now.source === 'missing' ? defaultsOf(admin)[key] : now.text };
 }
 
-/** My profile → Prompts: the user's system prompts (the steps' and the HTML email's), the defaults, and whether they may edit those. */
+/** The user has no HTML prompt of their own yet (2026-12-23): the page opens it (`data.key`). */
+export class HtmlPromptMissingError extends AppError {
+  constructor(key: 'html' | 'website') {
+    super(400, 'PROMPT_MISSING', `Write your own “${PROMPT_TITLES[key]}” prompt first (My profile → Prompts).`, undefined, { key });
+  }
+}
+
+/**
+ * My profile → Prompts: the user's system prompts (the steps' and the HTML email's), the defaults, and whether they
+ * may edit those. An account without the HTML Style page gets no HTML prompts; one that writes its own gets no
+ * default text for them.
+ */
 export async function getPrompts(userId: string, canEditDefaults = false) {
-  const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
+  const [row, admin, html] = await Promise.all([settingsOf(userId), adminDefaults(), seesPage(userId, 'htmlStyle')]);
   const own = savedTexts(row?.proposalPrompts);
+  const keys = PROMPT_KEYS.filter((key) => html || !HTML_PROMPTS.includes(key));
+  const each = <T>(value: (key: PromptKey) => T) => Object.fromEntries(keys.map((key) => [key, value(key)])) as Partial<Record<PromptKey, T>>;
+  const defaults = defaultsOf(admin);
+  const ownFirst = ownFirstOf(row?.proposalDefaults ?? false, html);
+  const unseen = (key: PromptKey) => !canEditDefaults && HTML_PROMPTS.includes(key) && ownFirst.includes(key);
   return {
-    prompts: Object.fromEntries(PROMPT_KEYS.map((key) => [key, promptNow(key, own, admin, row?.proposalDefaults ?? false)])) as Record<PromptKey, PromptNow>,
+    prompts: each((key) => promptNow(key, own, admin, ownFirst)),
     /** The default system prompt per key now: the admins', else romva's built-in. */
-    defaults: defaultsOf(admin),
+    defaults: each((key) => (unseen(key) ? '' : defaults[key])),
     /** romva's built-in ones: an admin's Reset goes back to them. */
-    builtins: BUILTIN_PROMPTS,
+    builtins: each((key) => (unseen(key) ? '' : BUILTIN_PROMPTS[key])),
     /** The keys whose default system prompt an Upwork Admin saved. */
-    adminSaved: Object.fromEntries(PROMPT_KEYS.map((key) => [key, Boolean(admin[key])])) as Record<PromptKey, boolean>,
-    titles: PROMPT_TITLES,
-    /** The keys with no default for this user: they write their own (cards 1–3, 2026-12-22). */
-    ownFirst: row?.proposalDefaults ? [] : OWN_FIRST,
+    adminSaved: each((key) => Boolean(admin[key])),
+    titles: each((key) => PROMPT_TITLES[key]),
+    /** The keys with no default for this user: they write their own (cards 1–3, 2026-12-22; the HTML ones, 2026-12-23). */
+    ownFirst,
     canEditDefaults,
   };
 }
@@ -292,13 +324,18 @@ export async function getPrompts(userId: string, canEditDefaults = false) {
  * reaches it again). A user with no default on cards 1–3 keeps what they save, the default's text too.
  */
 export async function savePrompts(userId: string, input: Partial<Record<PromptKey, string | null>>, canEditDefaults = false) {
+  const page = await seesPage(userId, 'htmlStyle');
+  if (HTML_PROMPTS.some((key) => key in input) && !page) {
+    throw new ForbiddenError('HTML Style is not turned on for this account. Ask an admin.');
+  }
   const [row, admin] = await Promise.all([settingsOf(userId), adminDefaults()]);
   const defaults = defaultsOf(admin);
+  const ownFirst = ownFirstOf(row?.proposalDefaults ?? false, page);
   const next: Record<string, string> = { ...savedTexts(row?.proposalPrompts) };
   for (const key of PROMPT_KEYS) {
     if (!(key in input)) continue;
     const text = input[key]?.trim();
-    const follows = (row?.proposalDefaults ?? false) || !OWN_FIRST.includes(key);
+    const follows = !ownFirst.includes(key);
     if (!text || (follows && text === defaults[key].trim())) delete next[key];
     else next[key] = text;
   }
@@ -501,15 +538,6 @@ export interface StepView {
   valueAll?: boolean;
 }
 
-export interface Bidder {
-  name: string;
-  country: string | null;
-  /** The postal address in the email footer (2026-12-19). */
-  address: string | null;
-  /** The hourly rate (2026-12-21, as typed: "$35/hr"): step 2 writes it in the proposal. */
-  rate: string | null;
-}
-
 export interface ProposalView {
   id: string;
   /** The user's own proposal (false: an Upwork Admin reading another user's: read only). */
@@ -525,6 +553,8 @@ export interface ProposalView {
   /** "Use value" on card 1: step 2 gets step 1's `valueLinks` (off: nothing from step 1). */
   useLinks: boolean;
   steps: StepView[];
+  /** The CV with the proposal (2026-12-23). */
+  cv: CvView;
   /** Step 4's text, else the last step with text: Copy final. Only the cover letter when screening answers follow it. */
   final: string | null;
   /** The step `final` is from (null: no text yet). */
@@ -533,8 +563,8 @@ export interface ProposalView {
   finalSubject: string | null;
   /** The bidder this proposal goes out as (null: none chosen). */
   bidder: Bidder | null;
-  /** The user's bidders, newest first (their own proposal only; [] for another user's). */
-  bidders: Bidder[];
+  /** The user's bidders, newest first, with their saved profiles (their own proposal only; [] for another user's). */
+  bidders: SavedBidder[];
   /** The screening answers after the cover letter: each pasted in its own box on Upwork. */
   finalAnswers: ScreeningAnswer[];
   /** Why the final text may not be ready ("Step 2 is out of date: your note changed."): Copy final asks first. */
@@ -542,6 +572,27 @@ export interface ProposalView {
   /** The job's screening questions (null: betaU has not read them yet; []: none). */
   questions: string[] | null;
   portfolioCount: number;
+}
+
+/** The CV card (step 6, `proposal-cv.ts`). */
+export interface CvView {
+  /** "CV" ticked: Run all makes it too, and Apply attaches it as a PDF. */
+  on: boolean;
+  /** The bidder's template (null: none uploaded, or no bidder); the facts only for the proposal's own user. */
+  template: { fileName: string; savedAt: string; facts: string } | null;
+  made: boolean;
+  /** "Acian CV.pdf" (null: not made). */
+  fileName: string | null;
+  status: StepView['status'];
+  message: string | null;
+  site: string | null;
+  via: string | null;
+  model: string | null;
+  madeAt: string | null;
+  startedAt: string | null;
+  outOfDate: boolean;
+  staleWhy: string[];
+  task: StepView['task'];
 }
 
 const RUNNING = ['waiting', 'working'];
@@ -646,6 +697,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       proposalNote: true,
       proposalRunAll: true,
       proposalApplyAfter: true,
+      proposalCv: true,
       userId: true,
       proposalBidderName: true,
       proposalBidderCountry: true,
@@ -690,6 +742,27 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   const parts = last?.text ? (last.step > 1 ? splitProposal(last.text) : { letter: last.text, answers: [] }) : null;
   const questions = questionsOf(link.job.screeningQuestions);
   const bidders = mine ? biddersOf((await settingsOf(fresh.userId))?.proposalBidders) : [];
+  const cvRow = map.get(CV_STEP);
+  const cvTemplate = await cvTemplateOf(fresh.userId, fresh.proposalBidderName);
+  const cvWhy = whyCvOld(cvRow, cvTemplate, link.job);
+  const cvTask = cvRow?.taskId ? tasks.find((t) => t.id === cvRow.taskId) : undefined;
+  const cvName = cvBuildFrom(cvRow)?.name;
+  const cv: CvView = {
+    on: fresh.proposalCv,
+    template: cvTemplate ? { fileName: cvTemplate.fileName, savedAt: cvTemplate.updatedAt.toISOString(), facts: mine ? cvTemplate.facts : '' } : null,
+    made: Boolean(cvRow?.text),
+    fileName: cvName ? cvFileName(cvName, 'pdf') : null,
+    status: (cvRow?.status ?? 'idle') as StepView['status'],
+    message: cvRow?.message ?? null,
+    site: cvRow?.site ?? null,
+    via: cvRow?.via ?? null,
+    model: cvRow?.model ?? null,
+    madeAt: cvRow?.madeAt?.toISOString() ?? null,
+    startedAt: cvRow?.startedAt?.toISOString() ?? null,
+    outOfDate: cvWhy.length > 0,
+    staleWhy: cvWhy,
+    task: cvTask ? { id: cvTask.id, site: cvTask.site, auto: cvTask.auto } : null,
+  };
   return {
     id: link.id,
     mine,
@@ -701,6 +774,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     makingHtml: !fresh.proposalRunAll && Boolean(fresh.proposalApplyAfter) && rows.some((row) => row.step === HTML_STEP && RUNNING.includes(row.status)),
     useLinks: ctx.useLinks,
     steps,
+    cv,
     final: parts?.letter ?? null,
     finalStep: last?.step ?? null,
     finalSubject: last?.subject ?? null,
@@ -743,27 +817,9 @@ function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'pick
 
 // ------------------------------------------------------------------ the bidder (2026-12-17)
 
-/** The most bidders a user's list keeps. */
-const BIDDERS_MAX = 20;
-
-export function biddersOf(value: unknown): Bidder[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((raw): Bidder[] => {
-    const row = obj(raw);
-    const name = typeof row['name'] === 'string' ? row['name'].trim() : '';
-    if (!name) return [];
-    const country = typeof row['country'] === 'string' && row['country'].trim() ? row['country'].trim() : null;
-    const address = typeof row['address'] === 'string' && row['address'].trim() ? row['address'].trim() : null;
-    const rate = typeof row['rate'] === 'string' && row['rate'].trim() ? row['rate'].trim() : null;
-    return [{ name, country, address, rate }];
-  });
-}
-
-const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-
 /**
  * The bidder on this job's Proposal tab: kept on the job, and put first in the
- * user's list (the profile's last one; a used name brings its country and address back).
+ * user's list (the profile's last one; a used name brings its country and address back; a saved profile is not changed).
  * No name: the job has no bidder. `address` or `rate` left out: the job keeps the one it has.
  */
 export async function saveBidder(
@@ -782,29 +838,9 @@ export async function saveBidder(
     data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address, proposalBidderRate: rate },
   });
   if (name) {
-    const before = biddersOf((await settingsOf(link.userId))?.proposalBidders).filter((bidder) => !sameName(bidder.name, name));
-    const list = [{ name, country, address, rate }, ...before].slice(0, BIDDERS_MAX);
-    const data = { proposalBidders: list as unknown as Prisma.InputJsonArray };
-    await prisma.upworkUserSettings.upsert({ where: { userId: link.userId }, create: { userId: link.userId, ...data }, update: data });
+    await bidderUsed(link.userId, { name, country, address, rate });
   }
   return view(link, actor.id);
-}
-
-/** An hourly rate as typed: "35" or "35.5" → "$35/hr"; anything else as it is ("€30/hour"); empty: none. */
-export function rateOf(value: string | null | undefined): string | null {
-  const text = value?.replace(/\s+/g, ' ').trim().slice(0, 40) ?? '';
-  if (!text) return null;
-  return /^\$?\d+(?:[.,]\d{1,2})?$/.test(text) ? `$${text.replace(/^\$/, '')}/hr` : text;
-}
-
-/** Takes a name out of the user's list (the × in the bidder ▾); a job that has it keeps it. */
-export async function removeBidder(userId: string, name: string): Promise<{ bidders: Bidder[] }> {
-  const list = biddersOf((await settingsOf(userId))?.proposalBidders);
-  const next = list.filter((bidder) => !sameName(bidder.name, name));
-  if (next.length !== list.length) {
-    await prisma.upworkUserSettings.update({ where: { userId }, data: { proposalBidders: next as unknown as Prisma.InputJsonArray } });
-  }
-  return { bidders: next };
 }
 
 // ------------------------------------------------------------------ this job's own system prompts (the card's ✎)
@@ -962,8 +998,20 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
 /** Step 5 (2026-12-17): the HTML email of the HTML Style tab's AI option, kept as a row like the steps' (no card). */
 export const HTML_STEP = 5;
 
-/** What a run's answer holds: the step's text, or (step 5) the HTML. */
-const resultOf = (step: number, answer: string) => (step === HTML_STEP ? htmlStepResult(answer) : proposalResult(answer));
+/**
+ * What a run's answer holds: the step's text, (step 5) the HTML, or (step 6) the CV's JSON, looked at against the
+ * template the run began with. None: "", with what to say when it is asked once more (`again`), and why it failed.
+ */
+async function resultOf(jobUserId: string, step: number, answer: string): Promise<{ text: string; again?: string; failed?: string }> {
+  if (step === HTML_STEP) return { text: htmlStepResult(answer) };
+  if (step !== CV_STEP) return { text: proposalResult(answer) };
+  const row = await prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId, step } }, select: { runInputs: true } });
+  const sha256 = inputsOf(row?.runInputs)?.['template'];
+  // Stopped meanwhile: `endStep` takes nothing of it.
+  if (!sha256) return { text: '' };
+  const { text, problems } = await readCvAnswer(answer, sha256);
+  return text ? { text } : { text, again: cvAgain(problems), failed: cvFailed(problems) };
+}
 
 async function runOnKey(link: LinkRow, step: number, route: Route & { key: NonNullable<Route['key']> }, runId: string, question: string): Promise<void> {
   const { site, level, api } = route;
@@ -971,25 +1019,25 @@ async function runOnKey(link: LinkRow, step: number, route: Route & { key: NonNu
   const options = { webSearch: step === 1 };
   try {
     // The route's key, else (no credits, too many requests, refused) its owner's next ones.
-    const text = await onRouteKeys(route, link.userId, async (key) => {
+    const { text, failed } = await onRouteKeys(route, link.userId, async (key) => {
       const first: Turn[] = [{ role: 'user', text: question }];
       let answer = await askWithWebSearch(site, key.key, first, level, api, options);
-      let text = resultOf(step, answer);
-      if (!text) {
-        const again: Turn[] = [...first, { role: 'assistant', text: answer }, { role: 'user', text: AGAIN_QUESTION }];
+      let read = await resultOf(link.id, step, answer);
+      if (!read.text) {
+        const again: Turn[] = [...first, { role: 'assistant', text: answer }, { role: 'user', text: read.again ?? AGAIN_QUESTION }];
         answer = await askWithWebSearch(site, key.key, again, level, api, options);
-        text = resultOf(step, answer);
+        read = await resultOf(link.id, step, answer);
       }
-      return text;
+      return read;
     });
     afterUse(route.key, AI_KEY_SERVICE[site], link.userId);
     await reportWorks(link.userId, site);
     if (!text) {
-      await endStep(link.id, step, runId, { failed: `${AI_NAMES[site]} gave no ${step === HTML_STEP ? 'HTML' : 'proposal text'}. Try again.` });
+      await endStep(link.id, step, runId, { failed: failed ?? `${AI_NAMES[site]} gave no ${step === HTML_STEP ? 'HTML' : 'proposal text'}. Try again.` });
       return;
     }
     const saved = await endStep(link.id, step, runId, { text, site, via: 'api', model: api.model });
-    if (saved && step <= 4) await continueRunAll(link.id, { wait: true });
+    if (saved && step !== HTML_STEP) await continueRunAll(link.id, { wait: true });
     if (saved && step === HTML_STEP) await afterHtml(link.id);
   } catch (error) {
     // The key that failed last was noted by `onRouteKeys`.
@@ -1086,6 +1134,7 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
   const rows = byStep(await stepRows(jobUserId));
   const next = nextToRun(rows, await contextOf(full as LinkRow));
   if (!next) {
+    if (await runAllCv(full as LinkRow, { wait })) return;
     // Taken once (two answers at once never send twice); "Apply after" is kept until the email went, so the page
     // keeps looking and shows it sent (2026-12-20).
     const { count } = await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, proposalRunAll: true }, data: { proposalRunAll: false } });
@@ -1106,6 +1155,29 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
     if (!row) await prisma.upworkProposalStep.create({ data: { jobUserId, step: next, status: 'failed', message } }).catch(() => undefined);
     else await prisma.upworkProposalStep.updateMany({ where: { id: row.id, status: { notIn: RUNNING } }, data: { status: 'failed', message } });
   }
+}
+
+/**
+ * Run all's CV (2026-12-23), after the last step: made when "CV" is ticked and there is none, or an old one. True:
+ * it runs now (or could not start, which stops Run all), and Run all goes on when it is made.
+ */
+async function runAllCv(link: LinkRow, { wait }: { wait: boolean }): Promise<boolean> {
+  const need = await cvNeed(link);
+  if (need === 'no') return false;
+  if (need === 'running') return true;
+  try {
+    const started = await startCv(link, {}, true);
+    if (wait) await started.done;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'The CV could not be started.';
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
+    await prisma.upworkProposalStep.upsert({
+      where: { jobUserId_step: { jobUserId: link.id, step: CV_STEP } },
+      create: { jobUserId: link.id, step: CV_STEP, status: 'failed', message },
+      update: { status: 'failed', message },
+    });
+  }
+  return true;
 }
 
 /**
@@ -1164,6 +1236,15 @@ export async function runAll(actor: UpworkActor, id: string, reference = true, a
   const from = nextToRun(had, now);
   const missing = PROPOSAL_STEPS.filter((step) => from !== undefined && step >= from && now.prompts[step].source === 'missing');
   if (missing.length) throw new PromptMissingError(missing);
+  // Its email with the AI's HTML needs that prompt at the end: said now, not after four cards.
+  if (applyFrom && link.proposalHtmlBy) {
+    const key = link.proposalHtmlBy === 'ai' ? 'html' : 'website';
+    if ((await htmlPromptOf(link.userId, key)).source === 'missing') throw new HtmlPromptMissingError(key);
+  }
+  if (link.proposalCv) {
+    if (!(await cvTemplateOf(link.userId, link.proposalBidderName))) throw new BadRequestError(NO_TEMPLATE);
+    if (applyFrom) await refuseCvInBrowser(link.userId, applyFrom);
+  }
   // "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends.
   await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: reference, proposalApplyAfter: applyFrom } });
   const rows = byStep(await stepRows(link.id));
@@ -1173,6 +1254,19 @@ export async function runAll(actor: UpworkActor, id: string, reference = true, a
     return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
   }
   const next = nextToRun(rows, await contextOf(link));
+  const cvIs = next ? 'no' : await cvNeed(link);
+  if (cvIs !== 'no') {
+    // Every step is done: only the CV is left (the page hands a window's task to betaU).
+    await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: true } });
+    if (cvIs === 'running') return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
+    try {
+      const started = await startCv(link, {}, false);
+      return { view: await view(link, actor.id), ...started };
+    } catch (error) {
+      await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
+      throw error;
+    }
+  }
   if (!next && applyFrom) {
     // Nothing to run: the email goes out now (the AI's HTML first, 2026-12-21).
     await applyNow(link.id, applyFrom);
@@ -1325,17 +1419,22 @@ export async function htmlRowOf(link: LinkRow): Promise<StepRow | null> {
  * `proposal-mail.ts`. Its AI is the "Proposal · HTML email" method. `auto` (Run all + Apply by HTML email,
  * 2026-12-21): no page hands the window's task to betaU, betaU takes it by itself.
  */
-export async function startHtmlRun(
+export const startHtmlRun = (link: LinkRow, question: string, inputs: Record<string, string>, given: StepInput, auto = false) =>
+  startExtraRun(link, { step: HTML_STEP, method: 'proposalHtml', name: 'The HTML email' }, question, inputs, given, auto);
+
+/** One run beside the four steps (the HTML email, the CV): marked running, then asked in betaU's window or on a key. */
+async function startExtraRun(
   link: LinkRow,
+  what: { step: number; method: Method; name: string },
   question: string,
   inputs: Record<string, string>,
   given: StepInput,
   auto = false,
 ): Promise<{ task: ProposalStarted['task']; done: Promise<void> }> {
-  const row = await prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId: link.id, step: HTML_STEP } } });
-  if (row && RUNNING.includes(row.status)) throw new ConflictError('The HTML email is being made. Wait for it, or press Stop on the Proposal tab.');
-  const route = await routeFor(link.userId, 'proposalHtml', { site: given.site, via: given.via, keyId: given.keyId });
-  if (!route) throw new BadRequestError('No AI is set for the HTML email on My profile.');
+  const row = await prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId: link.id, step: what.step } } });
+  if (row && RUNNING.includes(row.status)) throw new ConflictError(`${what.name} is being made. Wait for it, or press Stop on the Proposal tab.`);
+  const route = await routeFor(link.userId, what.method, { site: given.site, via: given.via, keyId: given.keyId });
+  if (!route) throw new BadRequestError(`No AI is set for “${METHOD_NAMES[what.method]}” on My profile.`);
   if (route.via === 'api' && !route.key) throw new BadRequestError(`No ${AI_NAMES[route.site]} API key to use. Save one on My profile → Keys, or use the window.`);
   const runId = randomUUID();
   const running = {
@@ -1348,24 +1447,132 @@ export async function startHtmlRun(
   };
   if (row) {
     const { count } = await prisma.upworkProposalStep.updateMany({ where: { id: row.id, status: { notIn: RUNNING } }, data: running });
-    if (!count) throw new ConflictError('The HTML email is being made.');
+    if (!count) throw new ConflictError(`${what.name} is being made.`);
   } else {
     try {
-      await prisma.upworkProposalStep.create({ data: { jobUserId: link.id, step: HTML_STEP, ...running } });
+      await prisma.upworkProposalStep.create({ data: { jobUserId: link.id, step: what.step, ...running } });
     } catch {
-      throw new ConflictError('The HTML email is being made.');
+      throw new ConflictError(`${what.name} is being made.`);
     }
   }
   if (route.via === 'tab') {
     await prisma.upworkAiTask.create({
-      data: { id: runId, userId: link.userId, jobId: link.jobId, kind: 'proposal', step: HTML_STEP, site: route.site, level: route.level, auto, question },
+      data: { id: runId, userId: link.userId, jobId: link.jobId, kind: 'proposal', step: what.step, site: route.site, level: route.level, auto, question },
     });
     return { task: { id: runId, site: route.site }, done: Promise.resolve() };
   }
-  const done = runOnKey(link, HTML_STEP, route as Route & { key: NonNullable<Route['key']> }, runId, question).catch((error: unknown) =>
-    logger.error({ err: error, jobUserId: link.id }, 'The HTML email could not be saved'),
+  const done = runOnKey(link, what.step, route as Route & { key: NonNullable<Route['key']> }, runId, question).catch((error: unknown) =>
+    logger.error({ err: error, jobUserId: link.id }, 'The HTML email or CV could not be saved'),
   );
   return { task: null, done };
+}
+
+// ------------------------------------------------------------------ step 6: the CV (2026-12-23, proposal-cv.ts)
+
+const NO_TEMPLATE = 'Upload this bidder’s CV template first (CV → Template and facts), or untick CV.';
+
+/** What the CV is made from now; another value later: "Out of date". `name`: the bidder on it. */
+const cvInputs = (template: CvTemplate, job: LinkRow['job']): Inputs => ({
+  template: template.sha256,
+  facts: hashOf(template.facts),
+  job: hashOf([job.title, job.description, job.skills]),
+  name: template.bidder,
+});
+
+const CV_WHY: Record<string, string> = { template: 'the CV template changed', facts: 'the facts changed', job: 'the job changed', name: 'the bidder changed' };
+
+function whyCvOld(row: StepRow | undefined, template: CvTemplate | null, job: LinkRow['job']): string[] {
+  const saved = inputsOf(row?.inputs);
+  if (!row?.text || !saved) return [];
+  if (!template) return ['the bidder changed, and this one has no CV template'];
+  const now = cvInputs(template, job);
+  return Object.keys(CV_WHY).filter((key) => saved[key] !== now[key]).map((key) => CV_WHY[key]!);
+}
+
+/** The CV as made (null: none): all its files are built from. */
+const cvBuildFrom = (row: StepRow | undefined | null): CvBuild | null => {
+  const saved = inputsOf(row?.inputs);
+  return row?.text ? cvBuildOf({ json: row.text, sha256: saved?.['template'], name: saved?.['name'] }) : null;
+};
+
+/** The bidder's contact details as they are now: a new phone number needs no new run. */
+const withDetails = async (userId: string, build: CvBuild): Promise<CvBuild> => ({ ...build, details: cvDetailsOf(await bidderNamed(userId, build.name)) });
+
+const cvRowOf = (jobUserId: string) => prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId, step: CV_STEP } } });
+
+/** Whether Run all must make the CV: ticked, and none, an old one or a failed one. */
+async function cvNeed(link: LinkRow): Promise<'no' | 'yes' | 'running'> {
+  const own = await prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalCv: true, proposalBidderName: true } });
+  if (!own?.proposalCv) return 'no';
+  const row = await cvRowOf(link.id);
+  if (row && RUNNING.includes(row.status)) return 'running';
+  if (!row?.text || row.status === 'failed') return 'yes';
+  return whyCvOld(row, await cvTemplateOf(link.userId, own.proposalBidderName), link.job).length ? 'yes' : 'no';
+}
+
+async function startCv(link: LinkRow, given: StepInput, auto: boolean): Promise<{ task: ProposalStarted['task']; done: Promise<void> }> {
+  const own = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id: link.id }, select: { proposalBidderName: true } });
+  const template = await cvTemplateOf(link.userId, own.proposalBidderName);
+  if (!template) throw new BadRequestError(NO_TEMPLATE);
+  const question = await cvQuestion(template, link.job, cvDetailsOf(await bidderNamed(link.userId, own.proposalBidderName)));
+  return startExtraRun(link, { step: CV_STEP, method: 'proposalCv', name: 'The CV' }, question, cvInputs(template, link.job), given, auto);
+}
+
+export async function generateCv(actor: UpworkActor, id: string, given: StepInput): Promise<ProposalStarted> {
+  const link = await ownLink(actor, id);
+  await expireStale(link, await stepRows(link.id));
+  const started = await startCv(link, given, false);
+  return { view: await view(link, actor.id), ...started };
+}
+
+/** The "CV" tick. */
+export async function saveCvOn(actor: UpworkActor, id: string, on: boolean): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalCv: on } });
+  return view(link, actor.id);
+}
+
+/** The job's bidder's template and facts, for every job they bid on. */
+export async function saveCv(actor: UpworkActor, id: string, input: { file: { name: string; bytes: Buffer } | null; facts: string }): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  if (!link.proposalBidderName?.trim()) throw new BadRequestError('Choose the bidder first: a CV template belongs to a bidder.');
+  await saveCvTemplate(link.userId, link.proposalBidderName, input);
+  return view(link, actor.id);
+}
+
+/** The job's bidder's template, as uploaded. */
+export async function cvTemplateFor(actor: UpworkActor, id: string): Promise<CvTemplate> {
+  const link = await ownLink(actor, id);
+  const template = await cvTemplateOf(link.userId, link.proposalBidderName);
+  if (!template) throw new BadRequestError(NO_TEMPLATE);
+  return template;
+}
+
+export async function downloadCv(actor: UpworkActor, id: string, format: CvFormat) {
+  const link = await findOwned(actor, id);
+  const build = cvBuildFrom(await cvRowOf(link.id));
+  if (!build) throw new BadRequestError('The CV is not made yet.');
+  return cvFile(await withDetails(link.userId, build), format);
+}
+
+/** The CV the job's email carries (null: "CV" is not ticked). Ticked and not ready: refused, saying why. */
+export async function cvForEmail(link: LinkRow): Promise<CvBuild | null> {
+  if (!link.proposalCv) return null;
+  const row = await cvRowOf(link.id);
+  if (row && RUNNING.includes(row.status)) throw new BadRequestError('The CV is being made: wait for it, or untick CV.');
+  const build = cvBuildFrom(row);
+  if (!row || !build) throw new BadRequestError('The CV is not made yet: generate it, or untick CV.');
+  const why = whyCvOld(row, await cvTemplateOf(link.userId, link.proposalBidderName), link.job);
+  if (why.length) throw new BadRequestError(`The CV is out of date (${why.join(', ')}): generate it again, or untick CV.`);
+  return withDetails(link.userId, build);
+}
+
+/** A mailbox signed in in the browser: betaU and betaM type the email there, and cannot attach a file. */
+export async function refuseCvInBrowser(userId: string, mailboxId: string): Promise<void> {
+  const box = await prisma.upworkMailbox.findFirst({ where: { id: mailboxId, userId }, select: { kind: true, address: true } });
+  if (box?.kind === 'browser') {
+    throw new BadRequestError(`${box.address} sends from your browser, which cannot attach the CV. Add it with an app password (My profile → Mail), pick another mailbox, or untick CV.`);
+  }
 }
 
 // ------------------------------------------------------------------ betaU's window (ai-tasks.ts)
@@ -1387,18 +1594,18 @@ export async function proposalTaskTaken(task: TaskRow): Promise<void> {
   });
 }
 
-/** betaU's answer: the text (step 5: the HTML), or (empty) asked once more by the caller. Ignored when the step moved on. */
-export async function proposalTaskAnswer(task: TaskRow, answer: string, model: string | null): Promise<{ text: string | null }> {
-  const text = resultOf(task.step ?? 0, answer);
-  if (!text) return { text: null };
+/** betaU's answer: the text (step 5: the HTML, step 6: the CV's JSON), or (empty) asked once more by the caller. Ignored when the step moved on. */
+export async function proposalTaskAnswer(task: TaskRow, answer: string, model: string | null): Promise<{ text: string | null; again?: string; failed?: string }> {
   const at = await stepOfTask(task);
-  if (at && (await endStep(at.jobUserId, at.step, task.id, { text, site: task.site, via: 'tab', model }))) {
+  if (!at) return { text: proposalResult(answer) || null };
+  const { text, again, failed } = await resultOf(at.jobUserId, at.step, answer);
+  if (!text) return { text: null, ...(again ? { again } : {}), ...(failed ? { failed } : {}) };
+  if (await endStep(at.jobUserId, at.step, task.id, { text, site: task.site, via: 'tab', model })) {
     await reportWorks(task.userId, task.site);
-    if (at.step <= 4) {
-      await continueRunAll(at.jobUserId, { wait: false }).catch((error: unknown) => logger.error({ err: error, jobUserId: at.jobUserId }, 'Run all could not go on'));
-    }
     if (at.step === HTML_STEP) {
       await afterHtml(at.jobUserId).catch((error: unknown) => logger.error({ err: error, jobUserId: at.jobUserId }, 'Run all’s email could not go'));
+    } else {
+      await continueRunAll(at.jobUserId, { wait: false }).catch((error: unknown) => logger.error({ err: error, jobUserId: at.jobUserId }, 'Run all could not go on'));
     }
   }
   return { text };

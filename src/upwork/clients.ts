@@ -24,7 +24,8 @@ import { prisma } from '../prisma.js';
 import { logger } from '../logger.js';
 import { AI_NAMES, type AiSite } from '../ai/web-search/index.js';
 import { clientKey, weakKeys, type ClientFacts } from './client-key.js';
-import { realCompany, squash, squashCompany } from './contact-text.js';
+import { keepReviewsOfJob, moveReviews } from './client-reviews.js';
+import { isRemoved, realCompany, squash, squashCompany } from './contact-text.js';
 import { NO_CONTACT, byText, jobWriteHooks, peopleJson, peopleOf, samePerson, type UpworkPerson } from './people.js';
 import type { UpworkJobInput } from './upwork.schemas.js';
 
@@ -132,7 +133,12 @@ export function fillFromClient(job: JobRow, client: ClientRow): JobFill {
   if (!job.clientName && client.name) data.clientName = client.name;
   // A job with its own name keeps its own people ("Jorge and Carlos" from an older betaU is split on view).
   if (!job.clientName && job.clientNames.length === 0 && client.names.length > 0) data.clientNames = client.names;
-  if (!realCompany(job.clientCompany, job.title) && realCompany(client.company, job.title)) data.clientCompany = client.company;
+  // A company the user removed on another job's Client card: not this job's either, whatever its text says.
+  const removed = client.notCompany.filter((one) => !isRemoved(one, job.clientNotCompany));
+  if (removed.length > 0) data.clientNotCompany = [...job.clientNotCompany, ...removed];
+  const own = realCompany(job.clientCompany, job.title);
+  if (own && isRemoved(own, client.notCompany)) data.clientCompany = 'Individual';
+  else if (!own && realCompany(client.company, job.title) && !isRemoved(client.company, client.notCompany)) data.clientCompany = client.company;
   if (!job.clientCity && client.city) data.clientCity = client.city;
   if (!job.clientCountry && client.country) data.clientCountry = client.country;
   if (!job.clientMemberSince && client.memberSince) data.clientMemberSince = client.memberSince;
@@ -272,7 +278,10 @@ export async function rememberClient(jobId: string): Promise<void> {
       }
     }
     const linked = job.clientId !== client.id;
-    if (linked) await prisma.upworkJob.update({ where: { id: job.id }, data: { clientId: client.id } });
+    if (linked) {
+      await prisma.upworkJob.update({ where: { id: job.id }, data: { clientId: client.id } });
+      await keepReviewsOfJob(job.id);
+    }
     // Newly linked or merged, a new find, or this job's own Find people just failed and left it
     // nobody while the client has people: this job and the client's other open ones get them.
     const ownFailed = failedEmpty(job) && peopleOpen(job, client);
@@ -338,6 +347,7 @@ async function shareTyped(before: JobRow, job: JobRow, clientId: string): Promis
   for (const other of others) {
     const data: JobFill = {};
     if (job.clientCompany !== before.clientCompany && other.clientCompany !== job.clientCompany) data.clientCompany = job.clientCompany;
+    if (job.clientNotCompany.join('\n') !== before.clientNotCompany.join('\n')) data.clientNotCompany = job.clientNotCompany;
     if (job.clientWebsite !== before.clientWebsite && other.clientWebsite !== job.clientWebsite) data.clientWebsite = job.clientWebsite;
     for (const field of ['clientCity', 'clientCountry'] as const) {
       if (job[field] !== before[field] && other[field] !== job[field] && (!other[field] || other[field] === before[field])) data[field] = job[field];
@@ -384,6 +394,7 @@ export async function clientRetyped(before: JobRow, jobId: string): Promise<void
           name: job.clientName,
           names: job.clientNames,
           company: realCompany(job.clientCompany, job.title),
+          notCompany: job.clientNotCompany,
           city: job.clientCity,
           country: job.clientCountry,
           keys: client.keys.filter((k) => !gone.has(k)),
@@ -408,6 +419,49 @@ const factsOfClient = (client: ClientRow): ClientFacts => ({
   clientMemberSince: client.memberSince,
 });
 
+/** One client kept twice made one: `twin`'s keys, jobs, and the facts and finds `into` lacks go to `into`. */
+async function absorb(into: ClientRow, twin: ClientRow): Promise<ClientRow> {
+  const data: Prisma.UpworkClientUncheckedUpdateInput = { keys: [...new Set([...into.keys, ...twin.keys])] };
+  for (const field of ['name', 'company', 'city', 'country', 'memberSince', 'industry', 'companySize'] as const) {
+    if (!into[field] && twin[field] && !(field === 'company' && isRemoved(twin.company, into.notCompany))) data[field] = twin[field];
+  }
+  if (twin.notCompany.length > 0) data.notCompany = [...new Set([...into.notCompany, ...twin.notCompany])].filter((one) => !isRemoved(one, [into.company ?? '']));
+  if (into.names.length === 0 && twin.names.length > 0) data.names = twin.names;
+  if (twin.upworkId && !into.upworkId) data.upworkId = twin.upworkId;
+  const better = (mine: string | null, theirs: string | null) => isFinal(theirs) && (!isFinal(mine) || (mine === 'not_found' && theirs === 'found'));
+  if (better(into.peopleStatus, twin.peopleStatus)) {
+    Object.assign(data, { people: (twin.people ?? []) as Prisma.InputJsonValue, peopleStatus: twin.peopleStatus, peopleMessage: twin.peopleMessage, peopleBy: twin.peopleBy, peopleAt: twin.peopleAt });
+  }
+  if (better(into.contactStatus, twin.contactStatus) && twin.contact) {
+    Object.assign(data, { contact: twin.contact as Prisma.InputJsonValue, contactStatus: twin.contactStatus, contactBy: twin.contactBy, contactAt: twin.contactAt });
+  }
+  return prisma.$transaction(async (tx) => {
+    await tx.upworkJob.updateMany({ where: { clientId: twin.id }, data: { clientId: into.id } });
+    await moveReviews(tx, twin.id, into.id);
+    // Deleted first: its Upwork id moves to the one kept.
+    await tx.upworkClient.delete({ where: { id: twin.id } });
+    return tx.upworkClient.update({ where: { id: into.id }, data });
+  });
+}
+
+/**
+ * The user said this job's client is `clientId`'s (`client-match.ts`): one client from now on, so their next jobs get
+ * what is known by themselves. Never two Upwork accounts.
+ */
+export async function joinClients(jobId: string, clientId: string): Promise<void> {
+  const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
+  const theirs = await prisma.upworkClient.findUnique({ where: { id: clientId } });
+  if (!theirs || job.clientId === clientId) return;
+  const mine = job.clientId ? await prisma.upworkClient.findUnique({ where: { id: job.clientId } }) : null;
+  const ids = new Set([job.clientUpworkId, mine?.upworkId, theirs.upworkId].filter(Boolean));
+  if (ids.size > 1) return;
+  if (mine) await absorb(theirs, mine);
+  else {
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { clientId } });
+    await keepReviewsOfJob(jobId);
+  }
+}
+
 /**
  * Other client rows that are this job's client too (a key of the job on them, no other Upwork
  * account, nothing that differs): merged into `client` — keys, facts it lacks, people and
@@ -420,26 +474,7 @@ async function mergeTwins(client: ClientRow, job: JobRow, keys: string[]): Promi
   for (const twin of twins) {
     if (twin.upworkId && (into.upworkId || (job.clientUpworkId && twin.upworkId !== job.clientUpworkId))) continue;
     if (conflicts(twin, job) || conflicts(twin, factsOfClient(into))) continue;
-    const data: Prisma.UpworkClientUncheckedUpdateInput = { keys: [...new Set([...into.keys, ...twin.keys])] };
-    for (const field of ['name', 'company', 'city', 'country', 'memberSince', 'industry', 'companySize'] as const) {
-      if (!into[field] && twin[field]) data[field] = twin[field];
-    }
-    if (into.names.length === 0 && twin.names.length > 0) data.names = twin.names;
-    if (twin.upworkId && !into.upworkId) data.upworkId = twin.upworkId;
-    const better = (mine: string | null, theirs: string | null) => isFinal(theirs) && (!isFinal(mine) || (mine === 'not_found' && theirs === 'found'));
-    if (better(into.peopleStatus, twin.peopleStatus)) {
-      Object.assign(data, { people: (twin.people ?? []) as Prisma.InputJsonValue, peopleStatus: twin.peopleStatus, peopleMessage: twin.peopleMessage, peopleBy: twin.peopleBy, peopleAt: twin.peopleAt });
-    }
-    if (better(into.contactStatus, twin.contactStatus) && twin.contact) {
-      Object.assign(data, { contact: twin.contact as Prisma.InputJsonValue, contactStatus: twin.contactStatus, contactBy: twin.contactBy, contactAt: twin.contactAt });
-    }
-    const target = into;
-    into = await prisma.$transaction(async (tx) => {
-      await tx.upworkJob.updateMany({ where: { clientId: twin.id }, data: { clientId: target.id } });
-      // Deleted first: its Upwork id moves to the one kept.
-      await tx.upworkClient.delete({ where: { id: twin.id } });
-      return tx.upworkClient.update({ where: { id: target.id }, data });
-    });
+    into = await absorb(into, twin);
   }
   return into;
 }

@@ -1,6 +1,6 @@
 /**
  * Find contact, the part that asks others: the client's own website, and the
- * contact services with the user's own key (Hunter, Tavily, Prospeo, Icypeas, SignalHire;
+ * contact services with the user's own key (Hunter, Tavily, Prospeo, Icypeas, SignalHire, ContactOut;
  * `service-keys.ts`). Each call answers with plain facts, or throws a
  * SourceError worded for the person who pressed the button (`keyProblem`: the
  * key was refused or its credits are gone). `contact.service.ts` decides what
@@ -70,6 +70,13 @@ export function plainName(name: string): string {
   return plain || name.trim();
 }
 
+/** The key's credits are used up (another key of the owner takes over). */
+export class NoCredits extends SourceError {
+  constructor(service: string) {
+    super(`${service} has no credits left.`, true);
+  }
+}
+
 /** 429: the service's rate limit. Its headers say which limit (Prospeo: per minute or per day). */
 export class RateLimited extends SourceError {
   constructor(
@@ -87,16 +94,24 @@ async function call(
   init: RequestInit,
   /** What a 402 means here, when not "no credits left" (SignalHire's people search: its daily limit). */
   paymentRequired?: string,
+  timeoutMs = TIMEOUT_MS,
 ): Promise<{ status: number; body: Json; raw: unknown; headers: Headers }> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   } catch {
     throw new SourceError(`${service} did not answer.`);
   }
   const raw: unknown = await response.json().catch(() => null);
   const body = obj(raw);
-  if (response.status === 401 || response.status === 403) throw new SourceError(`${service} refused the API key.`, true);
+  if (response.status === 401 || response.status === 403) {
+    // Some say more than "refused" with a 403: Hunter its limit a minute, ContactOut no credits or a part the key's plan lacks.
+    const why = response.status === 403 ? JSON.stringify(body).slice(0, 1000) : '';
+    if (/too_many_requests/i.test(why)) throw new RateLimited(service, response.headers);
+    if (/out of credits|no credits|insufficient.credits/i.test(why)) throw new NoCredits(service);
+    if (/no access/i.test(why)) throw new SourceError(`${service}: this API key has no access to this search.`, true);
+    throw new SourceError(`${service} refused the API key.`, true);
+  }
   if (response.status === 402) throw new SourceError(paymentRequired ?? `${service} has no credits left.`, true);
   if (response.status === 429) throw new RateLimited(service, response.headers);
   if (response.status >= 500) throw new SourceError(`${service} has a problem (${response.status}).`);
@@ -659,6 +674,10 @@ const icypeasHeaders = (key: string) => ({ authorization: key });
 export const icypeasWait = { everyMs: 3_000, maxMs: 60_000 };
 
 function icypeasFailure(body: Json, what: string): never {
+  // No credits comes as a 200 with `success: false` (docs: InsufficientCredits, "insufficient_credits"): the key's problem,
+  // so the owner's next key takes over (2026-12-23).
+  const said = JSON.stringify(body).slice(0, 2000);
+  if (/insufficient.?(?:credits|funds)/i.test(said)) throw new NoCredits('Icypeas');
   const errors = list(body['validationErrors']).map((row) => str(row['message'])).filter(Boolean);
   throw new SourceError(`Icypeas could not ${what}${errors.length ? `: ${errors.join('; ')}` : '.'}`);
 }
@@ -720,6 +739,7 @@ async function icypeasEmailOnce(key: string, ask: { firstname: string; lastname:
     const item = list(read.body['items'])[0];
     const status = str(item?.['status']);
     if (!status || ['NONE', 'SCHEDULED', 'IN_PROGRESS'].includes(status)) continue;
+    if (status === 'INSUFFICIENT_FUNDS') throw new NoCredits('Icypeas');
     const rows = list(obj(item?.['results'])['emails']);
     const found = rows.find((row) => !['undeliverable', 'not_found'].includes(str(row['certainty']) ?? ''));
     const email = str(found?.['email']);
@@ -914,4 +934,137 @@ export async function signalhirePerson(key: string, item: string): Promise<(Foun
   } finally {
     hook?.done();
   }
+}
+
+// ------------------------------------------------------------------ ContactOut
+
+/**
+ * ContactOut (api.contactout.com, docs read 2026-12-23): emails, work and personal, and phones. Three kinds of
+ * credit: email and phone (1 each, only when found) and search (1 per profile its enrich or people search returns).
+ */
+const CONTACTOUT = 'https://api.contactout.com/v1';
+/** It checks work emails while it answers: longer than the others. */
+const CONTACTOUT_MS = 45_000;
+
+const contactoutHeaders = (key: string) => ({ authorization: 'basic', token: key, accept: 'application/json' });
+
+/** One ContactOut call. Null: it has no such person (404, by the status or in the body). */
+async function contactoutCall(key: string, path: string, body?: Json): Promise<Json | null> {
+  const init: RequestInit = body ? post(contactoutHeaders(key), body) : { headers: contactoutHeaders(key) };
+  const answer = await call('ContactOut', `${CONTACTOUT}${path}`, init, undefined, CONTACTOUT_MS);
+  const status = Number(answer.body['status_code'] ?? answer.status);
+  if (answer.status === 404 || status === 404) return null;
+  if (answer.status >= 400 || status >= 400) {
+    const why = str(answer.body['message'], 200);
+    throw new SourceError(`ContactOut could not look this person up${why ? `: ${why}` : ` (${status})`}.`);
+  }
+  return answer.body;
+}
+
+/** What ContactOut says of a person besides the contact shown. */
+export interface ContactoutExtra {
+  /** Every email and phone it gave, the best first (all are kept). */
+  emails: string[];
+  phones: string[];
+  /** Their current company: name, domain and website (empty: not said). */
+  employers: string[];
+  /** The key had no phone credits, so only the email was asked. */
+  noPhoneCredits: boolean;
+}
+
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value : [value]).filter((v): v is string => typeof v === 'string');
+
+function contactoutProfile(profile: Json, noPhoneCredits: boolean): FoundPerson & ContactoutExtra {
+  const checked = obj(profile['work_email_status']);
+  const sure = (email: string) => (/^verified$/i.test(str(checked[email]) ?? '') ? 1 : 0);
+  // A checked work email first, then the other work ones, the personal ones, and any other.
+  const work = strings(profile['work_email']).sort((a, b) => sure(b) - sure(a));
+  const emails = [...work, ...strings(profile['personal_email']), ...strings(profile['email'])].map((v) => goodEmail(v)).filter((v): v is string => Boolean(v));
+  const phones = strings(profile['phone']).map((v) => goodPhone(v)).filter((v): v is string => Boolean(v));
+  const company = obj(profile['company']);
+  const url = str(profile['url'], 300) ?? str(profile['linkedin_url'], 300);
+  const all = [...new Set(emails)];
+  return {
+    name: plainName(str(profile['full_name']) ?? ''),
+    title: currentTitle(profile),
+    email: all[0] ?? null,
+    phone: phones[0] ?? null,
+    linkedin: url ? linkedinUrl(url, 'in') : null,
+    emails: all.slice(0, 5),
+    phones: [...new Set(phones)].slice(0, 5),
+    employers: [...new Set([str(company['name']), str(company['domain']), str(company['website'])].filter((v): v is string => Boolean(v)))],
+    noPhoneCredits,
+  };
+}
+
+/** The title of the current job, else the headline. */
+function currentTitle(profile: Json): string | null {
+  const now = list(profile['experience']).find((job) => job['is_current'] === true);
+  return str(now?.['title'], 100) ?? str(profile['title'], 100) ?? str(profile['headline'], 100);
+}
+
+/**
+ * One person. A LinkedIn with the name known: the contact details alone (email and phone credits). A LinkedIn alone
+ * (`named` false), or a full name at a company: its enrich, which also says who they are (1 search credit more).
+ * A key with no phone credits left is asked again for the email only. Null: not known; nothing is spent.
+ */
+export async function contactoutPerson(
+  key: string,
+  who: { linkedin: string; named: boolean } | { name: string; domain: string | null; company: string | null },
+): Promise<(FoundPerson & ContactoutExtra) | null> {
+  const ask = (phone: boolean) =>
+    kept('contactout-person', { who, phone }, async () => {
+      let body: Json | null;
+      if ('linkedin' in who && who.named) {
+        const query = new URLSearchParams({ profile: who.linkedin, include_phone: String(phone), email_type: 'personal,work' });
+        body = await contactoutCall(key, `/people/linkedin?${query}`);
+      } else {
+        const at =
+          'linkedin' in who
+            ? { linkedin_url: who.linkedin }
+            : { full_name: firstLast(who.name), ...(who.domain ? { company_domain: [rootDomain(who.domain)] } : { company: companyNames(who.company) }) };
+        body = await contactoutCall(key, '/people/enrich', { ...at, include: ['work_email', 'personal_email', ...(phone ? ['phone'] : [])] });
+      }
+      const profile = obj(body?.['profile']);
+      return Object.keys(profile).length ? contactoutProfile(profile, !phone) : null;
+    });
+  try {
+    return await ask(true);
+  } catch (error) {
+    // Out of phone credits only? The email may still be paid for; when not, this fails the same way.
+    if (!(error instanceof NoCredits)) throw error;
+    return ask(false);
+  }
+}
+
+/** One person ContactOut's people search found: no contacts yet. */
+export interface ContactoutLead {
+  name: string;
+  title: string | null;
+  linkedin: string;
+  employers: string[];
+}
+
+/** Those of a name now at a company, else its top (founders, owners, chiefs): 1 search credit each, at most 5. */
+export async function contactoutPeople(key: string, where: { domain: string | null; company: string | null }, name: string | null): Promise<ContactoutLead[]> {
+  const ask: Json = {
+    page: 1,
+    page_size: 5,
+    ...(name ? { name } : { job_title: TOP_TITLES }),
+    ...(where.domain ? { domain: [`https://${rootDomain(where.domain)}`] } : { company: companyNames(where.company) }),
+    match_experience: 'current',
+    reveal_info: false,
+  };
+  return kept('contactout-people', ask, async () => {
+    const body = await contactoutCall(key, '/people/search', ask);
+    // An object by the LinkedIn address; an empty list when nobody.
+    return Object.entries(obj(body?.['profiles'])).flatMap(([url, value]): ContactoutLead[] => {
+      const row = obj(value);
+      const person = str(row['full_name']);
+      const linkedin = linkedinUrl(url, 'in');
+      const company = obj(row['company']);
+      if (!person || !linkedin) return [];
+      return [{ name: plainName(person), title: currentTitle(row), linkedin, employers: [str(company['name']), str(company['domain'])].filter((v): v is string => Boolean(v)) }];
+    });
+  });
 }

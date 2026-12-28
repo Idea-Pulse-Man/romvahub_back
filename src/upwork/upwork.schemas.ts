@@ -17,6 +17,16 @@ export const AI_SITE_VALUES = ['chatgpt', 'gemini', 'claude', 'deepseek', 'grok'
 const count = z.number().int().min(0).max(1_000_000).nullish();
 const money = z.number().min(0).max(100_000_000).nullish();
 
+const OneReviewSchema = z
+  .object({ rating: z.number().min(0).max(5).nullish(), review: text(3_000) })
+  .transform(({ rating, review }) => ({ rating: rating || null, review: review ?? '' }))
+  .nullish()
+  .transform((one) => (one && (one.review || one.rating) ? one : null));
+/** A past job of the client with both reviews (`PastJob` in `reviews.ts`). */
+const PastJobSchema = z
+  .object({ title: text(300), dates: text(60), freelancer: text(100), byFreelancer: OneReviewSchema, byClient: OneReviewSchema })
+  .transform((job) => ({ ...job, title: job.title ?? '', dates: job.dates || null, freelancer: job.freelancer ?? '' }));
+
 /** One scraped Upwork job (the betaU extension). Only `upworkId`, `url` and `title` are required. */
 export const UpworkJobInputSchema = z.object({
   /** Upwork's job id: the `~01…` in the job's link (with or without the `~`). */
@@ -105,6 +115,11 @@ export const UpworkJobInputSchema = z.object({
         .array(z.object({ review: text(3_000), freelancer: text(100) }))
         .max(30)
         .nullish(),
+      /**
+       * betaU 3.1.3+: each past job with both reviews, marked by who wrote it (`reviews.ts`), kept on the client
+       * (`client-reviews.ts`). A list that cannot be read never stops the job's save.
+       */
+      pastJobs: z.array(PastJobSchema).max(200).nullish().catch(null),
     })
     .nullish(),
   /**
@@ -141,7 +156,7 @@ export const QuickFindRunSchema = z.object({ job: UpworkJobInputSchema, backup: 
 /** betaU 2.3.0+: a watch's job skipped because the quick find (`site`) found nothing about its client. */
 export const QuickFindNobodySchema = z.object({ job: UpworkJobInputSchema, site: z.enum(AI_SITE_VALUES) });
 
-export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'reply', 'flagged', 'skipped']);
+export const UpworkJobStatusSchema = z.enum(['new', 'saved', 'applied', 'reply', 'warm', 'flagged', 'skipped']);
 
 const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.');
 
@@ -159,7 +174,8 @@ export const UPWORK_SORT_DIR: Record<UpworkSort, 'asc' | 'desc'> = {
 };
 
 export const ListUpworkJobsQuerySchema = z.object({
-  q: z.string().trim().max(200).optional(),
+  /** Up to a reply's whole summary, pasted from the inbox. */
+  q: z.string().trim().max(2000).optional(),
   status: UpworkJobStatusSchema.optional(),
   payType: z.enum(['hourly', 'fixed']).optional(),
   /** Scraped on or after / before or on (the date, in `tz`). */
@@ -218,8 +234,8 @@ const linkedin = (kind: 'in' | 'company') =>
     .refine((value) => value === null || linkedinUrl(value, kind) !== null, `Not a LinkedIn link (linkedin.com/${kind}/…).`)
     .transform((value) => (value ? linkedinUrl(value, kind) : null));
 
-export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', ...AI_SITE_VALUES] as const;
-export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const;
+export const SEARCH_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'contactout', ...AI_SITE_VALUES] as const;
+export const KEY_SERVICE_VALUES = ['hunter', 'tavily', 'prospeo', 'icypeas', 'signalhire', 'contactout', 'openai', 'gemini', 'anthropic', 'deepseek', 'xai'] as const;
 
 const personId = z.string().trim().min(1).max(40);
 const via = z.enum(['api', 'tab']).nullish();
@@ -252,6 +268,11 @@ export const FindLinkedinSchema = z.object({
 
 export const PersonParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), personId });
 export const MarkPersonSchema = z.object({ right: z.boolean() });
+/** Merge: the other card, which goes into this one. */
+export const MergePersonSchema = z.object({ withId: personId });
+
+/** "Find same client": the client picked in the pop-up, and which of their people. */
+export const UseClientMatchSchema = z.object({ matchId: z.string().trim().min(1).max(60), personIds: z.array(personId).min(1).max(10) });
 
 /** The client's person to show and contact: one of the names the reviews gave. */
 export const ClientPersonSchema = z.object({ name: z.string().trim().min(1).max(50) });
@@ -345,6 +366,8 @@ export const BetaULogsSchema = z.object({
 export const BetaULogFileQuerySchema = z.object({
   user: z.uuid().optional(),
   days: z.coerce.number().int().min(1).max(30).default(7),
+  /** `1`: only the lines not downloaded before (`days` is not used). */
+  new: z.literal('1').optional(),
 });
 
 /** Upwork → My profile. */
@@ -359,7 +382,7 @@ export const MyUpworkSchema = z.object({
   contactChain: z
     .object({
       on: z.boolean(),
-      order: z.array(z.enum(['prospeo', 'icypeas', 'hunter', 'signalhire'])).max(4),
+      order: z.array(z.enum(['prospeo', 'icypeas', 'hunter', 'signalhire', 'contactout'])).max(5),
     })
     .optional(),
   /**
@@ -381,7 +404,7 @@ export const MyUpworkSchema = z.object({
 });
 // ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
 
-export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml'] as const;
+export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv'] as const;
 
 const methodModels = {
   window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
@@ -456,6 +479,23 @@ export const BidderSchema = z.object({
   /** The hourly rate (2026-12-21; step 2 writes it in the proposal; left out: the job keeps the one it has). */
   rate: z.string().max(40).nullish(),
 });
+/** A bidder profile (2026-12-23); `oldName`: the one edited (null: a new one). Checked further in `bidders.ts`. */
+export const BidderProfileSchema = z.object({
+  oldName: z.string().trim().min(1).max(80).nullish(),
+  name: z.string().trim().min(1, 'Write the bidder’s name.').max(80),
+  country: z.string().max(60).nullable().default(null),
+  address: z.string().max(300).nullable().default(null),
+  rate: z.string().max(40).nullable().default(null),
+  birth: z.string().max(10).nullable().default(null),
+  title: z.string().max(120).nullable().default(null),
+  whatsapp: z.string().max(40).nullable().default(null),
+  phone: z.string().max(40).nullable().default(null),
+  email: z.string().max(200).nullable().default(null),
+  linkedin: z.string().max(300).nullable().default(null),
+  website: z.string().max(300).nullable().default(null),
+  notes: z.string().max(2000).nullable().default(null),
+  mailboxes: z.array(z.string().max(200)).max(100).default([]),
+});
 export const BidderQuerySchema = z.object({ name: z.string().trim().min(1).max(80) });
 
 // Proposal emails (PLAN.md §1 phase 2, 2026-12-17).
@@ -498,6 +538,22 @@ export const UpworkMailSettingsSchema = z.object({
   autoFollow: z.boolean().nullish(),
   autoFollowDays: z.number().int().min(1).max(30).nullish(),
 });
+/** The footer's signature of one bidder (2026-12-23); empty fields are left out of the email. */
+export const SignatureSchema = z.object({
+  bidder: z.string().trim().min(1).max(80),
+  layout: z.enum(['lines', 'logo']).optional(),
+  logo: z.string().max(500).nullish(),
+  title: z.string().max(120).nullish(),
+  address: z.string().max(300).nullish(),
+  phone: z.string().max(40).nullish(),
+  mobile: z.string().max(40).nullish(),
+  whatsapp: z.string().max(40).nullish(),
+  website: z.string().max(300).nullish(),
+  closing: z.string().max(600).nullish(),
+  banner: z.string().max(500).nullish(),
+  bannerLink: z.string().max(500).nullish(),
+});
+export const SignatureQuerySchema = z.object({ bidder: z.string().trim().min(1).max(80) });
 /** PLAN.md §9: a job's auto follow-up cancelled, or planned again. */
 export const AutoFollowSchema = z.object({ on: z.boolean() });
 export const MailMarkParamsSchema = z.object({ markId: z.uuid('Not a valid mark id.') });
@@ -546,6 +602,9 @@ export const GenerateHtmlSchema = z.object({
   mode: z.enum(['ai', 'website', 'free']).nullish(),
   designs: z.number().int().min(1).max(3).nullish(),
 });
+/** The CV with the proposal (2026-12-23): the tick, and the file asked for. */
+export const CvOnSchema = z.object({ on: z.boolean() });
+export const CvFileQuerySchema = z.object({ format: z.enum(['pdf', 'docx']).default('pdf') });
 export const HtmlEditSchema = z.object({ html: z.string().max(600_000).nullish(), keep: z.boolean().optional() });
 const hex = z.string().regex(/^#[0-9a-f]{6}$/i, 'A color is #rrggbb.');
 export const RecolorSchema = z.object({ map: z.record(hex, hex).nullish(), brand: z.string().max(64).nullish() });
@@ -597,7 +656,7 @@ export const DraftAiSchema = z.object({ what: z.enum(['words', 'design']), desig
 export const DraftSendSchema = z.object({ mailboxId: z.uuid('Pick a mailbox to send from.'), test: z.boolean().optional() });
 export const FollowUpSchema = z.object({ jobUserId: z.uuid() });
 /** PLAN.md §12: the folders of the user's password mailboxes. */
-const mailFolder = z.enum(['inbox', 'spam', 'sent', 'drafts', 'trash']);
+const mailFolder = z.enum(['inbox', 'spam', 'sent', 'drafts', 'archive', 'trash']);
 const mailUid = z.coerce.number().int().min(1).max(4_294_967_295);
 const mailValidity = z.string().regex(/^\d{1,20}$/, 'Load the list again.');
 const mailPlace = { folder: mailFolder, uid: mailUid, validity: mailValidity };
@@ -607,16 +666,28 @@ export const MailBoxParamsSchema = z.object({ boxId: z.uuid('Not a valid mailbox
 /** A mailbox, or `all` (every password mailbox together). */
 export const MailListParamsSchema = z.object({ boxId: z.union([z.literal('all'), z.uuid('Not a valid mailbox id.')]) });
 export const MailFoldersQuerySchema = z.object({ fresh });
-export const MailListQuerySchema = z.object({ folder: mailFolder.default('inbox'), page: z.coerce.number().int().min(1).max(100_000).default(1), q: z.string().trim().max(200).default(''), fresh });
+export const MailListQuerySchema = z.object({ folder: mailFolder.default('inbox'), page: z.coerce.number().int().min(1).max(100_000).default(1), q: z.string().trim().max(200).default(''), view: z.enum(['all', 'focused', 'other']).default('all'), only: z.enum(['all', 'unread', 'flagged']).default('all'), order: z.enum(['new', 'old']).default('new'), fresh });
 export const MailPlaceSchema = z.object(mailPlace);
 export const MailFileQuerySchema = z.object({ ...mailPlace, part: z.string().regex(/^\d+(\.\d+)*$/) });
 export const MailActSchema = z.object({
   folder: mailFolder,
   validity: mailValidity,
   uids: z.array(mailUid).min(1).max(300),
-  action: z.enum(['read', 'unread', 'spam', 'notspam', 'trash', 'restore']),
+  action: z.enum(['read', 'unread', 'flag', 'unflag', 'spam', 'notspam', 'archive', 'inbox', 'trash', 'restore']),
 });
 export const MailReplySchema = z.object({ ...mailPlace, to: mailTo, subject: z.string().max(500).default(''), text: z.string().max(50_000), anyway: z.boolean().default(false) });
+export const MailForwardSchema = z.object({ ...mailPlace, to: mailTo, text: z.string().max(50_000).default(''), anyway: z.boolean().default(false) });
+export const MailReadAllSchema = z.object({ folder: mailFolder });
+/** PLAN.md §17: the emails romva sent and everyone they went to. */
+export const MailTrackQuerySchema = z.object({
+  q: z.string().trim().max(200).default(''),
+  status: z.enum(['all', 'waiting', 'sent', 'replied', 'bounced', 'unsubscribed', 'failed']).default('all'),
+  kind: z.enum(['all', 'proposal', 'followup', 'email', 'reply', 'forward']).default('all'),
+  from: z.string().trim().max(320).default(''),
+  days: z.coerce.number().int().min(0).max(3650).default(0),
+  page: z.coerce.number().int().min(1).max(100_000).default(1),
+});
+export const MailTrackPersonSchema = z.object({ email: z.string().trim().toLowerCase().max(320).pipe(z.email('Not an email address.')) });
 export const MailReplyAiSchema = z.object({ ...mailPlace, notes: z.string().max(3000).default(''), ...aiRoute });
 export const MailBoxDraftSchema = z.object({
   uid: mailUid,
@@ -692,6 +763,7 @@ export type BetaULogFileQuery = z.infer<typeof BetaULogFileQuerySchema>;
 export type MyUpworkInput = z.infer<typeof MyUpworkSchema>;
 export type SaveKeyInput = z.infer<typeof SaveKeySchema>;
 export type SaveContactInput = z.infer<typeof SaveContactSchema>;
+export type UseClientMatchInput = z.infer<typeof UseClientMatchSchema>;
 export type ClientInfoInput = z.infer<typeof ClientInfoSchema>;
 export type DeleteUpworkJobsInput = z.infer<typeof DeleteUpworkJobsSchema>;
 export type CreateUpworkTokenInput = z.infer<typeof CreateUpworkTokenSchema>;

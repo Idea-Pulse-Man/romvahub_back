@@ -6,12 +6,12 @@
  * mailbox. Only the user's own mailboxes: `ownMailbox` refuses everyone else's, an admin's request too.
  *
  * One connection per mailbox, kept a few minutes for the next click. `mail-imap.ts` (the 5-minute reader) has its
- * own and never writes. Google and Microsoft sign-in mailboxes are "send only", and browser ones have no password:
+ * own and never writes; the bounces it marked are put in Trash here (`trashNotFound`). Google and Microsoft sign-in mailboxes are "send only", and browser ones have no password:
  * they are not here.
  */
 import { load } from 'cheerio';
-import { ImapFlow } from 'imapflow';
-import { simpleParser } from 'mailparser';
+import { ImapFlow, type SearchObject } from 'imapflow';
+import { simpleParser, type Attachment } from 'mailparser';
 import type { Readable } from 'node:stream';
 import { decryptSecret } from '../crypto/secret-box.js';
 import { AppError, BadRequestError, ConflictError, NotFoundError } from '../http/errors.js';
@@ -21,20 +21,23 @@ import type { RouteInput } from './methods.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
 import { imapHostOf, type ImapLogin } from './mail-imap.js';
 import { replyOf, type ReplyTo } from './mail-inbox.js';
-import { emailedBy } from './mail-replies.js';
+import { emailedBy, fromMailSystem } from './mail-replies.js';
 import { escapeHtml, letterHtml } from './mail-styles.js';
 import { savedContact } from './contact.service.js';
 import { seenByUser } from './person-cards.js';
 import { savedPerson } from './saved-people.js';
-import { mailSettings } from './proposal-mail.js';
+import { bannedAmong } from './mail-ban.js';
 import { ANSWER_FORMAT } from './proposal-text.js';
-import { biddersOf } from './proposal.service.js';
+import { biddersOf } from './bidders.js';
 import { isEmail, mimeOf, ownMailbox, sendFrom, type MailAttachment, type OutgoingMail } from './upwork-mailboxes.js';
 
-export const FOLDERS = ['inbox', 'spam', 'sent', 'drafts', 'trash'] as const;
+export const FOLDERS = ['inbox', 'spam', 'sent', 'drafts', 'archive', 'trash'] as const;
 export type FolderKey = (typeof FOLDERS)[number];
-export const MAIL_ACTIONS = ['read', 'unread', 'spam', 'notspam', 'trash', 'restore'] as const;
+export const MAIL_ACTIONS = ['read', 'unread', 'flag', 'unflag', 'spam', 'notspam', 'archive', 'inbox', 'trash', 'restore'] as const;
 export type MailAction = (typeof MAIL_ACTIONS)[number];
+/** The Inbox's two halves, as in Outlook: `other` is mail systems, no-reply senders, automatic answers and newsletters. */
+export type MailView = 'all' | 'focused' | 'other';
+export type MailOnly = 'all' | 'unread' | 'flagged';
 
 /** Emails a page; and, for "All mailboxes", how many pages (each mailbox is read that far). */
 const PAGE = 50;
@@ -178,7 +181,7 @@ async function withBox<T>(userId: string, id: string, work: (conn: Conn, row: Bo
   }
 }
 
-const SPECIAL: Record<string, FolderKey | 'all'> = { '\\Inbox': 'inbox', '\\Junk': 'spam', '\\Sent': 'sent', '\\Drafts': 'drafts', '\\Trash': 'trash', '\\All': 'all' };
+const SPECIAL: Record<string, FolderKey | 'all'> = { '\\Inbox': 'inbox', '\\Junk': 'spam', '\\Sent': 'sent', '\\Drafts': 'drafts', '\\Trash': 'trash', '\\Archive': 'archive', '\\All': 'all' };
 
 /** The mailbox's own folders for ours ("[Gmail]/Spam", "Bulk", "Junk"…): imapflow knows them by their flag, else their name. */
 async function pathsOf(client: ImapClient): Promise<Paths> {
@@ -189,10 +192,12 @@ async function pathsOf(client: ImapClient): Promise<Paths> {
     if (key && !paths[key]) paths[key] = entry.path;
   }
   paths.inbox ??= 'INBOX';
+  // Gmail has no Archive: an archived email is only in All Mail.
+  if (!paths.archive && paths.all) paths.archive = paths.all;
   return paths;
 }
 
-const NAMES: Record<FolderKey, string> = { inbox: 'Inbox', spam: 'Spam', sent: 'Sent', drafts: 'Drafts', trash: 'Trash' };
+const NAMES: Record<FolderKey, string> = { inbox: 'Inbox', spam: 'Spam', sent: 'Sent', drafts: 'Drafts', archive: 'Archive', trash: 'Trash' };
 
 async function pathOf(conn: Conn, folder: FolderKey, create = false): Promise<string | null> {
   conn.paths ??= await pathsOf(conn.client);
@@ -239,7 +244,10 @@ export interface MailRow {
   at: string | null;
   unread: boolean;
   answered: boolean;
+  flagged: boolean;
   files: boolean;
+  /** The start of its words, for the list. */
+  preview: string;
 }
 
 export async function listFolders(userId: string, id: string, fresh = false) {
@@ -325,55 +333,217 @@ const rowOf = (box: BoxRow, folder: FolderKey, validity: string, mail: Fetched):
   at: timeOf(mail)?.toISOString() ?? null,
   unread: folder !== 'drafts' && !mail.flags?.has('\\Seen'),
   answered: Boolean(mail.flags?.has('\\Answered')),
+  flagged: Boolean(mail.flags?.has('\\Flagged')),
   files: partsOf(mail.bodyStructure as Node | undefined).files.some((file) => !file.cid || !file.type.startsWith('image/')),
+  preview: '',
 });
 
 const newestFirst = (a: MailRow, b: MailRow) => (b.at ?? '').localeCompare(a.at ?? '') || b.uid - a.uid;
 
-/** `count` emails of one folder after the newest `skip`, newest first; `q`: only those with these words. */
-async function readRows(conn: Conn, box: BoxRow, folder: FolderKey, { q, skip, count }: { q: string; skip: number; count: number }): Promise<{ total: number; rows: MailRow[] }> {
+/** The first part with an email's words: the plain one, else the HTML. */
+function wordsPart(root: Node | undefined): { key: string; html: boolean; encoding: string; charset: string } | null {
+  let plain: Node | null = null;
+  let html: Node | null = null;
+  const walk = (node: Node) => {
+    if (node.childNodes && node.type !== 'message/rfc822') return node.childNodes.forEach(walk);
+    if (node.disposition === 'attachment') return;
+    if ((node.type ?? 'text/plain') === 'text/plain') plain ??= node;
+    else if (node.type === 'text/html') html ??= node;
+  };
+  if (root) walk(root);
+  const node = (plain ?? html) as Node | null;
+  return node && { key: node.part ?? '1', html: !plain, encoding: (node.encoding ?? '').toLowerCase(), charset: node.parameters?.['charset'] ?? 'utf-8' };
+}
+
+/** The start of a part as the server sent it (cut anywhere), as one line of words. */
+export function previewOf(raw: Buffer, part: { html: boolean; encoding: string; charset: string }): string {
+  let bytes = raw;
+  if (part.encoding === 'base64') {
+    const clean = raw.toString('latin1').replace(/[^A-Za-z0-9+/]/g, '');
+    bytes = Buffer.from(clean.slice(0, clean.length - (clean.length % 4)), 'base64');
+  } else if (part.encoding === 'quoted-printable') {
+    const text = raw.toString('latin1').replace(/=\r?\n/g, '').replace(/=[0-9A-F]?$/i, '');
+    bytes = Buffer.from(text.replace(/=([0-9A-F]{2})/gi, (_all, hex: string) => String.fromCharCode(parseInt(hex, 16))), 'latin1');
+  }
+  let text: string;
+  try {
+    text = new TextDecoder(part.charset).decode(bytes);
+  } catch {
+    text = bytes.toString('utf8');
+  }
+  // A letter cut in two at the end, and a tag cut in two.
+  text = text.replace(/\ufffd+$/, '');
+  if (part.html) text = wordsOf(text.replace(/<[^>]*$/, ''));
+  return text.replace(/[\s\u200b-\u200d\u034f\ufeff]+/g, ' ').trim().slice(0, 160);
+}
+
+/** The list's third line. An email without one is no reason to show no list. */
+async function addPreviews(conn: Conn, mails: Fetched[], rows: MailRow[]): Promise<void> {
+  const groups = new Map<string, Array<{ uid: number; part: NonNullable<ReturnType<typeof wordsPart>> }>>();
+  for (const mail of mails) {
+    const part = wordsPart(mail.bodyStructure as Node | undefined);
+    if (!part) continue;
+    const key = `${part.key}|${part.html}`;
+    groups.set(key, [...(groups.get(key) ?? []), { uid: mail.uid, part }]);
+  }
+  try {
+    for (const group of groups.values()) {
+      const { key, html } = group[0]!.part;
+      const got = await conn.client.fetchAll(group.map((one) => one.uid), { uid: true, bodyParts: [{ key, start: 0, maxLength: html ? 6000 : 700 }] }, { uid: true });
+      for (const mail of got) {
+        const raw = mail.bodyParts?.get(key.toLowerCase());
+        const row = rows.find((one) => one.uid === mail.uid);
+        if (raw && row) row.preview = previewOf(raw, group.find((one) => one.uid === mail.uid)!.part);
+      }
+    }
+  } catch (error) {
+    logger.debug({ err: error }, 'Email previews could not be read');
+  }
+}
+
+/**
+ * The emails of the Inbox's Other tab. An answer to an email is never "Other" for its newsletter header (a client may
+ * answer from a CRM), only when it is automatic or from a mail system.
+ */
+export function otherSearch(gmail: boolean): SearchObject {
+  const senders = ['mailer-daemon', 'postmaster', 'noreply', 'no-reply', 'donotreply', 'do-not-reply'];
+  const subjects = ['automatic reply', 'auto reply', 'autoreply', 'out of office'];
+  if (gmail) {
+    const quoted = (list: string[]) => list.map((one) => (/\W/.test(one) ? `"${one}"` : one)).join(' OR ');
+    return { gmraw: `from:(${quoted(senders)}) OR subject:(${quoted(subjects)}) OR category:promotions OR category:social OR category:forums` };
+  }
+  return {
+    or: [
+      ...senders.map((from) => ({ from })),
+      ...subjects.map((subject) => ({ subject })),
+      { header: { 'list-unsubscribe': true }, not: { header: { 'in-reply-to': true } } },
+    ],
+  };
+}
+
+interface ListAsk {
+  q: string;
+  view: MailView;
+  only: MailOnly;
+  order: 'new' | 'old';
+}
+
+/** `count` emails of one folder after the first `skip`, in the order asked. `split`: false when the server could not tell Focused from Other. */
+async function readRows(conn: Conn, box: BoxRow, folder: FolderKey, { q, view, only, order, skip, count }: ListAsk & { skip: number; count: number }): Promise<{ total: number; rows: MailRow[]; split: boolean }> {
   const path = await pathOf(conn, folder);
-  if (!path) return { total: 0, rows: [] };
+  if (!path) return { total: 0, rows: [], split: true };
   return inFolder(conn, path, async ({ exists, validity }) => {
     const query = { uid: true, envelope: true, flags: true, internalDate: true, bodyStructure: true } as const;
+    const gmail = conn.client.capabilities.has('X-GM-EXT-1');
+    const old = order === 'old';
     let total = exists;
+    let split = true;
     let mails: Fetched[] = [];
-    if (q) {
+    // A search looks in both halves, as in Outlook.
+    const half = folder === 'inbox' && !q ? view : 'all';
+    if (exists && (q || only !== 'all' || half !== 'all')) {
       // Gmail's own search (parts of words, "from:danny"); elsewhere the server looks in the whole email.
-      const found = (await conn.client.search(conn.client.capabilities.has('X-GM-EXT-1') ? { gmraw: q } : { text: q }, { uid: true })) || [];
-      const uids = [...found].sort((a, b) => b - a);
+      const base: SearchObject = { ...(q ? (gmail ? { gmraw: q } : { text: q }) : {}), ...(only === 'unread' ? { seen: false } : only === 'flagged' ? { flagged: true } : {}) };
+      const find = async (what: SearchObject) => conn.client.search(Object.keys(what).length ? what : { all: true }, { uid: true });
+      let found = await find(half === 'other' ? { ...base, ...otherSearch(gmail) } : half === 'focused' ? { ...base, not: otherSearch(gmail) } : base);
+      if (!found && half !== 'all') {
+        // The server refused that search: everything is shown rather than nothing.
+        split = false;
+        found = await find(base);
+      }
+      if (!found) throw new Error('the mail server refused this search');
+      const uids = [...found].sort((a, b) => (old ? a - b : b - a));
       total = uids.length;
       const page = uids.slice(skip, skip + count);
       if (page.length) mails = await conn.client.fetchAll(page, query, { uid: true });
     } else {
       const last = exists - skip;
-      if (last >= 1) mails = await conn.client.fetchAll(`${Math.max(1, last - count + 1)}:${last}`, query);
+      const range = old ? `${skip + 1}:${Math.min(exists, skip + count)}` : `${Math.max(1, last - count + 1)}:${last}`;
+      if (last >= 1) mails = await conn.client.fetchAll(range, query);
     }
-    return { total, rows: mails.map((mail) => rowOf(box, folder, validity, mail)).sort(newestFirst) };
+    const rows = mails.map((mail) => rowOf(box, folder, validity, mail)).sort(old ? (a, b) => newestFirst(b, a) : newestFirst);
+    if (rows.length <= PAGE) await addPreviews(conn, mails, rows);
+    return { total, rows, split };
   });
 }
 
-export async function listMessages(userId: string, id: string, input: { folder: FolderKey; page: number; q: string; fresh?: boolean }) {
+export async function listMessages(userId: string, id: string, input: { folder: FolderKey; page: number; q: string; view?: MailView; only?: MailOnly; order?: 'new' | 'old'; fresh?: boolean }) {
   const { folder, page, q } = input;
+  const ask: ListAsk = { q, view: input.view ?? 'all', only: input.only ?? 'all', order: input.order ?? 'new' };
   if (id !== 'all') {
-    const { total, rows } = await withBox(userId, id, (conn, box) => readRows(conn, box, folder, { q, skip: (page - 1) * PAGE, count: PAGE }), { fresh: input.fresh });
-    return { total, page, pages: Math.max(1, Math.ceil(total / PAGE)), messages: rows, errors: [] as string[] };
+    const { total, rows, split } = await withBox(userId, id, (conn, box) => readRows(conn, box, folder, { ...ask, skip: (page - 1) * PAGE, count: PAGE }), { fresh: input.fresh });
+    return { total, page, pages: Math.max(1, Math.ceil(total / PAGE)), messages: rows, errors: [] as string[], split };
   }
-  // All mailboxes: the newest of each, put together by time.
-  const boxes = await prisma.upworkMailbox.findMany({ where: { userId, kind: 'smtp' }, select: { id: true }, take: 50 });
+  // All mailboxes: the first of each, put together by time.
   const at = Math.min(page, ALL_PAGES);
+  const { read, errors } = await everyBox(userId, (conn, box) => readRows(conn, box, folder, { ...ask, skip: 0, count: at * PAGE }), input.fresh);
+  const total = read.reduce((sum, one) => sum + one.total, 0);
+  const rows = read.flatMap((one) => one.rows).sort(ask.order === 'old' ? (a, b) => newestFirst(b, a) : newestFirst);
+  return {
+    total,
+    page: at,
+    pages: Math.min(ALL_PAGES, Math.max(1, Math.ceil(total / PAGE))),
+    messages: rows.slice((at - 1) * PAGE, at * PAGE),
+    errors,
+    split: read.every((one) => one.split),
+  };
+}
+
+/** The same work in each of the user's password mailboxes; one that can't be opened says why, the others still count. */
+async function everyBox<T>(userId: string, work: (conn: Conn, row: BoxRow) => Promise<T>, fresh?: boolean): Promise<{ read: T[]; errors: string[] }> {
+  const boxes = await prisma.upworkMailbox.findMany({ where: { userId, kind: 'smtp' }, select: { id: true }, take: 50 });
   const errors: string[] = [];
   const read = await Promise.all(
     boxes.map((one) =>
-      withBox(userId, one.id, (conn, box) => readRows(conn, box, folder, { q, skip: 0, count: at * PAGE }), { fresh: input.fresh }).catch((error: unknown) => {
+      withBox(userId, one.id, work, { fresh }).catch((error: unknown) => {
         errors.push(error instanceof Error ? error.message : 'A mailbox could not be read.');
-        return { total: 0, rows: [] as MailRow[] };
+        return null;
       }),
     ),
   );
-  const total = read.reduce((sum, one) => sum + one.total, 0);
-  const rows = read.flatMap((one) => one.rows).sort(newestFirst);
-  return { total, page: at, pages: Math.min(ALL_PAGES, Math.max(1, Math.ceil(total / PAGE))), messages: rows.slice((at - 1) * PAGE, at * PAGE), errors };
+  return { read: read.flatMap((one) => (one === null ? [] : [one])), errors };
+}
+
+/** Emails with one person shown at most, of each folder and in all. */
+const WITH_EACH = 25;
+const WITH_ALL = 60;
+
+/** The real emails with one address, both ways, in every password mailbox (also those not sent by romva), newest first. */
+export async function mailsWith(userId: string, email: string): Promise<{ messages: MailRow[]; errors: string[] }> {
+  const { read, errors } = await everyBox(userId, async (conn, box) => {
+    // Gmail's All Mail has the Inbox and Sent too.
+    const gmail = conn.client.capabilities.has('X-GM-EXT-1') && Boolean(await pathOf(conn, 'archive'));
+    const rows: MailRow[] = [];
+    for (const folder of gmail ? (['archive', 'spam'] as const) : (['inbox', 'sent', 'archive', 'spam'] as const)) {
+      const path = await pathOf(conn, folder);
+      if (!path) continue;
+      await inFolder(conn, path, async ({ exists, validity }) => {
+        if (!exists) return;
+        const found = await conn.client.search({ or: [{ from: email }, { to: email }, { cc: email }] }, { uid: true });
+        if (!found) throw new Error('the mail server refused this search');
+        const uids = [...found].sort((a, b) => b - a).slice(0, WITH_EACH);
+        if (!uids.length) return;
+        const mails = await conn.client.fetchAll(uids, { uid: true, envelope: true, flags: true, internalDate: true, bodyStructure: true }, { uid: true });
+        const some = mails.map((mail) => rowOf(box, folder, validity, mail));
+        await addPreviews(conn, mails, some);
+        rows.push(...some);
+      });
+    }
+    return rows;
+  });
+  return { messages: read.flat().sort(newestFirst).slice(0, WITH_ALL), errors };
+}
+
+/** "Mark all as read": the whole folder, not only the page shown. */
+export async function readAll(userId: string, id: string, folder: FolderKey): Promise<{ errors: string[] }> {
+  const work = async (conn: Conn) => {
+    const path = await pathOf(conn, folder);
+    if (path) await inFolder(conn, path, async ({ exists }) => (exists ? conn.client.messageFlagsAdd({ seen: false }, ['\\Seen']) : false));
+    return true;
+  };
+  if (id === 'all') return { errors: (await everyBox(userId, work)).errors };
+  await withBox(userId, id, work);
+  return { errors: [] };
 }
 
 // ------------------------------------------------------------------ one email
@@ -518,11 +688,11 @@ export async function getMessage(userId: string, id: string, place: Place): Prom
   );
   const { row, mail, html, text, files, own } = read;
   const cc = peopleIn(mail.envelope?.cc);
-  const mine = row.from?.email === own || row.folder === 'sent' || row.folder === 'drafts';
+  const mine = row.from?.email === own.toLowerCase() || row.folder === 'sent' || row.folder === 'drafts';
   const asked = peopleIn(mail.envelope?.replyTo);
   const replyTo = others(mine ? row.to : asked.length ? asked : row.from ? [row.from] : [], own);
   const replyAll = [...new Set([...replyTo, ...others([...row.to, ...cc], own)])];
-  const [links, settings] = await Promise.all([linksOf(userId, replyAll), mailSettings(userId)]);
+  const [links, banned] = await Promise.all([linksOf(userId, replyAll), bannedAmong(userId, replyAll)]);
   return {
     ...row,
     cc,
@@ -532,7 +702,7 @@ export async function getMessage(userId: string, id: string, place: Place): Prom
     text,
     attachments: files.map(({ part, name, type, size }) => ({ part, name, type, size })),
     links,
-    blocked: replyAll.filter((email) => settings.noMoreEmails.includes(email)),
+    blocked: banned.stopped,
   };
 }
 
@@ -562,17 +732,21 @@ export async function actOn(userId: string, id: string, input: { folder: FolderK
   if (action === 'restore' && folder !== 'trash') throw new BadRequestError('Only an email in Trash can be restored.');
   if (action === 'notspam' && folder !== 'spam') throw new BadRequestError('This email is not in Spam.');
   if (action === 'spam' && folder !== 'inbox') throw new BadRequestError('Only an email in the Inbox can go to Spam.');
+  if (action === 'archive' && folder !== 'inbox') throw new BadRequestError('Only an email in the Inbox can be archived.');
+  if (action === 'inbox' && folder !== 'archive') throw new BadRequestError('Only an archived email can go back to the Inbox.');
   return withBox(
     userId,
     id,
     async (conn, box) => {
       // Looked up (and made) before the folder is opened.
-      const target = action === 'spam' || action === 'trash' ? await pathOf(conn, action, true) : null;
+      const target = action === 'spam' || action === 'trash' || action === 'archive' ? await pathOf(conn, action, true) : null;
       await inPlace(conn, input, async () => {
         const range = uids.join(',');
         if (action === 'read') await conn.client.messageFlagsAdd(range, ['\\Seen'], { uid: true });
         else if (action === 'unread') await conn.client.messageFlagsRemove(range, ['\\Seen'], { uid: true });
-        else if (action === 'notspam') await moveTo(conn, uids, conn.paths!.inbox!);
+        else if (action === 'flag') await conn.client.messageFlagsAdd(range, ['\\Flagged'], { uid: true });
+        else if (action === 'unflag') await conn.client.messageFlagsRemove(range, ['\\Flagged'], { uid: true });
+        else if (action === 'notspam' || action === 'inbox') await moveTo(conn, uids, conn.paths!.inbox!);
         else if (target) await moveTo(conn, uids, target);
         else {
           // Restore: a draft to Drafts, an email of this mailbox to Sent (Gmail keeps those by themselves), the rest to the Inbox.
@@ -587,6 +761,52 @@ export async function actOn(userId: string, id: string, input: { folder: FolderK
         }
       });
       return { done: uids.length };
+    },
+    { again: false },
+  );
+}
+
+/** How far back `trashNotFound` looks. */
+const NOT_FOUND_DAYS = 120;
+
+/**
+ * "Address not found" emails go from the Inbox to Trash by themselves (user, 2026-12-28), but only those romva marked
+ * an address for (mail-replies.ts): any other one, and one whose mark the user took off, stays. Trash, not for good:
+ * it can be looked at or restored there.
+ */
+export async function trashNotFound(userId: string, id: string): Promise<number> {
+  return withBox(
+    userId,
+    id,
+    async (conn, box) => {
+      const marks = await prisma.upworkMailMark.findMany({
+        where: { userId, kind: 'bounced', via: 'imap', mailbox: box.address.toLowerCase() },
+        orderBy: { at: 'desc' },
+        select: { key: true },
+        take: 2000,
+      });
+      if (!marks.length) return 0;
+      const keys = new Set(marks.map((mark) => mark.key));
+      const inbox = (await pathOf(conn, 'inbox'))!;
+      const trash = (await pathOf(conn, 'trash', true))!;
+      return inFolder(conn, inbox, async ({ exists, validity }) => {
+        if (!exists) return 0;
+        const senders = ['mailer-daemon', 'mailer_daemon', 'maildaemon', 'mail-daemon', 'postmaster', 'microsoftexchange', 'bounce', 'mail-delivery', 'maildelivery', 'mail delivery'];
+        const found = await conn.client.search({ since: new Date(Date.now() - NOT_FOUND_DAYS * 24 * 60 * MINUTE), or: senders.map((from) => ({ from })) }, { uid: true });
+        if (!found) throw new Error('the mail server refused this search');
+        const uids = [...found].sort((a, b) => b - a).slice(0, 500);
+        if (!uids.length) return 0;
+        const gone = (await conn.client.fetchAll(uids, { uid: true, envelope: true }, { uid: true }))
+          .filter((mail) => {
+            const from = mail.envelope?.from?.[0];
+            // The key mail-imap.ts gave it.
+            const key = (mail.envelope?.messageId?.trim() || `imap:${id}:${validity}:${mail.uid}`).slice(0, 500);
+            return fromMailSystem(from?.address ?? '', from?.name || null) && keys.has(key);
+          })
+          .map((mail) => mail.uid);
+        await moveTo(conn, gone, trash);
+        return gone.length;
+      });
     },
     { again: false },
   );
@@ -608,6 +828,13 @@ export function quoteOf(mail: { from: MailPerson | null; at: string | null; text
   };
 }
 
+const attachmentOf = (file: Attachment): MailAttachment => ({
+  filename: file.filename ?? 'attachment',
+  content: file.content,
+  contentType: file.contentType,
+  ...(file.cid ? { cid: file.cid } : {}),
+});
+
 const plainHtml = (text: string, below = '') => `<div style="font-family:Arial,sans-serif;font-size:14px;color:#222;">${letterHtml(text)}${below}</div>`;
 
 /** The addresses typed, checked; one on "No more emails" stops it unless the user said to send anyway. */
@@ -617,8 +844,7 @@ async function recipients(userId: string, to: string[], anyway: boolean): Promis
   if (bad) throw new BadRequestError(`“${bad}” is not an email address.`);
   if (!list.length) throw new BadRequestError('Say who it goes to.');
   if (!anyway) {
-    const never = (await mailSettings(userId)).noMoreEmails;
-    const blocked = list.filter((one) => never.includes(one));
+    const blocked = (await bannedAmong(userId, list)).stopped;
     if (blocked.length) throw new BadRequestError(`${blocked.join(', ')} asked for no more emails. Press Send anyway if you still want to.`);
   }
   return list;
@@ -642,14 +868,14 @@ export function headerOf(raw: string, name: string): string {
   return lines.find((line) => line.toLowerCase().startsWith(`${name.toLowerCase()}:`))?.slice(name.length + 1).trim() ?? '';
 }
 
-async function sendNow(userId: string, id: string, mail: { to: string[]; subject: string; html: string; text: string; reply: ReplyTo | null; attachments?: MailAttachment[] }): Promise<void> {
+async function sendNow(userId: string, id: string, mail: { to: string[]; subject: string; html: string; text: string; reply: ReplyTo | null; attachments?: MailAttachment[]; anyway: boolean; kind?: 'reply' | 'forward' }): Promise<void> {
   const fromName = await nameUsed(id, mail.to);
   const to = mail.to.join(', ');
-  const { subject, html, text, reply, attachments } = mail;
-  const sent = await sendFrom(userId, id, { fromName, to, subject, html, text, reply, ...(attachments?.length ? { attachments } : {}) });
+  const { subject, html, text, reply, attachments, anyway } = mail;
+  const sent = await sendFrom(userId, id, { fromName, to, subject, html, text, reply, anyway, ...(attachments?.length ? { attachments } : {}) });
   // Counts in the mailbox's daily limit; no job's proposal or follow-up.
   await prisma.upworkMailSent.create({
-    data: { jobUserId: null, mailboxId: id, fromAddress: sent.from, toAddress: to, subject, messageId: sent.messageId, kind: 'reply', bidderName: fromName },
+    data: { jobUserId: null, mailboxId: id, fromAddress: sent.from, toAddress: to, subject, messageId: sent.messageId, kind: mail.kind ?? 'reply', bidderName: fromName },
   });
 }
 
@@ -676,9 +902,48 @@ export async function replyTo(userId: string, id: string, input: Place & { to: s
     }),
   );
   const subject = input.subject.trim() || (/^re:/i.test(original.subject) ? original.subject : `Re: ${original.subject}`);
-  await sendNow(userId, id, { to, subject, text: `${text}\n\n${original.quote.text}`, html: plainHtml(text, original.quote.html), reply: original.reply });
+  await sendNow(userId, id, { to, subject, text: `${text}\n\n${original.quote.text}`, html: plainHtml(text, original.quote.html), reply: original.reply, anyway: input.anyway });
   // The mailbox shows it as answered; the reply went even when this does not work.
   await withBox(userId, id, (conn) => inPlace(conn, input, () => conn.client.messageFlagsAdd(String(input.uid), ['\\Answered'], { uid: true }))).catch(() => undefined);
+  return { sent: true };
+}
+
+/** Forward: the email as it is, with its look and attachments, under the words typed. A new conversation. */
+export async function forwardTo(userId: string, id: string, input: Place & { to: string[]; text: string; anyway: boolean }): Promise<{ sent: true }> {
+  const to = await recipients(userId, input.to, input.anyway);
+  const { mail, body, parsed } = await withBox(userId, id, (conn) =>
+    inPlace(conn, input, async () => {
+      const one = await oneOf(conn, input, { size: true });
+      if ((one.size ?? 0) > MAX_FILE) throw new BadRequestError('This email is over 40 MB: forward it in the mailbox itself.');
+      return { mail: one, body: await bodyOf(conn, one), parsed: await simpleParser(await bytesOf(conn.client, one.uid, '', MAX_FILE + 4_000_000)) };
+    }),
+  );
+  const people = (list: MailPerson[]) => list.map((one) => (one.name ? `${one.name} <${one.email}>` : one.email)).join(', ');
+  const subject = mail.envelope?.subject ?? '';
+  const head = [
+    '---------- Forwarded message ---------',
+    `From: ${people(peopleIn(mail.envelope?.from))}`,
+    `Date: ${timeOf(mail)?.toUTCString() ?? ''}`,
+    `Subject: ${subject}`,
+    `To: ${people(peopleIn(mail.envelope?.to))}`,
+  ];
+  const text = input.text.replace(/\r\n?/g, '\n').trim();
+  let below = escapeHtml(body.text).replace(/\n/g, '<br>');
+  if (body.html) {
+    const $ = load(body.html);
+    $('script, title, meta, link, base').remove();
+    below = `${$('head').html() ?? ''}${$('body').html() ?? ''}`;
+  }
+  await sendNow(userId, id, {
+    to,
+    subject: /^(fwd?|wg):/i.test(subject) ? subject : `Fwd: ${subject}`,
+    text: `${text}\n\n${head.join('\n')}\n\n${body.text}`.trim(),
+    html: plainHtml(text, `<p style="margin:16px 0;color:#555;">${head.map(escapeHtml).join('<br>')}</p>${below}`),
+    reply: null,
+    attachments: parsed.attachments.map(attachmentOf),
+    anyway: input.anyway,
+    kind: 'forward',
+  });
   return { sent: true };
 }
 
@@ -732,15 +997,10 @@ export async function saveBoxDraft(
   );
   const { parsed } = old;
   const reply = replyOf([...idsIn(parsed.references), ...idsIn(parsed.inReplyTo)].map((messageId) => ({ messageId })));
-  const attachments = parsed.attachments.map((file): MailAttachment => ({
-    filename: file.filename ?? 'attachment',
-    content: file.content,
-    contentType: file.contentType,
-    ...(file.cid ? { cid: file.cid } : {}),
-  }));
+  const attachments = parsed.attachments.map(attachmentOf);
   const html = old.body.html && text === old.body.text ? old.body.html : plainHtml(text);
   const subject = input.subject.trim();
-  if (input.send) await sendNow(userId, id, { to, subject, text, html, reply, attachments });
+  if (input.send) await sendNow(userId, id, { to, subject, text, html, reply, attachments, anyway: input.anyway });
   const toTrash = async (conn: Conn) => {
     const trash = await pathOf(conn, 'trash', true);
     await inPlace(conn, place, () => moveTo(conn, [place.uid], trash!));

@@ -7,6 +7,7 @@ import { checkSilentWatches, watchHooks } from '../src/upwork/watch.js';
 import { tokenHooks } from '../src/upwork/upwork-tokens.js';
 import { englishOfAnswer, forgetEnglish, translator } from '../src/upwork/translate.js';
 import { parseLinkedinAnswer, questionData, realProfile } from '../src/upwork/questions.js';
+import { realCompany } from '../src/upwork/contact-text.js';
 import { createUser, keyOn, request, type TestUser } from './helpers.js';
 
 async function upworkUser(level: 'USER' | 'ADMIN' = 'USER'): Promise<TestUser> {
@@ -228,6 +229,35 @@ describe('Find LinkedIn', () => {
     const sure = await save(user);
     replies.push(answerWith([person('Jane Doe', 'https://www.linkedin.com/in/jane-doe-4b2a1c')]));
     expect((await find(sure)).people).toEqual([expect.objectContaining({ name: 'Jane Doe', match: 'strong' })]);
+  });
+
+  it('a click searches the job’s clues one by one, and replaces a wrong name and company a program read, never typed ones (2026-12-23, "IC")', async () => {
+    await giveKey(user.id);
+    const reviews = "Client's recent history\nApp design\nJan 2026 - Feb 2026\nDana from Harbor Deals was great to work with.\nTo freelancer: Maria N.\nGreat work.\nBilled: $100";
+    const id = await save(user, { description: 'We are Bluefin Tools and need an app.', clientName: null, clientCity: 'Santa Rosa Beach', context: { reviews } });
+    const jobId = await jobOf(id);
+    // As a program read them.
+    const read = { clientName: 'Working', clientNames: ['Working'], clientCompany: 'Bluefin Tools' };
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { ...read, rulesFacts: read } });
+
+    const wrong = (poster: string) =>
+      JSON.stringify({ poster_name: poster, name_check: 'wrong', company_check: 'wrong', company: { name: 'Harbor Deals', website: 'harbordeals.com' }, people: [] });
+    // One of the freelancers is not the client.
+    replies.push(wrong('Maria'));
+    expect((await find(id, { again: true })).client).toMatchObject({ name: 'Working', company: 'Harbor Deals' });
+    const asked = questions[0]![0]!.text;
+    expect(questionData(asked)).toMatchObject({ client: { city: 'Santa Rosa Beach', not_checked: ['name', 'company'] }, job: { client_reviews: expect.stringContaining('Dana from Harbor Deals') } });
+    expect(asked).toContain('one clue at a time');
+    expect(asked).not.toContain('The client’s company is known');
+
+    replies.push(wrong('Dana'));
+    expect((await find(id, { again: true })).client).toMatchObject({ name: 'Dana', company: 'Harbor Deals' });
+
+    // Typed on the Client card: the user's word.
+    await user.agent.put(`/api/upwork/jobs/${id}/client`).send({ name: 'Lee', company: 'Typed Homes', website: null, city: 'Santa Rosa Beach', country: 'United States' }).expect(200);
+    replies.push(wrong('Dana'));
+    expect((await find(id, { again: true })).client).toMatchObject({ name: 'Lee', company: 'Typed Homes' });
+    expect(realCompany('IC')).toBeNull();
   });
 
   it('asks once more for an answer that is not JSON, then says the search failed', async () => {

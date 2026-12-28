@@ -90,6 +90,19 @@ export function isBounce(item: Pick<InboxItem, 'fromEmail' | 'fromName' | 'subje
   return looks && (BOUNCE_TEXT.test(text) || (BLOCKED.test(text) && !REASON.test(text))) && !NOT_GONE.test(text);
 }
 
+const NOT_DELIVERED = /(was not|wasn['’]?t|not|couldn['’]?t be|could not be|cannot be|can['’]?t be) delivered|message blocked|problem delivering|unable to deliver/i;
+/** Still on its way: the mail system tries again by itself. */
+const TRYING = /\(delay\)|action:\s*delayed|delivery incomplete|(has been|is) delayed|will (retry|keep trying)|not yet been delivered/i;
+
+/**
+ * A mail system's "your email did not arrive", whatever the reason (blocked as spam, a full mailbox, no such address):
+ * these go to Trash (user, 2026-12-28). Only `isBounce` bans the address. A delay is not one.
+ */
+export function isUndelivered(item: Pick<InboxItem, 'fromEmail' | 'fromName' | 'subject' | 'snippet'>): boolean {
+  const text = `${item.subject}\n${item.snippet}`;
+  return fromMailSystem(item.fromEmail, item.fromName) && !TRYING.test(text) && [BOUNCE_SUBJECT, BOUNCE_TEXT, BLOCKED, NOT_DELIVERED].some((one) => one.test(text));
+}
+
 const AUTO_REPLY =
   /automatic reply|auto(matic)?[- ]?(reply|response)|autoreply|out of (the )?office|\booo\b|away from (the )?office|on (vacation|holiday|leave)|abwesenheit|réponse automatique|respuesta automática|risposta automatica/i;
 
@@ -349,13 +362,15 @@ function jobAnswered(item: InboxItem, sent: Sent[]): string | null {
 
 export interface InboxOutcome {
   bounced: string[];
+  /** Not delivered for another reason (blocked as spam, mailbox full): the address is not banned. */
+  undelivered: string[];
   unsubscribed: string[];
   replied: string[];
 }
 
 /** Reads the emails of one inbox for this user (each once). Never throws for one bad email. */
 export async function noteInbox(userId: string, items: InboxItem[], via: 'betam' | 'imap'): Promise<InboxOutcome> {
-  const out: InboxOutcome = { bounced: [], unsubscribed: [], replied: [] };
+  const out: InboxOutcome = { bounced: [], undelivered: [], unsubscribed: [], replied: [] };
   if (!items.length) return out;
   const emailed = await emailedBy(userId);
   for (const raw of items.slice(0, 200)) {
@@ -382,6 +397,22 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
             `${item.mailbox} got “address not found” for ${email}${person.name ? ` (${person.name})` : ''}. romva won't email it again.` +
               (others.length ? ` The follow-up goes to ${others.join(', ')} instead.` : ''),
             jobs[0] ? `/upwork/jobs/${jobs[0].id}/proposal` : '/upwork/people',
+          );
+        }
+        continue;
+      }
+      if (isUndelivered(item)) {
+        const gone = bouncedAddresses(item, emailed);
+        out.undelivered.push(...gone);
+        // The server puts the email itself in Trash (mail-imap.ts), so the bell says why it did not arrive.
+        if (gone.length && via === 'imap') {
+          const job = gone.flatMap((email) => emailed.get(email) ?? []).find((one) => one.jobUserId);
+          const why = item.snippet.match(/\b[45]\d\d[ -][^\n]+/)?.[0]?.trim() || newPart(item.snippet).replace(/\s+/g, ' ');
+          await bell(
+            userId,
+            `Not delivered: ${gone.join(', ')}`,
+            `An email from ${item.mailbox} was refused: ${why.slice(0, 300)}. The address may be right, so romva does not ban it.`,
+            job ? `/upwork/jobs/${job.jobUserId}/proposal` : '/upwork/mail',
           );
         }
         continue;

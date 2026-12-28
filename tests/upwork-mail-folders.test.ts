@@ -42,6 +42,7 @@ class FakeBox {
     internalDate: new Date(1_790_000_000_000 + mail.uid * 60_000),
     envelope: { from: [{ name: 'Danny Ross', address: mail.from }], to: [{ address: 'alex@gmail.com' }], subject: mail.subject, messageId: mail.messageId },
     bodyStructure: { type: 'text/plain', size: mail.text.length },
+    source: Buffer.from(`From: ${mail.from}\r\nSubject: ${mail.subject}\r\n\r\n${mail.text}`),
     headers: Buffer.from(`References: <first@gmail.com>\r\n\t<second@acme.com>\r\nMessage-ID: ${mail.messageId}\r\n\r\n`),
   });
   private pick(range: string | number[] | { seen: false }) {
@@ -139,23 +140,31 @@ describe('PLAN.md §12: the mailbox folders', () => {
   });
 
   it('“address not found” emails romva marked go to Trash by themselves; another user’s card shows the mark too (2026-12-28)', async () => {
-    await prisma.upworkMailSent.create({ data: { mailboxId: boxId, fromAddress: 'alex@gmail.com', toAddress: 'gone@acme.com', subject: 'Your dashboard' } });
+    await prisma.upworkMailSent.create({ data: { mailboxId: boxId, fromAddress: 'alex@gmail.com', toAddress: 'gone@acme.com, spam@acme.com', subject: 'Your dashboard' } });
     const bounce = (to: string, messageId: string) => ({ from: 'mailer-daemon@googlemail.com', subject: 'Delivery Status Notification (Failure)', text: `Address not found: ${to}`, messageId });
     imap.put('INBOX', bounce('gone@acme.com', '<b1@google.com>'));
     imap.put('INBOX', bounce('stranger@else.com', '<b2@google.com>')); // not emailed by romva: no mark
     imap.put('INBOX', { from: 'danny@acme.com', messageId: '<d1@acme.com>' });
+    // Not delivered for another reason: to Trash too, without a ban. A delay stays.
+    const blocked = (to: string) => `** Message blocked **\n\nYour message to ${to} has been blocked.\n\nThe response from the remote server was:\n550 5.7.1 Message rejected as spam`;
+    imap.put('INBOX', { ...bounce('', '<b3@google.com>'), text: blocked('spam@acme.com') });
+    imap.put('INBOX', { ...bounce('', '<b4@google.com>'), subject: 'Delivery Status Notification (Delay)', text: 'Delivery incomplete: gone@acme.com. Gmail will retry for 46 more hours.' });
+    const lastUid = imap.put('INBOX', { ...bounce('', '<b5@google.com>'), text: blocked('stranger@else.com') });
+    imap.put('INBOX', { ...bounce('', '<b6@google.com>'), text: blocked('spam@acme.com') }); // came after the read: next time
     const read = imapCalls.read;
     imapCalls.read = async () => ({
-      place: { uid: 200, validity: '7' },
-      mails: imap.boxes['INBOX']!.map((mail) => ({ uid: mail.uid, messageId: mail.messageId, fromEmail: mail.from, fromName: null, subject: mail.subject, at: null, text: mail.text })),
+      place: { uid: lastUid, validity: '7' },
+      mails: imap.boxes['INBOX']!.filter((mail) => mail.uid <= lastUid).map((mail) => ({ uid: mail.uid, messageId: mail.messageId, fromEmail: mail.from, fromName: null, subject: mail.subject, at: null, text: mail.text })),
     });
     try {
       await readInboxes();
     } finally {
       imapCalls.read = read;
     }
-    expect(imap.boxes['INBOX']!.map((mail) => mail.messageId)).toEqual(['<b2@google.com>', '<d1@acme.com>']);
-    expect(imap.boxes['[Gmail]/Trash']!.map((mail) => mail.messageId)).toEqual(['<b1@google.com>']);
+    expect(imap.boxes['INBOX']!.map((mail) => mail.messageId)).toEqual(['<b2@google.com>', '<d1@acme.com>', '<b4@google.com>', '<b5@google.com>', '<b6@google.com>']);
+    expect(imap.boxes['[Gmail]/Trash']!.map((mail) => mail.messageId)).toEqual(['<b1@google.com>', '<b3@google.com>']);
+    expect(await prisma.upworkMailMark.findMany({ select: { email: true } })).toEqual([{ email: 'gone@acme.com' }]);
+    expect((await prisma.notification.findMany({ where: { title: { startsWith: 'Not delivered' } } })).map((one) => one.message)).toEqual([expect.stringContaining('550 5.7.1 Message rejected as spam')]);
 
     const other = await createUser();
     await prisma.user.update({ where: { id: other.id }, data: { remoteAccess: false, upworkRole: 'USER' } });

@@ -1,7 +1,7 @@
 /**
  * The server reads the Inbox of each app-password mailbox by IMAP (PLAN.md §9, 2026-12-21): replies, unsubscribes
  * and "address not found" emails for `mail-replies.ts`. Same app password as for sending; the Inbox is opened
- * read-only (EXAMINE), so nothing is marked read; an "address not found" email it marked an address for then goes to
+ * read-only (EXAMINE), so nothing is marked read; a "not delivered" email about an address romva emailed then goes to
  * Trash (`trashNotFound`, 2026-12-28). Only emails from someone romva emailed, or from a mail system,
  * are read past their envelope.
  *
@@ -56,6 +56,13 @@ export interface ImapMail {
   text: string | null;
 }
 
+/** The words of an email's source; of a bounce, its report too ("Final-Recipient: rfc822; x@y.com", "Action: failed"). */
+export async function wordsOfSource(source: Buffer): Promise<string> {
+  const parsed = await simpleParser(source).catch(() => null);
+  const report = (source.toString('utf8').match(/^(?:(?:final|original)-recipient|action):.+$/gim) ?? []).join('\n');
+  return `${parsed?.text ?? ''}\n${report}`.trim();
+}
+
 const BOUNCE_HINT = /undeliver|delivery status|delivery fail|failure notice|returned mail|address not found|not delivered/i;
 const DAY = 86_400_000;
 
@@ -99,10 +106,7 @@ export const imapCalls = {
           }
           const body = await client.fetchOne(String(head.uid), { source: { maxLength: 64_000 } }, { uid: true });
           const source = body && body.source ? body.source : Buffer.alloc(0);
-          const parsed = await simpleParser(source).catch(() => null);
-          // A bounce names the address in its report part too ("Final-Recipient: rfc822; x@y.com").
-          const report = (source.toString('utf8').match(/^(?:final|original)-recipient:.+$/gim) ?? []).join('\n');
-          mails.push({ ...mail, uid: head.uid, text: `${parsed?.text ?? ''}\n${report}`.trim() });
+          mails.push({ ...mail, uid: head.uid, text: await wordsOfSource(source) });
         }
         return { place: { uid: last, validity }, mails };
       } finally {
@@ -114,19 +118,19 @@ export const imapCalls = {
   },
 };
 
-/** Mailboxes whose marked bounces are in Trash since the server started: the ones from before are moved once too. */
+/** Mailboxes whose "not delivered" emails are in Trash since the server started: the ones from before are moved once too. */
 const tidied = new Set<string>();
 
-/** The mailbox's "address not found" emails to Trash. Not possible now: tried again at the next read. */
-async function tidy(box: { id: string; userId: string }, newBounce: boolean): Promise<void> {
+/** The mailbox's "not delivered" emails to Trash (those read up to `place`). Not possible now: tried again at the next read. */
+async function tidy(box: { id: string; userId: string }, place: ImapPlace, newBounce: boolean): Promise<void> {
   if (tidied.has(box.id) && !newBounce) return;
   tidied.delete(box.id);
   try {
-    const moved = await trashNotFound(box.userId, box.id);
+    const moved = await trashNotFound(box.userId, box.id, place);
     tidied.add(box.id);
-    if (moved) logger.info({ mailboxId: box.id, moved }, 'Address not found emails moved to Trash');
+    if (moved) logger.info({ mailboxId: box.id, moved }, 'Not delivered emails moved to Trash');
   } catch (error) {
-    logger.warn({ err: error, mailboxId: box.id }, 'Address not found emails stayed in the Inbox');
+    logger.warn({ err: error, mailboxId: box.id }, 'Not delivered emails stayed in the Inbox');
   }
 }
 
@@ -156,7 +160,7 @@ async function readOne(box: Awaited<ReturnType<typeof prisma.upworkMailbox.findM
       }));
     const noted = items.length ? await noteInbox(box.userId, items, 'imap') : null;
     await prisma.upworkMailbox.update({ where: { id: box.id }, data: { inboxUid: place.uid, inboxUidValidity: place.validity, inboxCheckedAt: new Date(), inboxError: null } });
-    await tidy(box, Boolean(noted?.bounced.length));
+    await tidy(box, place, Boolean(noted?.bounced.length || noted?.undelivered.length));
   } catch (error) {
     const why = error instanceof Error ? error.message : 'IMAP did not answer.';
     const plain = /auth|login|credential|password/i.test(why) ? `The Inbox could not be opened with the app password (${why}).` : `The Inbox could not be read: ${why}`;

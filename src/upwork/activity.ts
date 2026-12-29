@@ -91,6 +91,10 @@ export interface SearchRecord {
   status?: string | null;
   people?: string[];
   values?: Values;
+  /** For the users' work log (`work-log.ts`): how it ran (api, tab, key), what it said, and when it started. */
+  via?: string | null;
+  message?: string | null;
+  startedAt?: Date | string | null;
 }
 
 /** Notes one search. Never fails the search it is about. */
@@ -111,6 +115,9 @@ export async function recordSearch(record: SearchRecord): Promise<void> {
         emails: values.emails,
         phones: values.phones,
         linkedins: values.linkedins,
+        via: record.via ?? null,
+        message: record.message ?? null,
+        startedAt: record.startedAt ? new Date(record.startedAt) : null,
       },
     })
     .catch(() => undefined);
@@ -124,6 +131,8 @@ export async function recordCredits(userId: string, service: string, credits: nu
 
 /** The service part of a search's "by" ("gemini:tab:…" → "gemini"). */
 export const serviceOfBy = (by: string | null | undefined) => (by ?? '').split(':')[0] || 'unknown';
+/** How it ran ("gemini:tab:…" → "tab"); a contact service: null. */
+export const viaOfBy = (by: string | null | undefined) => (by ?? '').split(':')[1] || null;
 
 // ------------------------------------------------------------------ restricted users
 

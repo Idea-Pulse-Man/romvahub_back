@@ -121,6 +121,8 @@ import {
   UpworkTokenIdParamsSchema,
   WatchBeatSchema,
   BetaULogsSchema,
+  WorkClicksSchema,
+  WorkFileQuerySchema,
   BetaULogFileQuerySchema,
   type CreateUpworkTokenInput,
   type DeleteUpworkJobsInput,
@@ -141,6 +143,8 @@ import {
   type WatchBeatInput,
   type BetaULogsInput,
   type BetaULogFileQuery,
+  type WorkClicksInput,
+  type WorkFileQuery,
 } from './upwork.schemas.js';
 import * as upwork from './upwork.service.js';
 import * as tokens from './upwork-tokens.js';
@@ -153,6 +157,7 @@ import { tokenLimits } from './token-limits.js';
 import multer from 'multer';
 import * as builds from './betau-builds.js';
 import { logFile, logUsers, saveLogs } from './betau-logs.js';
+import { noteActions, saveClicks, workFile, workUsers } from './work-log.js';
 import { knowsNobody, knownOnlyByCountry, withRules } from './client-read.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
@@ -268,6 +273,8 @@ import { requirePage } from '../auth/pages.js';
  *   GET    /betau          the newest betaU on romva; GET /betau/download: it, as this user's own copy (a zip)
  *   POST   /betau-logs     (betaU 3.1.0+) { install, entries } lines of its log, kept 30 days
  *   GET    /betau-logs     (Super Admin) who has lines; GET /betau-logs/download?user=&days=&new=1: them, as a text file
+ *   POST   /work-log       (the website) { clicks } the buttons clicked on Upwork pages, kept 90 days (`work-log.ts`)
+ *   GET    /work-log       (Super Admin) who has steps; GET /work-log/download?user=&days=&new=1: them by job, a JSON file
  *   POST   /betau          (Upwork Admin) a betaU .zip (multipart `zip`): only its own files are kept
  *   GET    /tokens         (Upwork Admin) every Upwork token
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
@@ -285,6 +292,8 @@ upworkRouter.use(requireAuth, requireArea('upwork'), tokenLimits, (req, _res, ne
   if (req.user) changer.run(req.user.id, next);
   else next();
 });
+// The users' work log: what each click on the website asked romva to do.
+upworkRouter.use(noteActions);
 
 function actor(req: Request): upwork.UpworkActor {
   if (!req.user) throw new UnauthorizedError('Authentication required.');
@@ -1456,6 +1465,26 @@ upworkRouter.get('/betau-logs/download', requireSuperAdmin, validate({ query: Be
   res.setHeader('content-type', 'text/plain; charset=utf-8');
   res.setHeader('content-disposition', `attachment; filename="betaU-logs-${new Date().toISOString().slice(0, 10)}.txt"`);
   await pipeline(Readable.from(logFile({ ...(user ? { userId: user } : {}), days, onlyNew: onlyNew === '1' })), res);
+});
+
+// ------------------------------------------------------------------ the users' work log (2026-12-29; read by the Super Admin only)
+
+upworkRouter.post('/work-log', validate({ body: WorkClicksSchema }), async (req, res) => {
+  if (req.user?.upworkTokenId) throw new ForbiddenError('Only the website sends its clicks.');
+  const body = (req as ValidatedRequest<WorkClicksInput>).valid.body;
+  res.json({ saved: await saveClicks(actor(req).id, body) });
+});
+
+upworkRouter.get('/work-log', requireSuperAdmin, async (_req, res) => {
+  res.json(await workUsers());
+});
+
+/** `user` left out: every user; `new=1`: the jobs with a step not downloaded before, else `days` 1–90 (30). It marks its steps. */
+upworkRouter.get('/work-log/download', requireSuperAdmin, validate({ query: WorkFileQuerySchema }), async (req, res) => {
+  const { user, days, new: onlyNew } = (req as ValidatedRequest<unknown, unknown, WorkFileQuery>).valid.query;
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.setHeader('content-disposition', `attachment; filename="romva-work-log-${new Date().toISOString().slice(0, 10)}.json"`);
+  await pipeline(Readable.from(workFile({ ...(user ? { userId: user } : {}), days, onlyNew: onlyNew === '1' })), res);
 });
 
 upworkRouter.get('/tokens', requireArea('upwork', 'admin'), async (_req, res) => {

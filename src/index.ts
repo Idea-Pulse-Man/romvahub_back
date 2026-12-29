@@ -12,6 +12,7 @@ import { startUpworkTrash } from './upwork/trash.js';
 import { startClientReread } from './upwork/client-reread.js';
 import { startWatchCheck } from './upwork/watch.js';
 import { startBetaULogCleanup } from './upwork/betau-logs.js';
+import { startWorkLogCleanup } from './upwork/work-log.js';
 import { startUpworkAlerts } from './telegram/upwork-alerts.js';
 import { startQuickFind } from './upwork/linkedin.service.js';
 import { startClientRelink } from './upwork/clients.js';
@@ -46,6 +47,8 @@ const server = app.listen(env.PORT, () => {
   startWatchCheck();
   // betaU's log lines older than 30 days are deleted.
   startBetaULogCleanup();
+  // The users' work log: steps older than 90 days are deleted.
+  startWorkLogCleanup();
   // Every minute: "new jobs" from the betaU watches, one line every 5 minutes at most.
   startUpworkAlerts();
   // Each job a user saves: the people known without AI, then a quick (light) AI search.

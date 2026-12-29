@@ -372,6 +372,37 @@ export const BetaULogFileQuerySchema = z.object({
   new: z.literal('1').optional(),
 });
 
+/** The website's clicks for the users' work log (`work-log.ts`): never what is typed. */
+export const WorkClicksSchema = z.object({
+  clicks: z
+    .array(
+      z.object({
+        /** How long before this request, in ms. */
+        ago: z.number().int().min(0).max(86_400_000),
+        label: z.string().max(500),
+        /** The button's own id on the page ("btn-find-all-contacts"). */
+        button: z.string().max(120).nullish(),
+        page: z.string().max(120),
+        jobId: z.uuid().nullish(),
+        personId: z.string().max(100).nullish(),
+        /** A tick on or off, or a list's choice. */
+        value: z.union([z.boolean(), z.string().max(200)]).nullish(),
+        /** A link to another website: only its name ("linkedin.com"). */
+        opens: z.string().max(120).nullish(),
+      }),
+    )
+    .min(1)
+    .max(200),
+});
+export type WorkClicksInput = z.infer<typeof WorkClicksSchema>;
+export const WorkFileQuerySchema = z.object({
+  user: z.uuid().optional(),
+  days: z.coerce.number().int().min(1).max(90).default(30),
+  /** `1`: only the jobs with a step not downloaded before (`days` is not used). */
+  new: z.literal('1').optional(),
+});
+export type WorkFileQuery = z.infer<typeof WorkFileQuerySchema>;
+
 /** Upwork → My profile. */
 export const MyUpworkSchema = z.object({
   preferredAi: z.enum(AI_SITE_VALUES).nullable().optional(),

@@ -192,7 +192,7 @@ async function giveUp(task: TaskRow, message: string) {
   }
   const by = byText(task.site, task.auto ? 'queued' : 'tab-wait', task.id);
   const target = targetOf(task);
-  if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by });
+  if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by }, task.userId);
   else await endContact(target, { status: 'failed', message, by });
   await close(task, 'failed', message);
 }
@@ -321,7 +321,7 @@ export async function failTask(userId: string, id: string, reason: string): Prom
   }
   const by = byText(task.site, task.status === 'waiting' ? (task.auto ? 'queued' : 'tab-wait') : 'tab', task.id);
   const target = targetOf(task);
-  if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by });
+  if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by }, task.userId);
   else await endContact(target, { status: 'failed', message, by });
   await close(task, 'failed', message);
 }

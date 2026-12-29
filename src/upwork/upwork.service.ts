@@ -37,6 +37,7 @@ import { questionsOf } from './proposal-text.js';
 import { copyTexts, keepReviews } from './client-reviews.js';
 import { pastJobsOfTexts } from './reviews.js';
 import { keepBeforeRemoving } from './saved-people.js';
+import { keepWorkedJobs } from './work-log.js';
 import type {
   FindAllContactsInput,
   FindContactInput,
@@ -963,6 +964,7 @@ export async function purgeJobs(actor: UpworkActor, ids: string[], { anywhere = 
   const jobs = await prisma.upworkJobUser.findMany({ where, select: { id: true, jobId: true, userId: true } });
   // Person cards keep the people found on them (a LinkedIn, an email or a phone) after the job is gone.
   await keepBeforeRemoving(jobs);
+  await keepWorkedJobs(jobs);
   const { count } = await prisma.upworkJobUser.deleteMany({ where: { id: { in: jobs.map((row) => row.id) } } });
   await removeOrphans(jobs.map((row) => row.jobId));
   publish(jobs.map((row) => ({ kind: 'deleted', id: row.id, userId: row.userId })));
@@ -975,6 +977,7 @@ export async function purgeExpired(now = new Date()) {
   const expired = await prisma.upworkJobUser.findMany({ where, select: { id: true, jobId: true, userId: true } });
   // Person cards keep the people found on them (a LinkedIn, an email or a phone) after the job is gone.
   await keepBeforeRemoving(expired);
+  await keepWorkedJobs(expired);
   const { count } = expired.length > 0 ? await prisma.upworkJobUser.deleteMany({ where: { id: { in: expired.map((row) => row.id) } } }) : { count: 0 };
   const orphans = await removeOrphans();
   if (orphans > 0) logger.info({ jobs: orphans }, 'Upwork jobs no user has any more were removed');

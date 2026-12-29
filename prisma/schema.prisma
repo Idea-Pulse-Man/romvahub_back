@@ -206,6 +206,8 @@ model User {
   upworkActivity        UpworkActivity[]
   /// The lines of this user's betaU logs, kept 30 days (`upwork/betau-logs.ts`).
   upworkBetauLogs       UpworkBetauLog[]
+  /// The buttons this user clicked on Upwork pages, kept 90 days (`upwork/work-log.ts`).
+  upworkWorkLog         UpworkWorkLog[]
 
   @@map("users")
 }
@@ -1047,12 +1049,46 @@ model UpworkActivity {
   linkedins String[] @default([])
   /// kind credits: how many.
   credits   Float?
+  /// For the users' work log (2026-12-29): how it ran (api, tab, key…), what it said, when it started, and when
+  /// the Super Admin last downloaded it there.
+  via          String?
+  message      String?
+  startedAt    DateTime?
+  downloadedAt DateTime?
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
   @@index([userId, jobId])
   @@index([createdAt])
   @@map("upwork_activity")
+}
+
+/// The users' work log (2026-12-29, `upwork/work-log.ts`): which buttons a user clicked on Upwork pages, in what order,
+/// and what each asked romva. What the searches brought is in `upwork_activity`; the Super Admin's file has both, by
+/// user and job. Kept 90 days.
+model UpworkWorkLog {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// click (a button on the page), action (what it asked romva), result (a search that ended with nothing noted in
+  /// `upwork_activity`), or gone (the job as it was when the user's copy was removed for good).
+  kind         String
+  what         String
+  /// The user's copy of the job (the id in the page's address), and the shared job when known. No relations.
+  jobUserId    String?   @db.Uuid
+  jobId        String?   @db.Uuid
+  personId     String?
+  cardId       String?   @db.Uuid
+  detail       Json?
+  at           DateTime
+  /// When the Super Admin last downloaded it. Null: not downloaded yet ("Download new").
+  downloadedAt DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([userId, at])
+  @@index([jobUserId])
+  @@index([createdAt])
+  @@map("upwork_work_log")
 }
 
 /// A line of betaU's own log (betaU 3.1.0+, 2026-12-22), kept 30 days; only the Super Admin downloads them.

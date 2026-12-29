@@ -635,8 +635,8 @@ export const BlockAiSchema = z.object({ html: z.string().min(1).max(40_000), ask
 export const FollowUpTextSchema = z.object({ text: z.string().max(8000).nullable() });
 export const FollowUpAiSchema = z.object({ ...aiRoute });
 export const FollowUpSendSchema = z.object({ text: z.string().max(8000).nullish() });
-/** The Reply tab's chat (2026-12-28): a prompt (null: a normal reply to the client), the client's email pasted, a text changed, Send. */
-export const ReplyAskSchema = z.object({ text: z.string().trim().max(8000).nullish(), ...aiRoute });
+/** The Reply tab's chat (2026-12-28): a prompt (null: a normal reply to the client; long: the job and the proposal may be in it), the client's email pasted, a text changed, Send. */
+export const ReplyAskSchema = z.object({ text: z.string().trim().max(60_000, 'The prompt is too long.').nullish(), ...aiRoute });
 export const ReplyTextSchema = z.object({ text: z.string().trim().min(1, 'Write something first.').max(20_000) });
 export const ReplyMessageParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), messageId: z.uuid('Not a valid message id.') });
 export const MailAiParamsSchema = z.object({ aiId: z.uuid('Not a valid AI run id.') });

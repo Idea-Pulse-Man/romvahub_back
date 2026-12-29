@@ -4,7 +4,7 @@ import { prisma } from '../src/prisma.js';
 import { noteInbox } from '../src/upwork/mail-replies.js';
 import { answerTask } from '../src/upwork/ai-tasks.js';
 import { mailTaskSent } from '../src/upwork/upwork-mail-tasks.js';
-import { readReply } from '../src/upwork/reply-chat.js';
+import { readReply, replyQuestion } from '../src/upwork/reply-chat.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { createUser, type TestUser } from './helpers.js';
 
@@ -82,6 +82,30 @@ describe('Reply tab', () => {
     expect(view.messages.map((m: { role: string }) => m.role)).toEqual(['client', 'sent']);
     await user.agent.delete(`${url()}/messages/${view.messages[0].id}`).expect(200);
     expect((await chat()).messages.map((m: { role: string }) => m.role)).toEqual(['sent']);
+  });
+
+  it('what the prompt has from the buttons is not given twice, and an earlier prompt keeps only the user’s words', () => {
+    const at = new Date();
+    const jd = 'A React dashboard for our sales team.';
+    const question = replyQuestion({
+      prompt: 'P',
+      job: { title: 'Dashboard', description: jd },
+      proposal: 'Hi Chad, I can build your dashboard.',
+      client: 'Chad',
+      me: { name: 'Alex', country: null, rate: null, facts: null },
+      chat: [
+        { role: 'client', text: 'What is your price?', at, aside: false },
+        { role: 'me', text: `jd is \`${jd}\`\n\nsay hello`, at, aside: false },
+        { role: 'sent', text: 'Yes', at, aside: false },
+      ],
+      ask: `jd is \`${jd}\`\n\nclient reply is \`What is your price?\`\n\nYes, say $500`,
+    });
+    expect(question.split(jd)).toHaveLength(2);
+    expect(question.split('What is your price?')).toHaveLength(2);
+    expect(question).toContain('jd is (the job description)\n\nsay hello');
+    expect(question).toMatch(/The reply I sent to the client, [\d-]+\]\nYes/);
+    expect(question).toContain('### The proposal I sent\nHi Chad');
+    expect(question.endsWith('say $500')).toBe(true);
   });
 
   it('a pasted email works without any mailbox; from the browser the reply is sent when betaU says so; others cannot read it', async () => {

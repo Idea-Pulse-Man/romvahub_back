@@ -142,7 +142,9 @@ describe('PLAN.md §12: the mailbox folders', () => {
   it('every “not delivered” email goes to Trash by themselves; another user’s card shows the mark too (2026-12-28)', async () => {
     await prisma.upworkMailSent.create({ data: { mailboxId: boxId, fromAddress: 'alex@gmail.com', toAddress: 'gone@acme.com, spam@acme.com', subject: 'Your dashboard' } });
     const bounce = (to: string, messageId: string) => ({ from: 'mailer-daemon@googlemail.com', subject: 'Delivery Status Notification (Failure)', text: `Address not found: ${to}`, messageId });
-    imap.put('INBOX', bounce('gone@acme.com', '<b1@google.com>'));
+    // 450 old ones, from before romva read the mailbox: all go, in several batches.
+    for (let n = 0; n < 450; n += 1) imap.put('INBOX', bounce('old@else.com', `<old${n}@google.com>`));
+    const firstNew = imap.put('INBOX', bounce('gone@acme.com', '<b1@google.com>'));
     imap.put('INBOX', bounce('stranger@else.com', '<b2@google.com>')); // not emailed by romva: no mark, still to Trash
     imap.put('INBOX', { from: 'danny@acme.com', messageId: '<d1@acme.com>' });
     // Not delivered for another reason: to Trash too, without a ban. A delay too; another email of a postmaster stays.
@@ -155,7 +157,7 @@ describe('PLAN.md §12: the mailbox folders', () => {
     const read = imapCalls.read;
     imapCalls.read = async () => ({
       place: { uid: lastUid, validity: '7' },
-      mails: imap.boxes['INBOX']!.filter((mail) => mail.uid <= lastUid).map((mail) => ({ uid: mail.uid, messageId: mail.messageId, fromEmail: mail.from, fromName: null, subject: mail.subject, at: null, text: mail.text })),
+      mails: imap.boxes['INBOX']!.filter((mail) => mail.uid >= firstNew && mail.uid <= lastUid).map((mail) => ({ uid: mail.uid, messageId: mail.messageId, fromEmail: mail.from, fromName: null, subject: mail.subject, at: null, text: mail.text })),
     });
     try {
       await readInboxes();
@@ -163,7 +165,9 @@ describe('PLAN.md §12: the mailbox folders', () => {
       imapCalls.read = read;
     }
     expect(imap.boxes['INBOX']!.map((mail) => mail.messageId)).toEqual(['<d1@acme.com>', '<b7@acme.com>', '<b6@google.com>']);
-    expect(imap.boxes['[Gmail]/Trash']!.map((mail) => mail.messageId).sort()).toEqual([1, 2, 3, 4, 5].map((n) => `<b${n}@google.com>`));
+    const trash = imap.boxes['[Gmail]/Trash']!.map((mail) => mail.messageId);
+    expect(trash.filter((one) => one.startsWith('<old'))).toHaveLength(450);
+    expect(trash.filter((one) => !one.startsWith('<old')).sort()).toEqual([1, 2, 3, 4, 5].map((n) => `<b${n}@google.com>`));
     expect(await prisma.upworkMailMark.findMany({ select: { email: true } })).toEqual([{ email: 'gone@acme.com' }]);
     expect((await prisma.notification.findMany({ where: { title: { startsWith: 'Not delivered' } } })).map((one) => one.title).sort()).toEqual(['Not delivered: spam@acme.com', 'Not delivered: stranger@else.com', 'Not delivered: stranger@else.com']);
 

@@ -11,8 +11,9 @@
  *     the whole person, not just the address);
  *   - **replied** (a real answer, not an out-of-office): the job turns Reply and its auto follow-up stops.
  *
- * Each mark shows next to the email on the job page and the Person cards page. Only a real reply rings the bell (user,
- * 2026-12-28: "I need real reply from client or admin send news, only this").
+ * Each mark shows next to the email on the job page and the Person cards page. Only an answer rings the bell (user,
+ * 2026-12-28: "I need real reply from client or admin send news, only this"), an automatic one as "Auto-reply from …":
+ * the client has not answered, so it leaves the job and its follow-up alone.
  */
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
@@ -366,6 +367,15 @@ function jobAnswered(item: InboxItem, sent: Sent[]): string | null {
   return (withJob.find((one) => subject && bare(one.subject) === subject) ?? withJob[0])?.jobUserId ?? null;
 }
 
+/** Out of office and the like: the bell only. One per person in 3 days (it answers every email, and may be read twice). */
+async function autoReplyBell(userId: string, item: InboxItem, sent: Sent[]): Promise<void> {
+  const jobUserId = jobAnswered(item, sent);
+  const [job] = jobUserId ? await jobsOf([jobUserId]) : [];
+  const title = `Auto-reply from ${(job && personOn(job, item.fromEmail).name) || item.fromName || item.fromEmail}`.slice(0, 200);
+  if (await prisma.notification.findFirst({ where: { recipientId: userId, title, createdAt: { gt: new Date(Date.now() - 3 * DAY) } }, select: { id: true } })) return;
+  await bell(userId, title, `${item.subject ? `“${item.subject}”: ` : ''}${newPart(item.snippet).slice(0, 300)}`, job ? `/upwork/jobs/${job.id}/proposal` : '/upwork/jobs');
+}
+
 export interface InboxOutcome {
   bounced: string[];
   unsubscribed: string[];
@@ -398,7 +408,11 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
         continue;
       }
       const sent = emailed.get(item.fromEmail);
-      if (!sent?.length || isAutoReply(item)) continue;
+      if (!sent?.length) continue;
+      if (isAutoReply(item)) {
+        await autoReplyBell(userId, item, sent);
+        continue;
+      }
       const jobIds = [...new Set(sent.map((one) => one.jobUserId).filter((id): id is string => Boolean(id)))];
       const jobs = await jobsOf(jobIds);
       if (isUnsubscribe(item)) {

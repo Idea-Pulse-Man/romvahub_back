@@ -147,6 +147,15 @@ describe('PLAN.md §9', () => {
       expect(sent.map((one) => one.to)).toEqual(['privacy@shop.com', 'gone@acme.com']);
     });
 
+    it('an automatic answer only rings the bell, once', async () => {
+      const box = await prisma.upworkMailbox.create({ data: { userId: user.id, kind: 'browser', provider: 'gmail', address: 'alex@gmail.com', secret: '' } });
+      await prisma.upworkMailSent.create({ data: { mailboxId: box.id, fromAddress: 'alex@gmail.com', toAddress: 'chad@acme.com', subject: 'Dashboard' } });
+      const away = (key: string) => ({ mailbox: 'alex@gmail.com', key, fromEmail: 'chad@acme.com', fromName: 'Chad Brown', subject: 'Automatic reply: Dashboard', snippet: 'I am out of the office until Monday.', at: null });
+      expect((await noteInbox(user.id, [away('o1'), away('o2')], 'imap')).replied).toEqual([]);
+      expect((await prisma.notification.findMany()).map((one) => [one.title, one.message])).toEqual([['Auto-reply from Chad Brown', '“Automatic reply: Dashboard”: I am out of the office until Monday.']]);
+      expect(await prisma.upworkMailMark.count()).toBe(0);
+    });
+
     it('an unsubscribe or a bounce of one user bans the address for every romva user; a bounce without its reason only for its own', async () => {
       const other = await createUser();
       const add = (userId: string, address: string) => prisma.upworkMailbox.create({ data: { userId, kind: 'browser', provider: 'gmail', address, secret: '' } });

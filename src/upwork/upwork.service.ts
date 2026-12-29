@@ -184,6 +184,8 @@ export function reachOf(people: UpworkPerson[], contact: UpworkContact | null) {
   // The job's own contact counts only for the same person, and only its person's details.
   const own = contact?.name && (!person || samePerson(contact.name, person.name)) ? contact : null;
   const company = new Set([contact?.companyEmail, contact?.companyPhone, info?.companyEmail, info?.companyPhone].filter(Boolean));
+  // What the person's card shows as theirs is theirs here too, kept as the company's or not (12-29: green on the card, grey here).
+  for (const value of [info?.email, info?.phone]) if (value) company.delete(value);
   // Every email and phone of that person (5 each at most). Shown on hover.
   const all = (lists: Array<string | null | undefined>, key: (value: string) => string) => {
     const out: string[] = [];

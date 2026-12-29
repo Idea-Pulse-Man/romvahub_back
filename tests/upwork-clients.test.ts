@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
+import type { Prisma } from '../src/generated/prisma/client.js';
 import { providers, type Turn } from '../src/ai/web-search/index.js';
 import { quickFind, startLinkedin } from '../src/upwork/linkedin.service.js';
 import { FOUND_BEFORE, NOBODY_BEFORE, relinkRecent } from '../src/upwork/clients.js';
@@ -214,6 +215,23 @@ describe('the Upwork client record', () => {
     await user.agent.delete(`/api/upwork/jobs/${second.id}/people/${(await card(second)).id}`).expect(200);
     await spreadAll();
     expect((await view(second.id)).people.map((p: { name: string }) => p.name)).not.toContain('Justin Reed');
+  });
+
+  it('2026-12-29: the list shows the email the main person’s card shows, also one kept on the job’s contact, or as the company’s', async () => {
+    replies.push(answer([JUSTIN]));
+    const first = await save();
+    await find(first.jobId);
+    const second = await save({ description: 'The same in Italian.' });
+    const contact = { ...EMPTY_CONTACT, name: 'Justin Reed', email: 'justin@tastyapps.com', emails: ['justin@tastyapps.com'], companyEmail: 'justin@tastyapps.com', sources: ['Website'] } as unknown as Prisma.InputJsonObject;
+    await prisma.upworkJob.update({ where: { id: second.jobId }, data: { contactStatus: 'failed', contactMessage: 'Prospeo did not answer.' } });
+    await prisma.upworkJob.update({ where: { id: first.jobId }, data: { contactStatus: 'found', contact } });
+    await spreadAll();
+    const list = (await user.agent.get('/api/upwork/jobs').expect(200)).body.items as Array<{ id: string; reach: { email: string | null } }>;
+    expect(list.find((one) => one.id === second.id)!.reach.email).toBe('justin@tastyapps.com');
+    expect(await view(second.id)).toMatchObject({ people: [{ contact: { info: { email: 'justin@tastyapps.com' } } }], contact: { status: 'failed' } });
+    // Back onto the first job's own card, then nothing more.
+    await spreadAll();
+    expect(await spreadAll()).toBe(0);
   });
 
   it('2026-12-15: a job with no city, join date or Upwork id is known by the full name and country; one searched before takes the people', async () => {

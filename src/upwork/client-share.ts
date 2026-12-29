@@ -110,10 +110,24 @@ const ownContact = (job: ShareJob): PersonContact => ({
   info: savedContact(job.contact as Prisma.JsonValue),
 });
 
+/** The job's people, the one its own contact names with that contact's details too (the list shows them together: `reachOf`). */
+function knownPeople(job: ShareJob): UpworkPerson[] {
+  const people = peopleOf(job.people);
+  const own = ownContact(job);
+  const info = own.info;
+  if (own.status !== 'found' || !info?.name) return people;
+  const theirs = people.filter((person) => samePerson(person.name, info.name!));
+  const person = theirs.length === 1 ? theirs[0]! : null;
+  if (!person || person.contact.status === 'finding' || person.contact.by === 'manual') return people;
+  const more = person.contact.info ? filled(person.contact.info, info) : info;
+  if (more) person.contact = { status: 'found', message: null, at: own.at, by: own.by === 'manual' ? null : own.by, info: more };
+  return people;
+}
+
 /** What `source` gives `target`, as the row's new values; null: nothing. */
 function giving(target: ShareJob, source: ShareJob): Prisma.UpworkJobUpdateInput | null {
   const data: Prisma.UpworkJobUpdateInput = {};
-  const people = peopleFrom(peopleOf(target.people), peopleOf(source.people), target.linkedinStatus === 'found' ? target.linkedinAt : null);
+  const people = peopleFrom(peopleOf(target.people), knownPeople(source), target.linkedinStatus === 'found' ? target.linkedinAt : null);
   if (people) {
     data.people = peopleJson(people.people);
     // As of now: a card removed here later is not added again.

@@ -263,6 +263,8 @@ export const FindLinkedinSchema = z.object({
   ai: z.enum(AI_SITE_VALUES).nullish(),
   via,
   again: z.boolean().optional(),
+  /** "Base info only": the search is not told the name, company and website known so far. */
+  base: z.boolean().optional(),
   keyId: z.uuid().nullish(),
 });
 

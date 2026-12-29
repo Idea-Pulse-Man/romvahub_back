@@ -273,7 +273,7 @@ const kindOfWork = (name: string) => {
 const TRADE = new Set(
   `solutions systems technology technologies health medical scientific financial finance legal insurance education construction energy
   fitness wellness beauty films events networks office logistics manufacturing recreation art studio studios direction all in one powered
-  weekly daily monthly segmented information cleaning landscaping plumbing roofing need new`.split(/\s+/),
+  weekly daily monthly segmented information trades home gaming esports cleaning landscaping plumbing roofing need new`.split(/\s+/),
 );
 /** Only everyday words of work and trade, no word of its own: too little to be a company when read out of a past job's title. */
 export const plainWords = (name: string): boolean =>
@@ -440,14 +440,14 @@ export function rootDomain(domain: string): string {
 
 /** Places many people share, never one client's own website. */
 const SHARED_HOSTS =
-  /(^|\.)(upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|bitbucket|figma|notion|dropbox|apple|microsoft|live|office|sharepoint|medium|reddit|wikipedia|amazon|amazonaws|ebay|etsy|airtable|calendly|typeform|trello|slack|discord|telegram|t|whatsapp|wa|bit|tinyurl|drive|gmail|yahoo|outlook|hotmail|icloud|proton|protonmail|aol|fiverr|freelancer|behance|dribbble|pinterest|vimeo|crunchbase|glassdoor|indeed|stackoverflow|npmjs|vercel|netlify|herokuapp|webflow|wixsite|myshopify|wordpress|blogspot|canva|miro|muse|openai|anthropic|chatgpt|claude)\.(com|org|net|io|co|be|gl|me|ly|app|ai|so|us|do|gg|site|dev)$/i;
+  /(^|\.)(upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|bitbucket|figma|notion|dropbox|apple|microsoft|live|office|sharepoint|medium|reddit|wikipedia|amazon|amazonaws|ebay|etsy|airtable|calendly|typeform|trello|slack|discord|telegram|t|whatsapp|wa|bit|tinyurl|drive|gmail|yahoo|outlook|hotmail|icloud|proton|protonmail|aol|fiverr|freelancer|behance|dribbble|pinterest|vimeo|crunchbase|glassdoor|indeed|stackoverflow|npmjs|vercel|netlify|herokuapp|webflow|wixsite|myshopify|mypixieset|pixieset|squarespace|godaddysites|carrd|wordpress|blogspot|canva|miro|muse|openai|anthropic|chatgpt|claude)\.(com|org|net|io|co|be|gl|me|ly|app|ai|so|us|do|gg|site|dev)$/i;
 
 /** Never one client's own website: a place many share, or a famous company's or a tool's site (12-22). */
 export const isSharedHost = (domain: string) => SHARED_HOSTS.test(domain) || isFamousHost(domain);
 
 /** Written before a link: it is the client's own website. What follows it, up to the link, has to agree. */
 const OWN_BEFORE =
-  /\b(about (?:us|the company|our company|the client)|(?:our|my) (?:[\p{L}'’-]+ ){0,2}(?:web ?sites?|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|this (?:web ?site|site|store|shop)\s*:|(?:the |company |business )?(?:web ?site|homepage) is|we are|we['’]re|who we are|(?:company|client) ?(?:web ?site|site|url|name)?\s*[:–-]|(?:web ?site|homepage)(?: url| link)?\s*[:–-]|(?:visit|find|check) us(?: out)?|(?:learn|read|see|find out) more(?: about us)?|(?:we|i) (?:need|want|have|run|own|operate)(?: an?| our| my)? (?:[\p{L}'’-]+ ){0,3}(?:web ?site|site|store|shop)|(?:existing|current) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|store|shop))(?![\p{L}])([^.!?\n]{0,40}|\s*[:–-]?\s*\n\s*)$/iu;
+  /\b(about (?:us|the company|our company|the client)|(?:i|we) (?:already |now )?(?:have|own|bought|registered) (?:the |a |an |our |my )?(?:url|domain)(?: name)?|(?:our|my) (?:[\p{L}'’-]+ ){0,2}(?:web ?sites?|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|this (?:web ?site|site|store|shop)\s*:|(?:the |company |business )?(?:web ?site|homepage) is|we are|we['’]re|who we are|(?:company|client) ?(?:web ?site|site|url|name)?\s*[:–-]|(?:web ?site|homepage)(?: url| link)?\s*[:–-]|(?:visit|find|check) us(?: out)?|(?:learn|read|see|find out) more(?: about us)?|(?:we|i) (?:need|want|have|run|own|operate)(?: an?| our| my)? (?:[\p{L}'’-]+ ){0,3}(?:web ?site|site|store|shop)|(?:existing|current) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|store|shop))(?![\p{L}])([^.!?\n]{0,40}|\s*[:–-]?\s*\n\s*)$/iu;
 /** Written near a link: someone else's (a reference project, an example, a competitor, a tool). */
 const OTHER =
   /\b(like|similar|same (?:as|like|style|design|look|layout)|examples?|samples?|inspir\w*|competitors?|references?|reference[ds]|clones?|cop(?:y|ies) of|replicat?\w*|based on|model+ed|look and feel|design of|style of|such as|e\.?g|using|use|integrat\w*|api|scrap\w*|crawl\w*|extract\w*|data from|check out|from|via|migrat\w*|docs?|documentation|tools?|templates?|themes?|plugins?|demo|portfolio|love|admire|(?:built|made|designed|developed|powered|hosted) (?:by|on|with|in)|(?:previous|past|recent|earlier|finished|completed) (?:projects?|work|clients?|builds?))\b/i;
@@ -486,6 +486,9 @@ const OWN_RIGHT_BEFORE = [
   /\b(?:customers?|users?|visitors?) (?:to|can|will|should) (?:visit|go to|open) $/i,
   /\bhere(?:['’]s| is) (?:the |our |my )?(?:web ?site|site|store|link to (?:our|my) (?:web ?site|site|store)):? ?$/i,
   /(?:^|\n)\W*site(?: \d)?\s*: *$/i,
+  // 12-29: "a controlled cutover to swooshtech.com", "free SSL on nexusgridshop.com", "adding real-time bus ticket booking to helanixholidays.com".
+  /\b(?:cutover to|SSL (?:\([^)\n]{1,20}\) )?on) $/i,
+  /\b(?:is|are|we['’]re) adding (?![^\n]*\b(?:like|similar|from)\b)[\p{L} -]{3,50} to $/iu,
 ];
 /** Words of a name before a link in brackets, or before a dash, that say it is a part of the job or someone else's site (12-23). */
 export const NOT_SITE_NAME =
@@ -571,7 +574,8 @@ function namesDomain(core: string, names: string[]): boolean {
  * update"). The site itself is given, without a subdomain ("go.acme.com" → "acme.com").
  */
 export function ownWebsite(description: string, company?: string | null, title?: string | null, history?: string | null): string | null {
-  const text = description.replace(/\*\*|__/g, '');
+  // 12-29: "my existing carpet cleaning website, .cleanlifecarpet.com, while": a stray dot before the site.
+  const text = description.replace(/\*\*|__/g, '').replace(/(^|\s)\.(?=[a-z0-9-]{4,}\.(?:com|net|org|co|io)\b)/gi, '$1');
   const name = squashCompany(company);
   // 2026-12-18: "Trends & Technologies, Inc." and trends.com.ph: its first word, when a long one.
   const firstWord = squash((company ?? '').trim().split(/[\s,&]+/)[0]);

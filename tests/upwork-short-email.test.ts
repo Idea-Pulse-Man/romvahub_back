@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
 import { providers, type Turn } from '../src/ai/web-search/index.js';
-import { applicationTitle, bidCvHtml, pdfPages, readShortMail, type ShortSource } from '../src/upwork/bid-cv.js';
+import { applicationTitle, bidCvHtml, pdfPages, readBidCv, readShortMail, type ShortSource } from '../src/upwork/bid-cv.js';
 import { sendDue } from '../src/upwork/mail-compose.js';
 import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
@@ -130,7 +130,7 @@ describe('short email + CV', () => {
   }, 60_000);
 });
 
-it('looks at the short email, writes its title, and prints rate and contact only when there are some', () => {
+it('looks at the short email, writes its title, and never lets an hourly rate on the CV', () => {
   const source: ShortSource = { letter: 'Plan.', facts: FACTS, bidder: 'Alex Kim', client: 'Justin', job: { title: 'Admin', description: 'For 3 stores. 5+ years required.', skills: [] } };
   expect(readShortMail(MAIL, source).problems).toEqual([]);
   expect(readShortMail(MAIL.replace('nine months', '5 years'), source).problems.join()).toContain('5 years');
@@ -138,8 +138,9 @@ it('looks at the short email, writes its title, and prints rate and contact only
   expect(readShortMail(`${MAIL} ${'word '.repeat(80)}`, source).problems.join()).toContain('too long');
   expect(applicationTitle('🚀 Urgent: React developer needed!!!')).toBe('Application for React developer needed');
   expect(applicationTitle('Urgent care clinic website')).toBe('Application for Urgent care clinic website');
-  const html = (rate: string | null) => bidCvHtml({ kind: 'bid', json: JSON.stringify({ ...CV, need: '<b>x</b>' }), name: 'Alex Kim', country: null, rate, contact: [] });
-  expect(html('$12/hr')).toContain('Rate: $12/hr');
-  expect(html(null)).not.toContain('Rate:');
-  expect(html(null)).toContain('&lt;b&gt;x&lt;/b&gt;');
+  expect(readBidCv(cvAnswer(CV), source).problems).toEqual([]);
+  for (const said of ['I start at $12/hr.', 'It costs 12 USD per hour.', 'My rate is 12.']) expect(readBidCv(cvAnswer({ ...CV, firstWeek: said }), source).problems.join()).toContain('hourly rate');
+  expect(readBidCv(cvAnswer({ ...CV, need: 'Payroll with hourly rates per store.' }), source).problems).toEqual([]);
+  const html = bidCvHtml({ kind: 'bid', json: JSON.stringify({ ...CV, need: '<b>x</b>' }), name: 'Alex Kim', country: null, contact: [] });
+  expect(html).toContain('&lt;b&gt;x&lt;/b&gt;');
 });

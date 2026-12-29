@@ -1832,7 +1832,7 @@ export async function saveShortMail(actor: UpworkActor, id: string, text: string
   return view(link, actor.id);
 }
 
-/** The PDF's parts now: a new phone number or rate needs no new run. */
+/** The PDF's parts now: a new phone number needs no new run. The hourly rate is never on it (the user, 2026-12-29). */
 async function bidCvBuild(link: LinkRow, json: string, mailbox: string | null): Promise<BidCvBuild> {
   const bidder = await bidderNamed(link.userId, link.proposalBidderName);
   return {
@@ -1840,7 +1840,6 @@ async function bidCvBuild(link: LinkRow, json: string, mailbox: string | null): 
     json,
     name: link.proposalBidderName?.trim() ?? '',
     country: link.proposalBidderCountry,
-    rate: link.proposalBidderRate,
     // Taken out on this job (empty): not on the CV either.
     contact: bidCvContact(bidder, link.proposalBidderWhatsapp ?? bidder?.whatsapp ?? null, mailbox),
   };

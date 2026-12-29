@@ -98,7 +98,7 @@ const CV_SHAPE = {
 export const bidCvQuestion = (prompt: string, source: ShortSource): string =>
   [
     prompt.trim(),
-    [...FACTS_RULES, '- 3 to 5 entries in "fit", and at most 4 in "experience", the ones that fit this job best first.', '- My contact details and my rate are printed by the program: do not write them.', '- Plain text in the values: no bullet signs, no markdown.'].join('\n'),
+    [...FACTS_RULES, '- 3 to 5 entries in "fit", and at most 4 in "experience", the ones that fit this job best first.', '- My contact details are printed by the program: do not write them.', '- Never write my hourly rate or any price, also when my proposal or facts have one.', '- Plain text in the values: no bullet signs, no markdown.'].join('\n'),
     `Answer with one JSON object in a \`\`\`json code block, between a line ===BEGIN=== and a line ===END===, nothing else. Exactly these keys (each value here says what to write):\n${JSON.stringify(CV_SHAPE, null, 1)}`,
     ...blocksOf(source),
   ].join('\n\n');
@@ -212,6 +212,9 @@ export interface ShortRead {
   problems: string[];
 }
 
+/** "$12/hr", "12 USD per hour", "my rate"; not a payroll job’s "hourly rates": never on the CV (the user, 2026-12-29). */
+const HOURLY_RATE = /(?:[$€£]\s?\d[\d.,]*|\d[\d.,]*\s?(?:[$€£]|usd|eur|gbp|dollars?|euros?))\s*(?:\/|per|an?)\s*h(?:ou)?r\b|\bmy\s+(?:hourly\s+)?rate\b|\bhourly\s+rate\s*(?:is|of|:)?\s*[$€£]?\s?\d/i;
+
 export function readBidCv(answer: string, source: ShortSource): ShortRead {
   let body = String(answer ?? '');
   const begin = /={2,}\s*BEGIN\s*={2,}/i.exec(body);
@@ -225,6 +228,7 @@ export function readBidCv(answer: string, source: ShortSource): ShortRead {
     return { text: '', problems: ['the answer was not the JSON asked for'] };
   }
   const problems = bidCvProblems(cv);
+  if (HOURLY_RATE.test(textsOf(cv).join('\n'))) problems.push('it has an hourly rate, which never goes on the CV');
   const invented = notInFacts(cv, source.facts);
   if (invented.length) problems.push(`not in the facts: ${invented.slice(0, 6).join(', ')}`);
   return { text: problems.length ? '' : JSON.stringify(cv), problems };
@@ -298,7 +302,6 @@ export interface BidCvBuild {
   json: string;
   name: string;
   country: string | null;
-  rate: string | null;
   contact: Array<{ label: string; value: string }>;
 }
 
@@ -325,8 +328,7 @@ export function bidCvHtml(build: BidCvBuild, scale = 1): string {
   const cv = parseBidCv(build.json);
   if (!cv) throw new BadRequestError('The CV could not be read: generate it again.');
   const section = (title: string, body: string) => (body ? `<section><h2>${title}</h2>${body}</section>` : '');
-  const about = [build.country, build.rate ? `Rate: ${build.rate}` : null].filter((one): one is string => Boolean(one));
-  const contact = [...build.contact.map((one) => `<b>${esc(one.label)}</b> ${esc(one.value)}`), ...about.map(esc)].map((one) => `<span>${one}</span>`).join('');
+  const contact = [...build.contact.map((one) => `<b>${esc(one.label)}</b> ${esc(one.value)}`), ...(build.country ? [esc(build.country)] : [])].map((one) => `<span>${one}</span>`).join('');
   const experience = cv.experience
     .map(
       (job) =>
@@ -405,7 +407,6 @@ export function mailCvOf(value: unknown): MailCv | null {
     json: row['json'],
     name: row['name'],
     country: text('country'),
-    rate: text('rate'),
     contact: listOf(row['contact']).map(rowOf).flatMap((one) => (typeof one['label'] === 'string' && typeof one['value'] === 'string' ? [{ label: one['label'], value: one['value'] }] : [])),
   };
 }

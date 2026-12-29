@@ -92,7 +92,7 @@ export function isBounce(item: Pick<InboxItem, 'fromEmail' | 'fromName' | 'subje
 
 const NOT_DELIVERED = /(was not|wasn['’]?t|not|couldn['’]?t be|could not be|cannot be|can['’]?t be) delivered|message blocked|problem delivering|unable to deliver/i;
 /** Still on its way: the mail system tries again by itself. */
-const TRYING = /\(delay\)|action:\s*delayed|delivery incomplete|(has been|is) delayed|will (retry|keep trying)|not yet been delivered/i;
+const TRYING = /\(delay\)|action:\s*delayed|delivery incomplete|(has been|is) delayed|delivery delayed|will (retry|keep trying)|not yet been delivered/i;
 
 /**
  * A mail system's "your email did not arrive", whatever the reason (blocked as spam, a full mailbox, no such address):
@@ -101,6 +101,21 @@ const TRYING = /\(delay\)|action:\s*delayed|delivery incomplete|(has been|is) de
 export function isUndelivered(item: Pick<InboxItem, 'fromEmail' | 'fromName' | 'subject' | 'snippet'>): boolean {
   const text = `${item.subject}\n${item.snippet}`;
   return fromMailSystem(item.fromEmail, item.fromName) && !TRYING.test(text) && [BOUNCE_SUBJECT, BOUNCE_TEXT, BLOCKED, NOT_DELIVERED].some((one) => one.test(text));
+}
+
+/**
+ * Any notice of a mail system that an email did not arrive or is late, to whomever it went (user, 2026-12-28: all of
+ * them go to Trash). Other emails of a postmaster (DMARC reports, receipts) are none.
+ */
+export function isDeliveryNotice(item: Pick<InboxItem, 'fromEmail' | 'fromName' | 'subject' | 'snippet'>): boolean {
+  const text = `${item.subject}\n${item.snippet}`;
+  return fromMailSystem(item.fromEmail, item.fromName) && (BOUNCE_SUBJECT.test(item.subject) || [BLOCKED, NOT_DELIVERED, TRYING, /^action:\s*(failed|delayed)/im].some((one) => one.test(text)));
+}
+
+/** Who a "not delivered" notice is about, as it says itself. */
+function noticeTo(item: InboxItem): string {
+  const named = item.snippet.match(/^(?:final|original)-recipient:[^;\n]*;\s*<?([^\s<>]+@[^\s<>]+)/im)?.[1]?.toLowerCase();
+  return named ?? (item.snippet.match(EMAIL) ?? []).map((one) => one.toLowerCase()).find((one) => one !== item.mailbox && !fromMailSystem(one)) ?? '';
 }
 
 const AUTO_REPLY =
@@ -383,8 +398,9 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
       key: String(raw.key ?? '').trim() || `${raw.fromEmail}|${raw.subject}|${raw.at?.toISOString() ?? ''}`,
     };
     try {
-      if (isBounce(item)) {
-        for (const email of bouncedAddresses(item, emailed)) {
+      const dead = isBounce(item) ? bouncedAddresses(item, emailed) : [];
+      if (dead.length) {
+        for (const email of dead) {
           const sent = emailed.get(email) ?? [];
           const jobs = await jobsOf([...new Set(sent.map((one) => one.jobUserId).filter((id): id is string => Boolean(id)))]);
           const person = jobs.length ? personOn(jobs[0]!, email) : { name: null, emails: [email] };
@@ -403,15 +419,16 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
       }
       if (isUndelivered(item)) {
         const gone = bouncedAddresses(item, emailed);
+        if (!gone.length && !isDeliveryNotice(item)) continue; // a postmaster's other email
         out.undelivered.push(...gone);
         // The server puts the email itself in Trash (mail-imap.ts), so the bell says why it did not arrive.
-        if (gone.length && via === 'imap') {
+        if (via === 'imap') {
           const job = gone.flatMap((email) => emailed.get(email) ?? []).find((one) => one.jobUserId);
           const why = item.snippet.match(/\b[45]\d\d[ -][^\n]+/)?.[0]?.trim() || newPart(item.snippet).replace(/\s+/g, ' ');
           await bell(
             userId,
-            `Not delivered: ${gone.join(', ')}`,
-            `An email from ${item.mailbox} was refused: ${why.slice(0, 300)}. The address may be right, so romva does not ban it.`,
+            `Not delivered: ${gone.join(', ') || noticeTo(item) || 'an email'}`,
+            `An email from ${item.mailbox} was refused: ${why.slice(0, 300)}. ${gone.length ? 'The address may be right, so romva does not ban it.' : 'It was not sent by romva.'}`,
             job ? `/upwork/jobs/${job.jobUserId}/proposal` : '/upwork/mail',
           );
         }

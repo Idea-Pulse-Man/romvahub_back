@@ -21,7 +21,7 @@ import type { RouteInput } from './methods.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
 import { imapHostOf, wordsOfSource, type ImapLogin, type ImapPlace } from './mail-imap.js';
 import { replyOf, type ReplyTo } from './mail-inbox.js';
-import { bouncedAddresses, emailedBy, fromMailSystem, isBounce, isUndelivered } from './mail-replies.js';
+import { bouncedAddresses, emailedBy, fromMailSystem, isDeliveryNotice, isUndelivered } from './mail-replies.js';
 import { escapeHtml, letterHtml } from './mail-styles.js';
 import { savedContact } from './contact.service.js';
 import { seenByUser } from './person-cards.js';
@@ -770,10 +770,9 @@ export async function actOn(userId: string, id: string, input: { folder: FolderK
 const NOT_FOUND_DAYS = 120;
 
 /**
- * "Your email did not arrive" emails go from the Inbox to Trash by themselves (user, 2026-12-28): those romva marked
- * an address for ("address not found"), and those with another reason ("Message blocked", mailbox full) about an address
- * romva emailed. One about any other address, a delay, and one whose mark the user took off stay. Trash, not for good.
- * Only emails the reader has read (`upTo`), so none goes before its address is marked.
+ * "Your email did not arrive" emails go from the Inbox to Trash by themselves (user, 2026-12-28): all of them,
+ * whatever the reason ("address not found", "Message blocked", mailbox full, a delay) and whoever it went to. Trash, not
+ * for good. Only emails the reader has read (`upTo`), so none goes before its address is marked and the bell rang.
  */
 export async function trashNotFound(userId: string, id: string, upTo: ImapPlace): Promise<number> {
   return withBox(
@@ -806,11 +805,11 @@ export async function trashNotFound(userId: string, id: string, upTo: ImapPlace)
           })
           .filter((mail) => fromMailSystem(mail.fromEmail, mail.fromName));
         const gone = reports.filter((mail) => keys.has(mail.key)).map((mail) => mail.uid);
-        // The others have no mark: their words say whether an email of romva's was refused.
-        for (const mail of reports.filter((one) => !keys.has(one.key)).sort((a, b) => b.uid - a.uid).slice(0, 100)) {
+        // The others have no mark: their words say whether they are about an email that did not arrive.
+        for (const mail of reports.filter((one) => !keys.has(one.key)).sort((a, b) => b.uid - a.uid).slice(0, 300)) {
           const body = await conn.client.fetchOne(String(mail.uid), { source: { maxLength: 64_000 } }, { uid: true });
           const item = { ...mail, mailbox: box.address, snippet: body && body.source ? await wordsOfSource(body.source) : '', at: null };
-          if (!isBounce(item) && isUndelivered(item) && bouncedAddresses(item, emailed).length) gone.push(mail.uid);
+          if (isDeliveryNotice(item) || (isUndelivered(item) && bouncedAddresses(item, emailed).length)) gone.push(mail.uid);
         }
         await moveTo(conn, gone, trash);
         return gone.length;

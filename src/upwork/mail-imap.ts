@@ -1,7 +1,7 @@
 /**
  * The server reads the Inbox of each app-password mailbox by IMAP (PLAN.md §9, 2026-12-21): replies, unsubscribes
  * and "address not found" emails for `mail-replies.ts`. Same app password as for sending; the Inbox is opened
- * read-only (EXAMINE), so nothing is marked read; a "not delivered" email about an address romva emailed then goes to
+ * read-only (EXAMINE), so nothing is marked read; a mail system's "not delivered" or "delayed" email then goes to
  * Trash (`trashNotFound`, 2026-12-28). Only emails from someone romva emailed, or from a mail system,
  * are read past their envelope.
  *
@@ -122,8 +122,8 @@ export const imapCalls = {
 const tidied = new Set<string>();
 
 /** The mailbox's "not delivered" emails to Trash (those read up to `place`). Not possible now: tried again at the next read. */
-async function tidy(box: { id: string; userId: string }, place: ImapPlace, newBounce: boolean): Promise<void> {
-  if (tidied.has(box.id) && !newBounce) return;
+async function tidy(box: { id: string; userId: string }, place: ImapPlace, newNotice: boolean): Promise<void> {
+  if (tidied.has(box.id) && !newNotice) return;
   tidied.delete(box.id);
   try {
     const moved = await trashNotFound(box.userId, box.id, place);
@@ -158,9 +158,9 @@ async function readOne(box: Awaited<ReturnType<typeof prisma.upworkMailbox.findM
         snippet: mail.text ?? '',
         at: mail.at,
       }));
-    const noted = items.length ? await noteInbox(box.userId, items, 'imap') : null;
+    if (items.length) await noteInbox(box.userId, items, 'imap');
     await prisma.upworkMailbox.update({ where: { id: box.id }, data: { inboxUid: place.uid, inboxUidValidity: place.validity, inboxCheckedAt: new Date(), inboxError: null } });
-    await tidy(box, place, Boolean(noted?.bounced.length || noted?.undelivered.length));
+    await tidy(box, place, items.some((item) => fromMailSystem(item.fromEmail, item.fromName)));
   } catch (error) {
     const why = error instanceof Error ? error.message : 'IMAP did not answer.';
     const plain = /auth|login|credential|password/i.test(why) ? `The Inbox could not be opened with the app password (${why}).` : `The Inbox could not be read: ${why}`;

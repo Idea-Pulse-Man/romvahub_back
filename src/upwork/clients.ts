@@ -11,7 +11,7 @@
  * - A job saved (`linkJob`): its client found or made; the job gets what the client has and
  *   it lacks, the people and the contact too, so the quick find asks no AI about it.
  * - A job's people or contact changed (`rememberClient`, after every `withJobLock` and each
- *   search's end): the client keeps the newest; their other jobs never searched get it too.
+ *   search's end): the client keeps the newest; their other jobs never searched get it too; those searched get what they lack (`client-share.ts`).
  * - betaU, before a save (`quickFindPlan`): `known` (people found before) or `nobody` (searched,
  *   nobody found: a watch skips the job) — no AI is asked about this client again by itself.
  *   A watch's job skipped for "found nothing" is noted here too (`noteNobody`).
@@ -24,6 +24,7 @@ import { prisma } from '../prisma.js';
 import { logger } from '../logger.js';
 import { AI_NAMES, type AiSite } from '../ai/web-search/index.js';
 import { clientKey, weakKeys, type ClientFacts } from './client-key.js';
+import { spreadAll, spreadFinds } from './client-share.js';
 import { keepReviewsOfJob, moveReviews } from './client-reviews.js';
 import { isRemoved, realCompany, squash, squashCompany } from './contact-text.js';
 import { NO_CONTACT, byText, jobWriteHooks, peopleJson, peopleOf, samePerson, type UpworkPerson } from './people.js';
@@ -286,6 +287,8 @@ export async function rememberClient(jobId: string): Promise<void> {
     // nobody while the client has people: this job and the client's other open ones get them.
     const ownFailed = failedEmpty(job) && peopleOpen(job, client);
     if (linked || merged || finds.people !== undefined || finds.contact !== undefined || ownFailed) await shareWithJobs(client);
+    // Their other jobs that have people already get what was found or typed since (12-29).
+    await spreadFinds(client.id, linked || merged ? null : job.id);
     const own = realCompany(job.clientCompany, job.title);
     if (linked || merged || data.company !== undefined || squashCompany(own) !== squashCompany(client.company)) await settleCompany(client, job.id);
   } catch {
@@ -615,6 +618,8 @@ export function startClientRelink(): void {
   const timer = setTimeout(() => {
     relinkRecent()
       .then((count) => logger.info({ count }, 'Upwork clients: recent jobs linked again'))
+      .then(spreadAll)
+      .then((count) => logger.info({ count }, 'Upwork clients: jobs that got what was found for another job of their client'))
       .catch((err) => logger.error({ err }, 'Upwork clients: could not link recent jobs again'));
   }, 60_000);
   timer.unref();

@@ -289,7 +289,7 @@ export const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'lin
   Boolean(a.linkedin && b.linkedin && a.linkedin.toLowerCase() === b.linkedin.toLowerCase()) || samePerson(a.name, b.name);
 
 /** The fuller of two names of the same person ("Jorge" → "Jorge Conde-Berrocal"); "Roger" over "Rogers". */
-const fuller = (a: string, b: string) => {
+export const fuller = (a: string, b: string) => {
   const x = nameWords(a);
   const y = nameWords(b);
   if (y.length !== x.length) return y.length > x.length ? b : a;
@@ -341,7 +341,7 @@ function mergeInto(into: UpworkPerson, other: UpworkPerson): void {
 }
 
 /** "https://www.linkedin.com/in/hutch-ashoo-8a17918b/" → "hutch-ashoo-8a17918b" (null: not a person's LinkedIn). */
-const linkedinSlug = (url: string) => {
+export const linkedinSlug = (url: string) => {
   const slug = /linkedin\.com\/in\/([^/?#]+)/i.exec(url)?.[1];
   if (!slug) return null;
   try {
@@ -660,10 +660,11 @@ export function addPeople(existing: UpworkPerson[], given: FoundProfile[], found
       contact: withDetails({ ...NO_CONTACT }, profile, foundBy, at),
     });
   }
-  // The person picked first; then the poster, strong matches, the rest.
-  const rank = (person: UpworkPerson) => (person.right ? 0 : person.role === 'poster' ? 1 : person.match === 'strong' ? 2 : 3);
-  return people.sort((a, b) => rank(a) - rank(b)).slice(0, 10);
+  return people.sort((a, b) => personRank(a) - personRank(b)).slice(0, 10);
 }
+
+/** The person picked first; then the poster, strong matches, the rest. */
+export const personRank = (person: UpworkPerson) => (person.right ? 0 : person.role === 'poster' ? 1 : person.match === 'strong' ? 2 : 3);
 
 /** Who Find contact info's icon is for: the person marked right, else the one strong match. */
 export function contactTarget(people: UpworkPerson[]): UpworkPerson | null {

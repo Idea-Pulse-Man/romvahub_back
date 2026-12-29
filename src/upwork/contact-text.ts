@@ -144,6 +144,12 @@ const NOT_A_COMPANY =
 /** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company, "LLM" as rational.is's). */
 const SHORT_FORM =
   /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html5?|css3?|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp|uiux|aeo|aov|apd|arpu|bom|cac|capex|opex|cctv|cdn|cissp|cpa|cpc|cpm|crud|dhcp|dmca|ebs|ec2|ehr|emr|eks|esg|f2p|fcm|fmcg|ftp|ga4|gtm|gfx|vfx|ghl|grc|hoa|hsa|hvac|isms|iso|jwt|ltv|mep|mlm|mls|moba|moq|msp|mvc|mvvm|obj|okrs?|ooh|orm|otp|p2p|p&l|pdpl|pkce|pmp|pos|ppe|ppo|pwa|qbo|rbac|rest|rfq|rpa|rpg|rtl|rtk|scada|sdr|bdr|sip|sku|sms|mms|soc ?2|ssr|stl|swot|tms|wms|usb|utm|uae|vat|gst|voip|wcag|wifi|wi-fi|sre|ats|aso|aem|ceo|cto|cfo|coo|cmo|ic|w-?2|1099|c2c|corp-to-corp|va|ea|pm|po|pr|hq|jd|msa|sow|loi|nnn|arv|reia|llc|dba|ein)$/i;
+/**
+ * A language or a people alone, nobody's company (12-29: "POLISH", from a past post "Word Game Play Testing in Polish",
+ * for agavegames.com). With any other word it may be one ("Polish Bakery", "American Heiress").
+ */
+const LANGUAGE =
+  /^(?:(?:latin|latam|brazilian|european|mexican|canadian|american|british|us|uk|australian|simplified|traditional|swiss|austrian|modern|standard) )*(?:english|spanish|french|german|italian|portuguese|polish|dutch|flemish|russian|ukrainian|belarusian|turkish|arabic|hebrew|persian|farsi|urdu|hindi|bengali|bangla|punjabi|gujarati|marathi|tamil|telugu|kannada|malayalam|nepali|sinhala|indian|pakistani|chinese|mandarin|cantonese|taiwanese|japanese|korean|vietnamese|thai|khmer|lao|burmese|indonesian|malay|malaysian|tagalog|filipino|javanese|swedish|norwegian|danish|finnish|icelandic|estonian|latvian|lithuanian|czech|slovak|slovene|slovenian|hungarian|romanian|bulgarian|croatian|serbian|bosnian|macedonian|albanian|greek|georgian|armenian|azerbaijani|kazakh|uzbek|mongolian|swahili|amharic|somali|yoruba|hausa|zulu|afrikaans|catalan|basque|galician|irish|welsh|scottish|latin|brazilian|mexican|european|american|british|canadian|australian|swiss|austrian|african|asian)(?: (?:language|languages|translation|translator|speaker|speakers|native|version|localization))?$/i;
 /** Fields and technologies written like a brand, nobody's company (12-22: "DevOps"). */
 const TECH_WORD =
   /^(?:(?:dev|devsec|sec|ml|llm|ai|fin|rev|data|git|sys|no)ops|(?:fin|ed|prop|health|med|insur|legal|mar|ad|ag|bio|clean|hr)tech|(?:java|type|coffee|app)script|(?:my|no|postgre|t-|pl\/)sql|postgres|graphql|mongodb|dynamodb|mariadb|sqlite|redis|kubernetes|fastapi|laravel|django|node\.?js|next\.?js|react\.?js|vue\.?js|three\.?js|langchain|langgraph|pytorch|tensorflow|opencv|webgl|webrtc|websockets?|oauth|json-?ld|restful|power ?bi|powerpoint|sharepoint|cloudfront|cloudformation|crewai|digitalocean|filemaker|flashlist|jetbrains|onesignal|posthog|powershell|roblox|servicenow|swiftui|syncfusion|tanstack|testflight|youtubers?|terraform|openapi|tailwind(?: ?css)?|jquery|nestjs|vite|numpy|scikit-?learn|labview|matlab|plc|zbrush|cinema ?4d|indesign|lightroom|autocad|sketchup|solidworks|appsheet|github|gitlab|chatgpt|e-?learning|e-?books?|e-?commerce|phd|mba|paas|iaas)$/i;
@@ -288,7 +294,7 @@ const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
   const bare = name.replace(/[.!]+$/, '');
-  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || TECH_WORD.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
+  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || TECH_WORD.test(bare) || LANGUAGE.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
   const key = squashCompany(name);
   // "Pty Ltd", "LLC": a legal form alone.
   if (key.length < 2 || TOOL_NAMES.has(key) || FAMOUS.has(key) || bare.split(/\s+/).every((word) => LEGAL_FORM.test(word))) return null;

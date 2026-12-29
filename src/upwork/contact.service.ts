@@ -2666,7 +2666,8 @@ export async function savePersonContact(
     // A restricted user's typing is added to what the others see, never over it.
     const contact = restricted ? mergeContact(person.contact.info, typed) : typed;
     person.contact = empty
-      ? { ...NO_CONTACT }
+      // Emptied by hand: not filled again from the client's other jobs (`client-share.ts`).
+      ? { ...NO_CONTACT, at: new Date().toISOString(), by: 'manual' }
       : { status: reachable(contact) ? 'found' : 'not_found', message: null, at: new Date().toISOString(), by: 'manual', info: contact };
     if (input.title) person.title = input.title;
     // Typed in by hand: the user knows who it is.

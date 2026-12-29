@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { realCompany } from '../src/upwork/contact-text.js';
 import { companyFromDescription, companyFromHistory, namesFromDescription, namesFromHistory, namesFromReviews, readClient } from '../src/upwork/client-rules.js';
 import { historyOf, titledHistory } from '../src/upwork/client-read.js';
 import { ownWebsite } from '../src/upwork/contact-text.js';
@@ -117,6 +118,9 @@ describe('client rules: the study log of 12-21', () => {
     for (const title of ['Senior PHP / Laravel Developer for Backend Development', 'ManyChat Expert', 'Instagram funnel - ManyChat', 'QwertyDesk Integration Engineer', 'Installer for CCTV', 'HIRING a designer', 'Buyer for Paid Media', 'Help for XQZ']) {
       expect(companyFromHistory(`${title}\nNov 2026`), title).toBeNull();
     }
+    // 12-29, agavegames.com's tester jobs: a language or an ordinary word in capitals is no brand.
+    for (const title of ['Word Game Play Testing in POLISH', 'WORD GAME PLAY TESTING IN POLISH', 'Expert for MARKETING', 'POLISH page']) expect(companyFromHistory(`${title}\nNov 2026`), title).toBeNull();
+    expect([realCompany('POLISH'), realCompany('Brazilian Portuguese'), realCompany('Polish Bakery')]).toEqual([null, null, 'Polish Bakery']);
     expect(companyFromHistory('PimplePlan Social Media Growth\nNov 2026')).toBe('PimplePlan');
     expect(companyFromHistory('SMEDTEC Med Dev Blog\nNov 2026')).toBe('SMEDTEC');
     expect(companyFromHistory('SquadAgent MVP: AI workflow platform\nNov 2026')).toBe('SquadAgent');

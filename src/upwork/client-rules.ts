@@ -579,7 +579,7 @@ const SHOUTED = new Set(
  * A single word of a title or a review written like a name: "LaundryOS", or 5 capitals and more ("SMEDTEC").
  * Shorter capitals are a term nearly every time ("CCTV", "SMS", "VAT": 12-22, 277 phrases of real posts tried).
  */
-const nameLike = (word: string) => (/\p{Ll}/u.test(word) ? branded(word) : /^[\p{Lu}\d]{5,}$/u.test(word) && !SHOUTED.has(word.toLowerCase()));
+const nameLike = (word: string) => (/\p{Ll}/u.test(word) ? branded(word) : /^[\p{Lu}\d]{5,}$/u.test(word) && !SHOUTED.has(word.toLowerCase()) && !notAName(word));
 
 /** A name out of a past job's title or a review that surely is a company: a legal form, a company word, or a brand. */
 function surelyCompany(name: string, sure: 'strong' | 'team'): boolean {

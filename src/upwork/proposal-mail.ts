@@ -23,7 +23,7 @@ import { savedContact } from './contact.service.js';
 import { peopleOf, samePerson } from './people.js';
 import { followUpQuestion, htmlQuestion } from './proposal-text.js';
 import { cvFile, type CvBuild } from './proposal-cv.js';
-import { biddersOf } from './bidders.js';
+import { biddersOf, sameBidder } from './bidders.js';
 import {
   clientOf,
   cvForEmail,
@@ -123,7 +123,7 @@ export async function mailSettings(userId: string): Promise<MailSettings> {
     autoFollow: row?.mailAutoFollow ?? true,
     autoFollowDays: row?.mailAutoFollowDays ?? 1,
     signatures: signaturesOf(row?.mailSignatures),
-    bidders: biddersOf(row?.proposalBidders).map(({ name, country, address, profile }) => ({ name, country, address, title: profile?.title ?? null, whatsapp: profile?.whatsapp ?? null })),
+    bidders: biddersOf(row?.proposalBidders).map(({ name, country, address, whatsapp, profile }) => ({ name, country, address, title: profile?.title ?? null, whatsapp })),
   };
 }
 
@@ -284,6 +284,7 @@ function partsOf(link: ProposalLink, proposal: ProposalView, settings: MailSetti
     clientLocation: client.location,
     // The bidder's postal address, typed beside their name and country on the Proposal tab (2026-12-19).
     address: link.proposalBidderAddress?.trim() || '',
+    whatsapp: link.proposalBidderWhatsapp,
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? from : null,
     signature: signatureFor(settings, link.proposalBidderName),
@@ -1044,6 +1045,8 @@ export async function followUpSend(fresh: ProposalLink): Promise<void> {
     client: clientOf(fresh.job).name,
     clientLocation: clientOf(fresh.job).location,
     address: fresh.proposalBidderAddress?.trim() || '',
+    // It goes as the one who bid: a bidder put on the job later has another number.
+    whatsapp: sameBidder(follow.bidderName ?? '', fresh.proposalBidderName ?? '') ? fresh.proposalBidderWhatsapp : null,
     optOut: settings.optOut,
     unsubscribeTo: settings.unsubscribeLink ? box.address : null,
     signature: signatureFor(settings, follow.bidderName),

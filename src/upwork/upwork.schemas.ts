@@ -480,6 +480,8 @@ export const BidderSchema = z.object({
   address: z.string().max(300).nullish(),
   /** The hourly rate (2026-12-21; step 2 writes it in the proposal; left out: the job keeps the one it has). */
   rate: z.string().max(40).nullish(),
+  /** The WhatsApp number (2026-12-29, the email footer's; left out: the job keeps the one it has, another bidder starts without). */
+  whatsapp: z.string().max(40).nullish(),
 });
 /** A bidder profile (2026-12-23); `oldName`: the one edited (null: a new one). Checked further in `bidders.ts`. */
 export const BidderProfileSchema = z.object({

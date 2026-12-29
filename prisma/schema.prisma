@@ -825,6 +825,9 @@ model UpworkJobUser {
   proposalBidderAddress String?
   /// The bidder's hourly rate (2026-12-21, Run all's pop-up), as typed ("$35/hr"): step 2 writes it in the proposal.
   proposalBidderRate    String?
+  /// The bidder's WhatsApp number (2026-12-29, Run all's pop-up): the email footer shows it. Null: never set here;
+  /// empty: taken out for this job.
+  proposalBidderWhatsapp String?
   /// The emails Apply sends to, picked on its ▾ (2026-12-19; a list; null: romva's pick, the right person's emails).
   proposalMailTo        Json?
   /// "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends (null: none).

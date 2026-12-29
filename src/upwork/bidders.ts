@@ -40,6 +40,8 @@ export interface Bidder {
   address: string | null;
   /** The hourly rate (2026-12-21, as typed: "$35/hr"): step 2 writes it in the proposal. */
   rate: string | null;
+  /** The WhatsApp number (2026-12-29): the profile's when one is saved. Run all's pop-up offers it, and what is there on Run goes in the email footer. */
+  whatsapp: string | null;
 }
 
 /** A bidder in the user's list; `profile` null: a name typed on a job, no profile saved. */
@@ -66,6 +68,7 @@ export function biddersOf(value: unknown): SavedBidder[] {
         country: textOf(row, 'country'),
         address: textOf(row, 'address'),
         rate: textOf(row, 'rate'),
+        whatsapp: textOf(kept ?? row, 'whatsapp'),
         profile: kept && {
           birth: textOf(kept, 'birth'),
           title: textOf(kept, 'title'),
@@ -110,7 +113,7 @@ async function keep(userId: string, list: SavedBidder[]): Promise<SavedBidder[]>
 export async function bidderUsed(userId: string, used: Bidder): Promise<void> {
   const list = await listBidders(userId);
   const before = list.find((one) => sameBidder(one.name, used.name));
-  const now: SavedBidder = before?.profile ? before : { ...used, profile: null };
+  const now: SavedBidder = before?.profile ? before : { ...used, whatsapp: used.whatsapp ?? before?.whatsapp ?? null, profile: null };
   await keep(userId, [now, ...list.filter((one) => one !== before)]);
 }
 
@@ -123,7 +126,7 @@ export async function removeBidder(userId: string, name: string): Promise<{ bidd
 
 const line = (value: string | null, max: number) => value?.replace(/\s+/g, ' ').trim().slice(0, max) || null;
 
-function phoneOf(value: string | null, what: string): string | null {
+export function phoneOf(value: string | null, what: string): string | null {
   const text = line(value, 40);
   if (text && (text.replace(/\D/g, '').length < 6 || /[^\d+()./\s-]/.test(text))) throw new BadRequestError(`${what}: that is not a phone number.`);
   return text;
@@ -154,16 +157,18 @@ export async function saveBidderProfile(userId: string, oldName: string | null, 
   const taken = list.find((one) => one !== before && sameBidder(one.name, name));
   if (taken?.profile) throw new BadRequestError(`You already have a bidder profile named ${taken.name}.`);
   if (!before && list.filter((one) => one.profile).length >= BIDDERS_MAX) throw new BadRequestError(`You can keep ${BIDDERS_MAX} bidder profiles at most.`);
+  const whatsapp = phoneOf(input.whatsapp, 'WhatsApp');
   const own = new Set((await listMailboxes(userId)).map((box) => box.address.toLowerCase()));
   const saved: SavedBidder = {
     name,
     country: line(input.country, 60),
     address: line(input.address, 300),
     rate: rateOf(input.rate),
+    whatsapp,
     profile: {
       birth: birthOf(input.birth),
       title: line(input.title, 120),
-      whatsapp: phoneOf(input.whatsapp, 'WhatsApp'),
+      whatsapp,
       phone: phoneOf(input.phone, 'Phone'),
       email,
       linkedin: webLink(input.linkedin, 'LinkedIn'),

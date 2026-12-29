@@ -57,7 +57,7 @@ import {
   type StepData,
 } from './proposal-text.js';
 import { CV_STEP, cvAgain, cvBuildOf, cvDetailsOf, cvFailed, cvFile, cvFileName, cvQuestion, cvTemplateOf, readCvAnswer, saveCvTemplate, type CvBuild, type CvFormat, type CvTemplate } from './proposal-cv.js';
-import { biddersOf, bidderNamed, bidderUsed, rateOf, type Bidder, type SavedBidder } from './bidders.js';
+import { biddersOf, bidderNamed, bidderUsed, phoneOf, rateOf, sameBidder, type Bidder, type SavedBidder } from './bidders.js';
 import { afterUse } from './service-keys.js';
 import { savedContact } from './contact.service.js';
 import { peopleOf } from './people.js';
@@ -714,6 +714,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       proposalBidderCountry: true,
       proposalBidderAddress: true,
       proposalBidderRate: true,
+      proposalBidderWhatsapp: true,
     },
   });
   const ctx = await contextOf({ id: link.id, userId: fresh.userId, job: link.job });
@@ -790,7 +791,13 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     finalStep: last?.step ?? null,
     finalSubject: last?.subject ?? null,
     bidder: fresh.proposalBidderName
-      ? { name: fresh.proposalBidderName, country: fresh.proposalBidderCountry, address: fresh.proposalBidderAddress, rate: fresh.proposalBidderRate }
+      ? {
+          name: fresh.proposalBidderName,
+          country: fresh.proposalBidderCountry,
+          address: fresh.proposalBidderAddress,
+          rate: fresh.proposalBidderRate,
+          whatsapp: fresh.proposalBidderWhatsapp,
+        }
       : null,
     bidders,
     finalAnswers: parts?.answers ?? [],
@@ -831,12 +838,14 @@ function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'pick
 /**
  * The bidder on this job's Proposal tab: kept on the job, and put first in the
  * user's list (the profile's last one; a used name brings its country and address back; a saved profile is not changed).
- * No name: the job has no bidder. `address` or `rate` left out: the job keeps the one it has.
+ * No name: the job has no bidder. `address` or `rate` left out: the job keeps the one it has. `whatsapp` left out: the
+ * same, but another bidder starts without one (null: Run all's pop-up offers theirs, so no number goes out unseen);
+ * empty: taken out on this job.
  */
 export async function saveBidder(
   actor: UpworkActor,
   id: string,
-  input: { name: string | null; country: string | null; address?: string | null; rate?: string | null },
+  input: { name: string | null; country: string | null; address?: string | null; rate?: string | null; whatsapp?: string | null },
 ): Promise<ProposalView> {
   const link = await ownLink(actor, id);
   const name = input.name?.trim().slice(0, 80) || null;
@@ -844,12 +853,15 @@ export async function saveBidder(
   const typed = input.address === undefined ? link.proposalBidderAddress : input.address;
   const address = name ? typed?.trim().slice(0, 300) || null : null;
   const rate = name ? rateOf(input.rate === undefined ? link.proposalBidderRate : input.rate) : null;
+  let whatsapp: string | null = null;
+  if (name && input.whatsapp !== undefined) whatsapp = input.whatsapp?.trim() === '' ? '' : phoneOf(input.whatsapp, 'WhatsApp');
+  else if (name) whatsapp = sameBidder(name, link.proposalBidderName ?? '') ? link.proposalBidderWhatsapp : null;
   await prisma.upworkJobUser.update({
     where: { id: link.id },
-    data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address, proposalBidderRate: rate },
+    data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address, proposalBidderRate: rate, proposalBidderWhatsapp: whatsapp },
   });
   if (name) {
-    await bidderUsed(link.userId, { name, country, address, rate });
+    await bidderUsed(link.userId, { name, country, address, rate, whatsapp });
   }
   return view(link, actor.id);
 }

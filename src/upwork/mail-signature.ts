@@ -32,7 +32,7 @@ export interface MailSignature {
   address: string | null;
   phone: string | null;
   mobile: string | null;
-  /** A line of its own; a full number (with the country code) opens a WhatsApp chat. */
+  /** A line of its own; a full number (with the country code) opens a WhatsApp chat. The job's number goes before it. */
   whatsapp: string | null;
   website: string | null;
   /** The last line ("We pay our respects to…", a slogan). */
@@ -126,7 +126,7 @@ export function withSignature(list: MailSignature[], bidder: string, signature: 
 const telHref = (phone: string) => `tel:${phone.replace(/\(0\)/g, '').replace(/(?!^\+)[^\d]/g, '')}`;
 
 /** "+63 900 000 0000" → its wa.me chat; null: a number without its country code ("0900…"), which wa.me cannot open. */
-function whatsappHref(phone: string): string | null {
+export function whatsappHref(phone: string): string | null {
   const digits = phone.replace(/\(0\)/g, '').replace(/\D/g, '').replace(/^00/, '');
   return /^[1-9]\d{7,14}$/.test(digits) ? `https://wa.me/${digits}` : null;
 }
@@ -140,6 +140,7 @@ function facts(sig: MailSignature, parts: EmailParts) {
   return {
     // The country goes under the address, unless the address has it.
     address: [address, country && !address?.toLowerCase().includes(country.toLowerCase()) ? country : null].filter(Boolean).join('\n'),
+    whatsapp: parts.whatsapp?.trim() || sig.whatsapp,
     phones: [sig.phone ? { label: 'T', number: sig.phone } : null, sig.mobile ? { label: 'M', number: sig.mobile } : null].filter((one) => one !== null),
   };
 }
@@ -150,7 +151,7 @@ const br = (text: string) => escapeHtml(text).replace(/\n/g, '<br>');
 
 /** The "logo" look: a table, as Outlook places nothing side by side without one. */
 function logoLook(sig: MailSignature, parts: EmailParts): string {
-  const { address } = facts(sig, parts);
+  const { address, whatsapp } = facts(sig, parts);
   const link = (href: string | null, text: string) =>
     href ? `<a href="${escapeHtml(href)}" style="color:#111827;text-decoration:underline;">${escapeHtml(text)}</a>` : escapeHtml(text);
   const row = (icon: MailIcon, alt: string, html: string | null) =>
@@ -161,7 +162,7 @@ function logoLook(sig: MailSignature, parts: EmailParts): string {
   const rows =
     row('phone', 'Tel', sig.phone && link(telHref(sig.phone), sig.phone)) +
     row('mobile', 'Mob', sig.mobile && link(telHref(sig.mobile), sig.mobile)) +
-    row('whatsapp', 'WA', sig.whatsapp && link(whatsappHref(sig.whatsapp), sig.whatsapp)) +
+    row('whatsapp', 'WA', whatsapp && link(whatsappHref(whatsapp), whatsapp)) +
     row('place', 'Adr', address && br(address)) +
     row('link', 'Web', sig.website && link(sig.website, siteName(sig.website)));
   const logo = sig.logo ? `<img src="${escapeHtml(sig.logo)}" alt="${escapeHtml(sig.bidder)}" width="130" style="display:block;width:130px;height:auto;border:0;">` : '';
@@ -178,12 +179,12 @@ function logoLook(sig: MailSignature, parts: EmailParts): string {
 
 /** The "lines" look. */
 function linesLook(sig: MailSignature, parts: EmailParts): string {
-  const { address, phones } = facts(sig, parts);
-  const chat = sig.whatsapp ? whatsappHref(sig.whatsapp) : null;
+  const { address, phones, whatsapp } = facts(sig, parts);
+  const chat = whatsapp ? whatsappHref(whatsapp) : null;
   const contact = [
     address ? br(address) : null,
     phones.length ? phones.map((one) => `${one.label} <a href="${escapeHtml(telHref(one.number))}" style="${LINK}">${escapeHtml(one.number)}</a>`).join(' | ') : null,
-    sig.whatsapp ? `WhatsApp ${chat ? `<a href="${chat}" style="${LINK}">${escapeHtml(sig.whatsapp)}</a>` : escapeHtml(sig.whatsapp)}` : null,
+    whatsapp ? `WhatsApp ${chat ? `<a href="${chat}" style="${LINK}">${escapeHtml(whatsapp)}</a>` : escapeHtml(whatsapp)}` : null,
   ].filter(Boolean);
   return (
     `<div style="font-size:14px;font-weight:bold;color:#111827;">${escapeHtml(sig.bidder)}</div>` +
@@ -210,6 +211,6 @@ export function signatureHtml(sig: MailSignature, parts: EmailParts): string {
 }
 
 export function signatureText(sig: MailSignature, parts: EmailParts): string {
-  const { address, phones } = facts(sig, parts);
-  return [sig.bidder, sig.title, address, phones.map((one) => `${one.label} ${one.number}`).join(' | '), sig.whatsapp ? `WhatsApp ${sig.whatsapp}` : null, sig.website ? siteName(sig.website) : null, sig.closing].filter(Boolean).join('\n');
+  const { address, phones, whatsapp } = facts(sig, parts);
+  return [sig.bidder, sig.title, address, phones.map((one) => `${one.label} ${one.number}`).join(' | '), whatsapp ? `WhatsApp ${whatsapp}` : null, sig.website ? siteName(sig.website) : null, sig.closing].filter(Boolean).join('\n');
 }

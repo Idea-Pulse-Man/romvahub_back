@@ -251,7 +251,7 @@ describe('Upwork jobs', () => {
     expect(replied.body.status).toBe('reply');
 
     const jobsTab = await bidder.agent.get('/api/upwork/jobs?applied=false').expect(200);
-    expect(jobsTab.body).toMatchObject({ total: 1, appliedCount: 2 });
+    expect(jobsTab.body).toMatchObject({ total: 1, appliedCount: 2, replyCount: 1, warmCount: 0 });
     expect((await bidder.agent.get('/api/upwork/jobs?applied=true').expect(200)).body.total).toBe(2);
     const replyOnly = await bidder.agent.get('/api/upwork/jobs?applied=true&status=reply').expect(200);
     expect(replyOnly.body.items.map((j: { id: string }) => j.id)).toEqual([y]);

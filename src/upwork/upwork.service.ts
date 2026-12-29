@@ -644,21 +644,25 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
   const orderBy = byColumn[sort] ?? (trash ? [{ deletedAt: 'desc' as const }, ...newest] : newest);
   const skip = (query.page - 1) * query.pageSize;
 
-  const [total, trashCount, appliedCount, rows] = await Promise.all([
+  const [total, trashCount, appliedByStatus, rows] = await Promise.all([
     prisma.upworkJobUser.count({ where }),
     prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: { not: null } } }),
-    prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: null, status: { in: APPLIED_TAB } } }),
+    // One read for the Applied, Reply and Warm tabs' numbers.
+    prisma.upworkJobUser.groupBy({ by: ['status'], where: { ...(userId ? { userId } : {}), deletedAt: null, status: { in: APPLIED_TAB } }, _count: { _all: true } }),
     COMPUTED_SORTS.has(sort)
       ? computedPage(where, sort, way, skip, query.pageSize)
       : prisma.upworkJobUser.findMany({ where, orderBy, include: listInclude, skip, take: query.pageSize }),
   ]);
   const seen = await asSeen(actor, rows);
   await learnJobsEnglish(seen);
+  const countOf = (status: string) => appliedByStatus.find((group) => group.status === status)?._count._all ?? 0;
   return {
     items: seen.map((row) => toJob(row, { full: false })),
     total,
     trashCount,
-    appliedCount,
+    appliedCount: APPLIED_TAB.reduce((sum, status) => sum + countOf(status), 0),
+    replyCount: countOf('REPLY'),
+    warmCount: countOf('WARM'),
     trashDays: TRASH_DAYS,
     page: query.page,
     pageSize: query.pageSize,

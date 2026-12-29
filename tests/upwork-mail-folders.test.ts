@@ -169,7 +169,11 @@ describe('PLAN.md §12: the mailbox folders', () => {
     expect(trash.filter((one) => one.startsWith('<old'))).toHaveLength(450);
     expect(trash.filter((one) => !one.startsWith('<old')).sort()).toEqual([1, 2, 3, 4, 5].map((n) => `<b${n}@google.com>`));
     expect(await prisma.upworkMailMark.findMany({ select: { email: true } })).toEqual([{ email: 'gone@acme.com' }]);
-    expect((await prisma.notification.findMany({ where: { title: { startsWith: 'Not delivered' } } })).map((one) => one.title).sort()).toEqual(['Not delivered: spam@acme.com', 'Not delivered: stranger@else.com', 'Not delivered: stranger@else.com']);
+    // None rings the bell, and the alerts of before are not shown.
+    expect(await prisma.notification.count()).toBe(0);
+    await prisma.notification.createMany({ data: ['Address not found: gone@acme.com', 'Reply from Danny'].map((title) => ({ recipientId: user.id, title, message: 'x' })) });
+    const bell = (await user.agent.get('/api/notifications').expect(200)).body;
+    expect([bell.items.map((one: { title: string }) => one.title), bell.unreadCount]).toEqual([['Reply from Danny'], 1]);
 
     const other = await createUser();
     await prisma.user.update({ where: { id: other.id }, data: { remoteAccess: false, upworkRole: 'USER' } });

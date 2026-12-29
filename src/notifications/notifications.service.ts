@@ -34,18 +34,25 @@ function toItem(row: {
   };
 }
 
+/**
+ * Alerts romva sent until 2026-12-28 and the user no longer wants in the bell ("real reply from client or admin send
+ * news, only this"): the kept ones are not shown nor counted.
+ */
+const DROPPED = ['Address not found: ', 'Not delivered: ', 'Unsubscribed: ', 'Auto follow-up not sent: '];
+export const shown = { NOT: { senderId: null, OR: DROPPED.map((title) => ({ title: { startsWith: title } })) } };
+
 export async function list(recipientId: string): Promise<{
   items: NotificationItem[];
   unreadCount: number;
 }> {
   const [rows, unreadCount] = await Promise.all([
     prisma.notification.findMany({
-      where: { recipientId },
+      where: { recipientId, ...shown },
       orderBy: { createdAt: 'desc' },
       take: 100,
       include: { sender: { select: { id: true, email: true } } },
     }),
-    prisma.notification.count({ where: { recipientId, readAt: null } }),
+    prisma.notification.count({ where: { recipientId, readAt: null, ...shown } }),
   ]);
 
   return { items: rows.map(toItem), unreadCount };

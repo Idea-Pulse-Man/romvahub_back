@@ -773,7 +773,7 @@ const NOTICE_OPEN = 300;
 /**
  * "Your email did not arrive" emails go from the Inbox to Trash by themselves (user, 2026-12-28): all of them,
  * however old, whatever the reason ("address not found", "Message blocked", mailbox full, a delay) and whoever it went to. Trash, not
- * for good. Only emails the reader has read (`upTo`), so none goes before its address is marked and the bell rang.
+ * for good. Only emails the reader has read (`upTo`), so none goes before its address is marked.
  */
 export async function trashNotFound(userId: string, id: string, upTo: ImapPlace): Promise<number> {
   return withBox(

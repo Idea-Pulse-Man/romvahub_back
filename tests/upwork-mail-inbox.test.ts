@@ -39,9 +39,7 @@ describe('PLAN.md §6', () => {
     const token = unsubscribeToken({ u: user.id, m: box.id, t: 'justin@acme.com, info@acme.com, alex@gmail.com' });
     for (let i = 0; i < 2; i += 1) await request().post(`/api/mail/u/${token}`).type('form').send('List-Unsubscribe=One-Click').expect(200);
     await request().post(`/api/mail/u/${token}x`).type('form').send('List-Unsubscribe=One-Click').expect(404);
-    const notes = await prisma.notification.findMany({ where: { recipientId: user.id } });
-    expect(notes).toHaveLength(1);
-    expect(notes[0]!.message).toContain('justin@acme.com');
+    expect(await prisma.notification.count({ where: { recipientId: user.id } })).toBe(0);
     expect((await mailSettings(user.id)).noMoreEmails.sort()).toEqual(['info@acme.com', 'justin@acme.com']);
     await expect(refuseBanned(user.id, 'justin@acme.com')).rejects.toThrow(/unsubscribed/);
   });

@@ -97,12 +97,6 @@ export async function setAutoFollow(actor: UpworkActor, id: string, on: boolean)
   return getEmail(actor, id);
 }
 
-async function bell(userId: string, jobUserId: string, title: string, message: string): Promise<void> {
-  await prisma.notification
-    .create({ data: { recipientId: userId, title: title.slice(0, 200), message: message.slice(0, 1000), link: `/upwork/jobs/${jobUserId}/proposal` } })
-    .catch(() => undefined);
-}
-
 /** The AI texts that are ready go into their jobs (a text the user typed meanwhile is kept). */
 async function takeTexts(): Promise<void> {
   const writing = await prisma.upworkJobUser.findMany({
@@ -175,7 +169,6 @@ export async function tickAutoFollow(now = new Date()): Promise<number> {
         if (!late) continue;
         const why = 'The AI wrote no follow-up text. Write it on the Mail tab and press Follow up.';
         await stopAutoFollow(link.id, why);
-        await bell(link.userId, link.id, `Auto follow-up not sent: “${link.job.title}”`, why);
         continue;
       }
       try {
@@ -191,7 +184,6 @@ export async function tickAutoFollow(now = new Date()): Promise<number> {
           continue;
         }
         await stopAutoFollow(link.id, why);
-        await bell(link.userId, link.id, `Auto follow-up not sent: “${link.job.title}”`, why);
       }
     }
   } catch (error) {

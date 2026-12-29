@@ -29,6 +29,7 @@ describe('PLAN.md §9', () => {
     expect(isUnsubscribe({ subject: 'Re: Your sales dashboard', snippet: 'Please remove me from your contact list.' })).toBe(true);
     // romva's own footer, quoted under a real reply, is not the client unsubscribing.
     expect(isUnsubscribe({ subject: 'Re: Your sales dashboard', snippet: 'Sounds good, call Tuesday?\n\nOn Mon, Alex wrote:\n> click here to unsubscribe' })).toBe(false);
+    expect(isAutoReply({ subject: 'Re: Your sales dashboard', snippet: 'This is an automated response. We got your request.' })).toBe(true);
     expect(isAutoReply({ subject: 'Automatic reply: Your sales dashboard', snippet: 'I am out of the office' })).toBe(true);
     // Sent Friday 2026-12-18 15:00 Chicago + 1 day = Saturday → Monday 8:00–8:20 Chicago.
     const at = followTime(new Date('2026-12-18T21:00:00Z'), 1, 'United States');

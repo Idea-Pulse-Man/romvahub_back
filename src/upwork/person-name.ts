@@ -184,6 +184,30 @@ export function nearFirstName(a: string | null | undefined, b: string | null | u
   return x.some((p) => y.some((q) => p.length >= 4 && q.length >= 4 && p !== q && editsWithin(p, q, 1)));
 }
 
+/** Two letters changed places ("Micheal", "Michael"). */
+const swapped = (a: string, b: string) => {
+  const i = [...a].findIndex((letter, at) => letter !== b[at]);
+  return a.length === b.length && i >= 0 && a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2);
+};
+
+/** A letter written once or twice ("Phillip", "Philip"). */
+const undoubled = (word: string) => word.replace(/(.)\1+/g, '$1');
+
+/**
+ * One word that is a full name's last name, or either name mistyped (2026-12-29: a review's "Cresi" for Michael Cresci).
+ * A last name may be one letter off inside the word; a first name only by swapped or doubled letters, since "Maria"
+ * and "Marina", "Karen" and "Karin" are two people.
+ */
+export function halfOrTypo(word: string, full: string): boolean {
+  const [one, name] = [nameParts(word), nameParts(full)];
+  if (!one.first || one.last || !name.first || !name.last || isInitial(name.last)) return false;
+  const w = squash(one.first);
+  const [first, last] = [squash(name.first), squash(name.last)];
+  if (w.length >= 4 && w === last) return true;
+  const typo = (other: string) => w.length >= 5 && other.length >= 5 && w !== other && (swapped(w, other) || undoubled(w) === undoubled(other));
+  return typo(first) || typo(last) || (w.length >= 5 && last.length >= 5 && w[0] === last[0] && w.at(-1) === last.at(-1) && editsWithin(w, last, 1));
+}
+
 /** The same person's name, or one shown with an initial ("Robin S." fits "Robin Sisk"). */
 export function fitsName(a: string, b: string | null | undefined): boolean {
   if (!b) return false;

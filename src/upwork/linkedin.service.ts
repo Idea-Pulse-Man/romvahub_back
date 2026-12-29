@@ -40,7 +40,7 @@ import { clientKey } from './client-key.js';
 import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, uncheckedOf, type Started } from './contact.service.js';
 import { clientNames, domainOf, EMPTY_CONTACT, isRemoved, realCompany, squash, squashCompany, withAll, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
-import { mergeCards, addPeople, byText, isRunning, jobWritten, peopleJson, peopleOf, sameProfile, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
+import { mergeCards, addPeople, byText, isRunning, jobWritten, knownAs, peopleJson, peopleOf, sameProfile, samePerson, searchView, withJobLock, type SearchStatus, type UpworkPerson } from './people.js';
 import { isRestricted, newValues, recordSearch, type Values } from './activity.js';
 import { FOUND_BEFORE, NOBODY_BEFORE, clientOfInput, clientRetyped, fillFromClient, findClient, sameAccount } from './clients.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
@@ -320,7 +320,8 @@ function posterProfile(job: PosterJob, name: string): FoundProfile {
 /** The id of the job's person `name` (one of the client's people), added when not there yet (removed by hand, say). */
 export async function posterPerson(jobId: string, name: string): Promise<string> {
   return withJobLock(jobId, async (tx, job) => {
-    const same = (person: { name: string }) => samePerson(person.name, name);
+    // Under a name of a card merged into theirs too ("Cresi" on Michael Cresci's).
+    const same = (person: UpworkPerson) => samePerson(person.name, name) || knownAs(person, name);
     const before = peopleOf(job.people);
     const there = before.find(same);
     if (there) return there.id;

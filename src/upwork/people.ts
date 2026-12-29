@@ -10,7 +10,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../prisma.js';
 import { isFamous, isFamousHost, withoutFamous, EMPTY_CONTACT, companyInTitle, domainOf, isGenericEmail, otherCompanyEmail, plainSentence, rootDomain, squash, withAll, type EmailContext, type UpworkContact } from './contact-text.js';
 import { notAName } from './not-a-name.js';
-import { nameInAddress, nameParts, nearFirstName, sameFirstName } from './person-name.js';
+import { halfOrTypo, nameInAddress, nameParts, nearFirstName, sameFirstName } from './person-name.js';
 import { PERSON_ROLES, type FoundProfile, type PersonRole } from './questions.js';
 import { english } from './translate.js';
 
@@ -282,7 +282,7 @@ export function samePerson(a: string, b: string): boolean {
 }
 
 /** Merged before (by romva or the user): the other card's name is one of this person's. */
-const knownAs = (a: Pick<UpworkPerson, 'aka'>, name: string) => (a.aka ?? []).some((one) => squash(one) === squash(name));
+export const knownAs = (a: Pick<UpworkPerson, 'aka'>, name: string) => (a.aka ?? []).some((one) => squash(one) === squash(name));
 
 export const sameProfile = (a: UpworkPerson, b: Pick<FoundProfile, 'name' | 'linkedin'> & Pick<UpworkPerson, 'aka'>) =>
   knownAs(a, b.name) || knownAs(b, a.name) ||
@@ -458,6 +458,22 @@ const halfNameCard = (a: UpworkPerson, b: UpworkPerson) => {
 };
 
 /**
+ * A name from the job page with nothing found on it, which is another card's last name or that name mistyped (real job,
+ * 2026-12-29: the reviews' "Michael" and "Cresi", and Michael Cresci). Not when it fits someone else on the job.
+ */
+const typoCard = (a: UpworkPerson, b: UpworkPerson, all: UpworkPerson[]) => {
+  const fits = (half: UpworkPerson, card: UpworkPerson) => {
+    const info = half.contact.info;
+    if (half.role !== 'poster' || half.right || half.linkedin || info?.email || info?.phone || info?.linkedin) return false;
+    // Mistyped only between two posters: a poster "Martin" is not the CEO Luis Marin.
+    const lastName = squash(half.name) === squash(nameParts(card.name).last);
+    if (!(card.role === 'poster' || (card.match === 'strong' && lastName)) || !halfOrTypo(half.name, card.name)) return false;
+    return !all.some((p) => p !== half && p !== card && !samePerson(p.name, card.name) && (samePerson(p.name, half.name) || halfOrTypo(half.name, p.name)));
+  };
+  return fits(a, b) || fits(b, a);
+};
+
+/**
  * The same LinkedIn on two cards, saved on the card or found by a contact search (or taken off it before), whose
  * names fit it and each other (real job, 2026-12-09: the poster "Cameron" and ChatGPT's "Darnell Cameron", both with
  * linkedin.com/in/darnellcameron, shown as two cards): one person.
@@ -488,12 +504,15 @@ export function onceEach(people: UpworkPerson[]): UpworkPerson[] {
   for (const person of people) {
     const byName = out.find((p) => sameProfile(p, person));
     const half = byName ? undefined : out.find((p) => halfNameCard(p, person));
-    const known = byName ?? half ?? out.find((p) => sameLinkedinCard(p, person));
+    const typo = byName || half ? undefined : out.find((p) => typoCard(p, person, people));
+    const known = byName ?? half ?? typo ?? out.find((p) => sameLinkedinCard(p, person));
     if (!known) {
       out.push(person);
       continue;
     }
     const name = known.name;
+    // A full name that was only possible stays so, whichever card came first.
+    const unsure = typo && known.match === 'possible' ? known.reason : null;
     // "Said" and "Arislanov": two halves of one name, put together in the LinkedIn's order.
     const spelled = half && nameWords(name).length === 1 && nameWords(person.name).length === 1 ? namesInSlug(slugOf(known) ?? slugOf(person)) : null;
     const halves = spelled ? spelled.map((word) => [name, person.name].find((one) => squash(one) === word)) : [];
@@ -506,6 +525,10 @@ export function onceEach(people: UpworkPerson[]): UpworkPerson[] {
     const info = known.contact.info;
     const slug = takenOffSlug(known);
     if (info && slug && [known.linkedin, info.linkedin].some((url) => url && linkedinSlug(url) === slug)) info.warning = null;
+    if (unsure !== null) {
+      known.match = 'possible';
+      known.reason = unsure;
+    }
     // A fuller name from a possible card ("Darnell Cameron" for the poster "Cameron") is itself only possible.
     if (!byName && known.name !== name && person.match === 'possible') {
       known.match = 'possible';

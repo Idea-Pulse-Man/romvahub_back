@@ -26,7 +26,7 @@ import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast,
 import { RULES_VERSION } from './client-rules.js';
 import { afterWatchSave } from './page-check.js';
 import { linkedinView, markPerson, mergePerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { contactInEnglish, jobWritten, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
+import { contactInEnglish, jobWritten, knownAs, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
@@ -136,7 +136,9 @@ type JobRow = LinkRow['job'];
  * shown: the poster picked as the right person, else the newest.
  */
 export function clientPeople(row: { clientName: string | null; clientNames: string[] }, people: UpworkPerson[]) {
-  const names = clientNames(row);
+  const all = clientNames(row);
+  // "Cresi", known to be Michael Cresci (2026-12-29): not a second name beside "Michael".
+  const names = all.filter((name) => !people.some((p) => !samePerson(p.name, name) && knownAs(p, name) && all.some((other) => samePerson(p.name, other))));
   const picked = people.find((person) => person.right && person.role === 'poster');
   const shown = picked && names.some((name) => name.toLowerCase() === picked.name.toLowerCase()) ? picked.name : (names[0] ?? row.clientName);
   return { name: shown ?? null, names };

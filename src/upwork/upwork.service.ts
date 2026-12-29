@@ -63,7 +63,7 @@ const isAdmin = (actor: UpworkActor) => actor.upwork === 'admin';
 /** Days a deleted job stays in the Trash before it is removed for good. */
 export const TRASH_DAYS = 10;
 const TRASH_MS = TRASH_DAYS * 86_400_000;
-/** The Applied tab's statuses: applied to, and a reply came. */
+/** Applied to: the statuses of the Applied, Reply and Warm tabs, never on the Jobs tab. */
 const APPLIED_TAB: Array<'APPLIED' | 'REPLY' | 'WARM'> = ['APPLIED', 'REPLY', 'WARM'];
 
 /** Whose jobs a request reads: the user's own, or (admin) everyone's or one user's. */
@@ -599,7 +599,7 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     ...(query.status ? { status: query.status.toUpperCase() as 'NEW' } : {}),
     job,
   };
-  // The Applied tab: only Applied, Reply and Warm jobs (a reply came to one applied to); the Jobs tab: all but them
+  // `applied=true`: Applied, Reply and Warm jobs (each tab asks for its own status too); the Jobs tab: all but them
   // (a status asked for wins).
   if (!trash && query.applied === 'true') where.status = query.status === 'reply' || query.status === 'warm' || query.status === 'applied' ? where.status : { in: APPLIED_TAB };
   else if (!trash && query.applied === 'false' && !query.status) where.status = { notIn: APPLIED_TAB };
@@ -660,7 +660,8 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     items: seen.map((row) => toJob(row, { full: false })),
     total,
     trashCount,
-    appliedCount: APPLIED_TAB.reduce((sum, status) => sum + countOf(status), 0),
+    // Applied: no answer yet (the user, 12-29); a Reply or Warm job is counted on its own tab.
+    appliedCount: countOf('APPLIED'),
     replyCount: countOf('REPLY'),
     warmCount: countOf('WARM'),
     trashDays: TRASH_DAYS,

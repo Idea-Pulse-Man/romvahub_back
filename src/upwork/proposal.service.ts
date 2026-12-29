@@ -31,6 +31,7 @@ import {
   AGAIN_QUESTION,
   DEFAULT_HTML_PROMPT,
   DEFAULT_PROMPTS,
+  DEFAULT_REPLY_PROMPT,
   DEFAULT_WEBSITE_PROMPT,
   DEFAULT_FOLLOWUP_PROMPT,
   htmlStepResult,
@@ -43,6 +44,7 @@ import {
   referenceItems,
   referenceLinks,
   referenceLinksText,
+  referenceText,
   withSignOff,
   splitProposal,
   splitTitle,
@@ -55,7 +57,7 @@ import {
   type StepData,
 } from './proposal-text.js';
 import { CV_STEP, cvAgain, cvBuildOf, cvDetailsOf, cvFailed, cvFile, cvFileName, cvQuestion, cvTemplateOf, readCvAnswer, saveCvTemplate, type CvBuild, type CvFormat, type CvTemplate } from './proposal-cv.js';
-import { biddersOf, bidderNamed, bidderUsed, rateOf, type Bidder, type SavedBidder } from './bidders.js';
+import { biddersOf, bidderNamed, bidderUsed, phoneOf, rateOf, sameBidder, type Bidder, type SavedBidder } from './bidders.js';
 import { afterUse } from './service-keys.js';
 import { savedContact } from './contact.service.js';
 import { peopleOf } from './people.js';
@@ -179,8 +181,9 @@ type StepKey = '1' | '2' | '3' | '4';
 /** The four steps' system prompts, and the HTML email's (the HTML Style tab's AI option, 2026-12-17). */
 /** `website` (PLAN.md §4, 2026-12-19): the AI's website design and free design. */
 /** `followup` (2026-12-20): the follow-up email after the proposal email. */
-type PromptKey = StepKey | 'html' | 'website' | 'followup';
-const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website', 'followup'];
+/** `reply` (2026-12-28): the replies of a job's Reply tab. */
+type PromptKey = StepKey | 'html' | 'website' | 'followup' | 'reply';
+const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website', 'followup', 'reply'];
 const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   '1': DEFAULT_PROMPTS[1],
   '2': DEFAULT_PROMPTS[2],
@@ -189,8 +192,9 @@ const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   html: DEFAULT_HTML_PROMPT,
   website: DEFAULT_WEBSITE_PROMPT,
   followup: DEFAULT_FOLLOWUP_PROMPT,
+  reply: DEFAULT_REPLY_PROMPT,
 };
-const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)', followup: 'Follow-up email (AI)' };
+const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)', followup: 'Follow-up email (AI)', reply: 'Reply to the client (AI)' };
 
 /**
  * Where a step's system prompt comes from (the user's names, 2026-12-17):
@@ -220,7 +224,7 @@ function savedTexts(value: unknown): Partial<Record<PromptKey, string>> {
 
 /** The saved texts of the four steps only (this job's own prompts are steps only). */
 function stepTexts(value: unknown): Partial<Record<StepKey, string>> {
-  const { html: _html, website: _website, followup: _followup, ...steps } = savedTexts(value);
+  const { html: _html, website: _website, followup: _followup, reply: _reply, ...steps } = savedTexts(value);
   return steps;
 }
 
@@ -277,7 +281,7 @@ export function promptsOf(
  * The HTML email's system prompt for a user (the HTML Style tab's AI option). `madeWith`: the text an HTML made
  * before is compared with; while the user's own is `missing`, the default it was made with (it is not out of date).
  */
-export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' = 'html'): Promise<PromptNow & { madeWith: string }> {
+export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' | 'reply' = 'html'): Promise<PromptNow & { madeWith: string }> {
   const [row, admin, page] = await Promise.all([settingsOf(userId), adminDefaults(), seesPage(userId, 'htmlStyle')]);
   const now = promptNow(key, savedTexts(row?.proposalPrompts), admin, ownFirstOf(row?.proposalDefaults ?? false, page));
   return { ...now, madeWith: now.source === 'missing' ? defaultsOf(admin)[key] : now.text };
@@ -404,6 +408,8 @@ interface Ctx {
   reference: string | null;
   /** Card 1 was typed or edited by the user: all of it is the value. */
   referenceAll: boolean;
+  /** The same links as read until 2026-12-28 (with the "Why" lines' and "?utm_…"): a step 2 made with them stays up to date. */
+  referenceBefore: string | null;
   /** Step 2's "Client info" (2026-12-17). */
   client: { name: string | null; location: string | null };
   /** Step 2's "Bidder" (2026-12-18): the job's bidder, who signs the proposal; and (2026-12-21) their hourly rate. */
@@ -440,7 +446,8 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
   for (const [key, text] of Object.entries(stepTexts(own?.proposalPrompts))) prompts[Number(key) as ProposalStep] = { text, custom: false, source: 'job' };
   // Typed or edited by the user (2026-12-17): all of it goes to step 2, links or not.
   const referenceAll = first?.via === 'hand' && Boolean(first.text?.trim());
-  const value = !useLinks || !first?.text ? null : referenceAll ? first.text.trim() : referenceLinksText(referenceLinks(first.text, picksOf(first)));
+  const links = (text: string) => referenceLinksText(referenceLinks(text, picksOf(first)));
+  const value = !useLinks || !first?.text ? null : referenceAll ? first.text.trim() : links(referenceText(first.text));
   return {
     prompts,
     portfolio: portfolioOf(settings?.portfolio),
@@ -448,6 +455,7 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
     useLinks,
     reference: value || null,
     referenceAll,
+    referenceBefore: useLinks && first?.text && !referenceAll ? links(first.text) : null,
     client: clientOf(link.job),
     bidder: {
       name: own?.proposalBidderName ?? null,
@@ -494,6 +502,7 @@ function whyOutOfDate(step: ProposalStep, row: StepRow | undefined, before: Step
     const now = currentInputs(step, ctx);
     // No prompt of their own yet (2026-12-22): a text made on the default before stays good until they fill one in.
     if (ctx.prompts[step].source === 'missing') delete now['prompt'];
+    if (step === 2 && ctx.referenceBefore && saved['reference'] === hashOf(ctx.referenceBefore)) delete now['reference'];
     for (const key of Object.keys(saved)) if (key in now && now[key] !== saved[key]) why.push(INPUT_WHY[key] ?? `${key} changed`);
   }
   return why;
@@ -633,7 +642,9 @@ async function expireStale(link: LinkRow, rows: StepRow[]): Promise<boolean> {
 }
 
 async function stepRows(jobUserId: string): Promise<StepRow[]> {
-  return prisma.upworkProposalStep.findMany({ where: { jobUserId }, orderBy: { step: 'asc' } });
+  const rows = await prisma.upworkProposalStep.findMany({ where: { jobUserId }, orderBy: { step: 'asc' } });
+  // Card 1's list, also one made before 2026-12-28: names and links only. The user's own text stays as typed.
+  return rows.map((row) => (row.step === 1 && row.text && row.via !== 'hand' ? { ...row, text: referenceText(row.text) } : row));
 }
 
 const byStep = (rows: StepRow[]) => new Map(rows.map((row) => [row.step, row]));
@@ -703,6 +714,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       proposalBidderCountry: true,
       proposalBidderAddress: true,
       proposalBidderRate: true,
+      proposalBidderWhatsapp: true,
     },
   });
   const ctx = await contextOf({ id: link.id, userId: fresh.userId, job: link.job });
@@ -779,7 +791,13 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     finalStep: last?.step ?? null,
     finalSubject: last?.subject ?? null,
     bidder: fresh.proposalBidderName
-      ? { name: fresh.proposalBidderName, country: fresh.proposalBidderCountry, address: fresh.proposalBidderAddress, rate: fresh.proposalBidderRate }
+      ? {
+          name: fresh.proposalBidderName,
+          country: fresh.proposalBidderCountry,
+          address: fresh.proposalBidderAddress,
+          rate: fresh.proposalBidderRate,
+          whatsapp: fresh.proposalBidderWhatsapp,
+        }
       : null,
     bidders,
     finalAnswers: parts?.answers ?? [],
@@ -820,12 +838,14 @@ function referenceView(row: StepRow | undefined): Pick<StepView, 'items' | 'pick
 /**
  * The bidder on this job's Proposal tab: kept on the job, and put first in the
  * user's list (the profile's last one; a used name brings its country and address back; a saved profile is not changed).
- * No name: the job has no bidder. `address` or `rate` left out: the job keeps the one it has.
+ * No name: the job has no bidder. `address` or `rate` left out: the job keeps the one it has. `whatsapp` left out: the
+ * same, but another bidder starts without one (null: Run all's pop-up offers theirs, so no number goes out unseen);
+ * empty: taken out on this job.
  */
 export async function saveBidder(
   actor: UpworkActor,
   id: string,
-  input: { name: string | null; country: string | null; address?: string | null; rate?: string | null },
+  input: { name: string | null; country: string | null; address?: string | null; rate?: string | null; whatsapp?: string | null },
 ): Promise<ProposalView> {
   const link = await ownLink(actor, id);
   const name = input.name?.trim().slice(0, 80) || null;
@@ -833,12 +853,15 @@ export async function saveBidder(
   const typed = input.address === undefined ? link.proposalBidderAddress : input.address;
   const address = name ? typed?.trim().slice(0, 300) || null : null;
   const rate = name ? rateOf(input.rate === undefined ? link.proposalBidderRate : input.rate) : null;
+  let whatsapp: string | null = null;
+  if (name && input.whatsapp !== undefined) whatsapp = input.whatsapp?.trim() === '' ? '' : phoneOf(input.whatsapp, 'WhatsApp');
+  else if (name) whatsapp = sameBidder(name, link.proposalBidderName ?? '') ? link.proposalBidderWhatsapp : null;
   await prisma.upworkJobUser.update({
     where: { id: link.id },
-    data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address, proposalBidderRate: rate },
+    data: { proposalBidderName: name, proposalBidderCountry: country, proposalBidderAddress: address, proposalBidderRate: rate, proposalBidderWhatsapp: whatsapp },
   });
   if (name) {
-    await bidderUsed(link.userId, { name, country, address, rate });
+    await bidderUsed(link.userId, { name, country, address, rate, whatsapp });
   }
   return view(link, actor.id);
 }

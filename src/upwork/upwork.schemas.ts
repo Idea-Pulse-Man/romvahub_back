@@ -263,6 +263,8 @@ export const FindLinkedinSchema = z.object({
   ai: z.enum(AI_SITE_VALUES).nullish(),
   via,
   again: z.boolean().optional(),
+  /** "Base info only": the search is not told the name, company and website known so far. */
+  base: z.boolean().optional(),
   keyId: z.uuid().nullish(),
 });
 
@@ -370,6 +372,37 @@ export const BetaULogFileQuerySchema = z.object({
   new: z.literal('1').optional(),
 });
 
+/** The website's clicks for the users' work log (`work-log.ts`): never what is typed. */
+export const WorkClicksSchema = z.object({
+  clicks: z
+    .array(
+      z.object({
+        /** How long before this request, in ms. */
+        ago: z.number().int().min(0).max(86_400_000),
+        label: z.string().max(500),
+        /** The button's own id on the page ("btn-find-all-contacts"). */
+        button: z.string().max(120).nullish(),
+        page: z.string().max(120),
+        jobId: z.uuid().nullish(),
+        personId: z.string().max(100).nullish(),
+        /** A tick on or off, or a list's choice. */
+        value: z.union([z.boolean(), z.string().max(200)]).nullish(),
+        /** A link to another website: only its name ("linkedin.com"). */
+        opens: z.string().max(120).nullish(),
+      }),
+    )
+    .min(1)
+    .max(200),
+});
+export type WorkClicksInput = z.infer<typeof WorkClicksSchema>;
+export const WorkFileQuerySchema = z.object({
+  user: z.uuid().optional(),
+  days: z.coerce.number().int().min(1).max(90).default(30),
+  /** `1`: only the jobs with a step not downloaded before (`days` is not used). */
+  new: z.literal('1').optional(),
+});
+export type WorkFileQuery = z.infer<typeof WorkFileQuerySchema>;
+
 /** Upwork → My profile. */
 export const MyUpworkSchema = z.object({
   preferredAi: z.enum(AI_SITE_VALUES).nullable().optional(),
@@ -404,7 +437,7 @@ export const MyUpworkSchema = z.object({
 });
 // ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
 
-export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv'] as const;
+export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv', 'replyChat'] as const;
 
 const methodModels = {
   window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
@@ -427,7 +460,7 @@ export const MethodsSchema = z.partialRecord(
 /** The four proposal prompts; null or "": back to the default. Step 2's default, the proposal rule, is long (2026-12-11). */
 export const PromptsSchema = z.partialRecord(
   // The four steps' system prompts, and the HTML email's (2026-12-17).
-  z.enum(['1', '2', '3', '4', 'html', 'website', 'followup']),
+  z.enum(['1', '2', '3', '4', 'html', 'website', 'followup', 'reply']),
   z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
 );
 
@@ -478,6 +511,8 @@ export const BidderSchema = z.object({
   address: z.string().max(300).nullish(),
   /** The hourly rate (2026-12-21; step 2 writes it in the proposal; left out: the job keeps the one it has). */
   rate: z.string().max(40).nullish(),
+  /** The WhatsApp number (2026-12-29, the email footer's; left out: the job keeps the one it has, another bidder starts without). */
+  whatsapp: z.string().max(40).nullish(),
 });
 /** A bidder profile (2026-12-23); `oldName`: the one edited (null: a new one). Checked further in `bidders.ts`. */
 export const BidderProfileSchema = z.object({
@@ -635,6 +670,10 @@ export const BlockAiSchema = z.object({ html: z.string().min(1).max(40_000), ask
 export const FollowUpTextSchema = z.object({ text: z.string().max(8000).nullable() });
 export const FollowUpAiSchema = z.object({ ...aiRoute });
 export const FollowUpSendSchema = z.object({ text: z.string().max(8000).nullish() });
+/** The Reply tab's chat (2026-12-28): a prompt (null: a normal reply to the client; long: the job and the proposal may be in it), the client's email pasted, a text changed, Send. */
+export const ReplyAskSchema = z.object({ text: z.string().trim().max(60_000, 'The prompt is too long.').nullish(), ...aiRoute });
+export const ReplyTextSchema = z.object({ text: z.string().trim().min(1, 'Write something first.').max(20_000) });
+export const ReplyMessageParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), messageId: z.uuid('Not a valid message id.') });
 export const MailAiParamsSchema = z.object({ aiId: z.uuid('Not a valid AI run id.') });
 export const MailDailyLimitSchema = z.object({ dailyLimit: z.number().int().min(1).max(2000) });
 const recipient = z.object({ email: z.string().trim().min(3).max(200), name: z.string().trim().max(120).nullish() });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { realCompany } from '../src/upwork/contact-text.js';
 import { companyFromDescription, companyFromHistory, namesFromDescription, namesFromHistory, namesFromReviews, readClient } from '../src/upwork/client-rules.js';
 import { historyOf, titledHistory } from '../src/upwork/client-read.js';
 import { ownWebsite } from '../src/upwork/contact-text.js';
@@ -117,6 +118,9 @@ describe('client rules: the study log of 12-21', () => {
     for (const title of ['Senior PHP / Laravel Developer for Backend Development', 'ManyChat Expert', 'Instagram funnel - ManyChat', 'QwertyDesk Integration Engineer', 'Installer for CCTV', 'HIRING a designer', 'Buyer for Paid Media', 'Help for XQZ']) {
       expect(companyFromHistory(`${title}\nNov 2026`), title).toBeNull();
     }
+    // 12-29, agavegames.com's tester jobs: a language or an ordinary word in capitals is no brand.
+    for (const title of ['Word Game Play Testing in POLISH', 'WORD GAME PLAY TESTING IN POLISH', 'Expert for MARKETING', 'POLISH page']) expect(companyFromHistory(`${title}\nNov 2026`), title).toBeNull();
+    expect([realCompany('POLISH'), realCompany('Brazilian Portuguese'), realCompany('Polish Bakery')]).toEqual([null, null, 'Polish Bakery']);
     expect(companyFromHistory('PimplePlan Social Media Growth\nNov 2026')).toBe('PimplePlan');
     expect(companyFromHistory('SMEDTEC Med Dev Blog\nNov 2026')).toBe('SMEDTEC');
     expect(companyFromHistory('SquadAgent MVP: AI workflow platform\nNov 2026')).toBe('SquadAgent');
@@ -149,6 +153,46 @@ describe('client rules: the website (study log of 12-18)', () => {
     // Someone else's: a reference, a tool.
     expect(ownWebsite('Make it look like https://www.airbnb-clone.com, a marketplace.', null)).toBeNull();
     expect(ownWebsite('Integrate stripe.com, a payment platform.', null)).toBeNull();
+  });
+});
+
+describe('client rules: the study log of 12-29', () => {
+  it('reads more companies, names and sites, and takes no field, tool or time for one', () => {
+    const companies: Array<[string, string | null]> = [
+      ['Better Insure It is a Tampa insurance brokerage. We run a mobile web app.', 'Better Insure It'],
+      ['AI Developer\nAdvancer | Remote\n\nAt Advancer we manage brands on Amazon.', 'Advancer'],
+      ['I’m relaunching Confident Credit Repair and looking for a designer.', 'Confident Credit Repair'],
+      ["Services in support of Interlace Health's Azure-based software platform.", 'Interlace Health'],
+      ['ACE Cars trades brand-new luxury cars worldwide.', 'ACE Cars'],
+      ['MS Engineering LLC is seeking an ERPNext developer.', 'MS Engineering LLC'],
+      ['Work on your own and communicate clearly.\n\nEverydayFavourites Group.', 'EverydayFavourites Group'],
+      ['App — Gaming & Esports\n\nWe are hiring.', null],
+      ['Plan — LIMITED INITIAL PROTOTYPE\n\nText', null],
+      ['Automation — Make\n\nText', null],
+      ['At Night we sleep.', null],
+      ["A post in support of Black History Month's events.", null],
+      ['Customer Success uses HubSpot daily.', null],
+      ['Build it well.\n\nDigital Marketing Agency', null],
+    ];
+    for (const [text, company] of companies) expect(companyFromDescription(text), text).toBe(company);
+    expect(companyFromHistory("Client's recent history\nHelp\nJul 2026\nWorking on the Studio Belize Shopify store was a joy.")).toBe('Studio Belize');
+
+    expect(namesFromReviews(["It's great working with you Arlene. Love to work again."])).toEqual(['Arlene']);
+    expect(namesFromReviews(['Aaron is clear, direct and organized.', 'Hi Edoardo is very amazing person , he knows it well'])).toEqual(['Aaron', 'Edoardo']);
+    expect(namesFromReviews(['⭐⭐⭐⭐⭐ Frederikke is Awesome ⭐⭐⭐⭐⭐'])).toEqual(['Frederikke']);
+    expect(namesFromReviews(['Design is awesome.', 'Great working with you Guys!', 'Pricing was fantastic.'])).toEqual([]);
+    expect(namesFromDescription('Flag any decisions.\nThank you!\nRachel and Bethany\nElevate Fitness and Nutrition')).toEqual(['Rachel', 'Bethany']);
+    expect(namesFromDescription('Thank you!\nDesign and Development')).toEqual([]);
+
+    const sites: Array<[string, string | null]> = [
+      ['I already have the URL: www.444collectibles.com', '444collectibles.com'],
+      ['Redesign my existing carpet cleaning website, .cleanlifecarpet.com, while keeping it.', 'cleanlifecarpet.com'],
+      ['Prepare a rollback plan and controlled cutover to swooshtech.com; protect email.', 'swooshtech.com'],
+      ['A travel company is adding real-time bus ticket booking to helanixholidays.com.', 'helanixholidays.com'],
+      ['My current website: https://photographybydarcyrae.mypixieset.com/', null],
+      ['See my portfolio of similar website rival.com', null],
+    ];
+    for (const [text, site] of sites) expect(ownWebsite(text, null), text).toBe(site);
   });
 });
 

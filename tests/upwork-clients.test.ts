@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptSecret } from '../src/crypto/secret-box.js';
 import { prisma } from '../src/prisma.js';
+import type { Prisma } from '../src/generated/prisma/client.js';
 import { providers, type Turn } from '../src/ai/web-search/index.js';
 import { quickFind, startLinkedin } from '../src/upwork/linkedin.service.js';
 import { FOUND_BEFORE, NOBODY_BEFORE, relinkRecent } from '../src/upwork/clients.js';
+import { spreadAll } from '../src/upwork/client-share.js';
+import { EMPTY_CONTACT } from '../src/upwork/contact-text.js';
+import { NO_CONTACT, peopleJson, peopleOf, withJobLock } from '../src/upwork/people.js';
 import { createUser, keyOn, type TestUser } from './helpers.js';
 
 /** 2026-12-09, the user: "ban the same client posted job again search… just save the client contact info and city and company". */
@@ -178,6 +182,56 @@ describe('the Upwork client record', () => {
     replies.push(answer([JUSTIN]));
     await find(first.jobId);
     expect((await view(earlier.id)).linkedin).toMatchObject({ status: 'found', message: FOUND_BEFORE });
+  });
+
+  it('2026-12-29 "Alper": an email found on one job later is on the client’s other jobs too; typed wins, emptied and removed stay so', async () => {
+    replies.push(answer([JUSTIN]));
+    const first = await save();
+    const second = await save({ description: 'The same in Italian.' });
+    await find(first.jobId);
+    const third = await save({ description: 'The same in Russian.' });
+    const card = async (one: { id: string }) => (await view(one.id)).people[0];
+    const type = async (one: { id: string }, email: string | null) =>
+      user.agent.put(`/api/upwork/jobs/${one.id}/people/${(await card(one)).id}/contact`).send({ title: null, email, phone: null, linkedin: null }).expect(200);
+    // As a contact search writes it on one job.
+    await withJobLock(second.jobId, async (tx, row) => {
+      const people = peopleOf(row.people);
+      people[0]!.contact = { status: 'found', message: null, at: new Date().toISOString(), by: 'prospeo', info: { ...EMPTY_CONTACT, email: 'justin@tastyapps.com', emails: ['justin@tastyapps.com'], sources: ['Prospeo'] } };
+      await tx.upworkJob.update({ where: { id: row.id }, data: { people: peopleJson(people) } });
+    });
+    for (const one of [first, second, third]) expect((await view(one.id)).reach).toMatchObject({ email: 'justin@tastyapps.com', linkedin: JUSTIN.linkedin });
+    // Kept on one job only, from before: mended at the start.
+    await prisma.upworkJob.update({ where: { id: third.jobId }, data: { people: peopleJson(peopleOf((await prisma.upworkJob.findUniqueOrThrow({ where: { id: third.jobId } })).people).map((p) => ({ ...p, contact: NO_CONTACT }))) } });
+    expect((await view(third.id)).reach.email).toBeNull();
+    expect(await spreadAll()).toBeGreaterThan(0);
+    expect((await view(third.id)).reach.email).toBe('justin@tastyapps.com');
+    expect(await spreadAll()).toBe(0);
+
+    await type(first, 'jr@tastyapps.com');
+    expect((await view(third.id)).reach.email).toBe('jr@tastyapps.com');
+    await type(first, null);
+    await spreadAll();
+    expect((await view(first.id)).reach.email).toBeNull();
+    await user.agent.delete(`/api/upwork/jobs/${second.id}/people/${(await card(second)).id}`).expect(200);
+    await spreadAll();
+    expect((await view(second.id)).people.map((p: { name: string }) => p.name)).not.toContain('Justin Reed');
+  });
+
+  it('2026-12-29: the list shows the email the main person’s card shows, also one kept on the job’s contact, or as the company’s', async () => {
+    replies.push(answer([JUSTIN]));
+    const first = await save();
+    await find(first.jobId);
+    const second = await save({ description: 'The same in Italian.' });
+    const contact = { ...EMPTY_CONTACT, name: 'Justin Reed', email: 'justin@tastyapps.com', emails: ['justin@tastyapps.com'], companyEmail: 'justin@tastyapps.com', sources: ['Website'] } as unknown as Prisma.InputJsonObject;
+    await prisma.upworkJob.update({ where: { id: second.jobId }, data: { contactStatus: 'failed', contactMessage: 'Prospeo did not answer.' } });
+    await prisma.upworkJob.update({ where: { id: first.jobId }, data: { contactStatus: 'found', contact } });
+    await spreadAll();
+    const list = (await user.agent.get('/api/upwork/jobs').expect(200)).body.items as Array<{ id: string; reach: { email: string | null } }>;
+    expect(list.find((one) => one.id === second.id)!.reach.email).toBe('justin@tastyapps.com');
+    expect(await view(second.id)).toMatchObject({ people: [{ contact: { info: { email: 'justin@tastyapps.com' } } }], contact: { status: 'failed' } });
+    // Back onto the first job's own card, then nothing more.
+    await spreadAll();
+    expect(await spreadAll()).toBe(0);
   });
 
   it('2026-12-15: a job with no city, join date or Upwork id is known by the full name and country; one searched before takes the people', async () => {

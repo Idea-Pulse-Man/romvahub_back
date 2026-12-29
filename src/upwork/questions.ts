@@ -45,7 +45,29 @@ export interface JobFacts {
   fresh?: boolean;
   /** Of the name, company and website above, those a program read or an AI found: they may be wrong ("IC"). */
   unchecked?: Unchecked[];
+  /** "Base info only" (2026-12-28, `baseFacts`): the name, company and website known so far are left out on purpose. */
+  baseOnly?: boolean;
 }
+
+/**
+ * Find people with "Base info only" ticked (the user, 2026-12-28: "just JD, review, client country, city, company
+ * industry"): the search is not led by a name or company that may be wrong. Nothing else about the client is told.
+ */
+export const baseFacts = (job: JobFacts): JobFacts => ({
+  title: job.title,
+  description: job.description,
+  reviews: job.reviews,
+  city: job.city,
+  country: job.country,
+  industry: job.industry,
+  name: null,
+  company: null,
+  website: null,
+  companySize: null,
+  memberSince: null,
+  fresh: true,
+  baseOnly: true,
+});
 
 export type Unchecked = 'name' | 'company' | 'website';
 
@@ -83,6 +105,8 @@ const NOT_COMPANY_RULE =
 const notCompanyRule = (job: JobFacts) => (job.notCompany?.length ? [NOT_COMPANY_RULE] : []);
 
 const has = (value: unknown) => value !== null && value !== undefined && value !== '';
+
+const baseClientOf = (job: JobFacts) => ({ city: job.city ?? '', country: job.country ?? '', industry: job.industry ?? '' });
 
 const clientOf = (job: JobFacts) => ({
   name: job.name ?? '',
@@ -213,8 +237,17 @@ function oneByOne(job: JobFacts): string[] {
   ];
 }
 
+/** Where "Base info only" starts: nothing known of who the client is, only the job, the reviews, the place and the industry. */
+const startFromBase = (job: JobFacts): string[] => [
+  'The job data has only the job, the reviews of the client, their place and (when known) their industry. Their name, company and website are left out on purpose: work out who the client is from these alone.',
+  ...oneByOne(job),
+  'When no clue names a person or a company, look for the most likely ones: a business of the kind the job is about in that place, and its owner, founder or CEO. Give up to 5 candidates, the most likely first; they are all "possible".',
+  'Leave out developers, designers and freelancers: the client is the one paying for this work, not one doing it.',
+];
+
 /** Where a clicked Find people starts: a company nobody checked is not "known". */
 const startFresh = (job: JobFacts): string[] => {
+  if (job.baseOnly) return startFromBase(job);
   const no = (one: Unchecked) => job.unchecked?.includes(one);
   const known = { ...job, company: no('company') ? null : job.company, website: no('website') ? null : job.website };
   // With a company or website still to check, the "NO company and NO website" case would contradict the data.
@@ -222,10 +255,15 @@ const startFresh = (job: JobFacts): string[] => {
   return [...oneByOne(job), ...(open ? (isPersonalAccount(job) ? [PERSONAL_ACCOUNT] : []) : startFrom(known))];
 };
 
+const NAME_RULE =
+  '"poster_name": the client’s own person, as the freelancers’ reviews or the description name them; never a freelancer who worked for them.';
 const CHECK_RULES = [
   '"name_check" and "company_check": whether "name" and "company" in the client data are the client’s: "right", "wrong" or "unknown" (also when they are empty). "wrong" only when the reviews, the description or a web page shows another one: then give the right one in "poster_name" or "company"."name".',
-  '"poster_name": the client’s own person, as the freelancers’ reviews or the description name them; never a freelancer who worked for them.',
+  NAME_RULE,
 ];
+/** The task's name in a "Base info only" question: its answer is applied with care (`isBaseQuestion`). */
+const BASE_TASK = 'find_people_from_base_info';
+export const isBaseQuestion = (question: string) => questionData(question)?.['task'] === BASE_TASK;
 
 /**
  * Find people: who the client is (their company and website, from the job's text
@@ -241,9 +279,9 @@ export function linkedinQuestion(job: JobFacts): string {
   const reviews = reviewsOf(job);
   const notes = job.notes?.trim().slice(0, NOTES_CHARS) ?? '';
   const data = {
-    task: 'find_people',
+    task: job.baseOnly ? BASE_TASK : 'find_people',
     client: {
-      ...clientOf(job),
+      ...(job.baseOnly ? baseClientOf(job) : clientOf(job)),
       ...(Object.keys(statsOf(job)).length ? { upwork_stats: statsOf(job) } : {}),
       ...(about ? { about_the_client: about } : {}),
     },
@@ -259,7 +297,7 @@ export function linkedinQuestion(job: JobFacts): string {
     poster_name: '',
     client_city: '',
     client_country: '',
-    ...(job.fresh ? { name_check: 'unknown', company_check: 'unknown' } : {}),
+    ...(job.fresh && !job.baseOnly ? { name_check: 'unknown', company_check: 'unknown' } : {}),
     company: { name: '', website: '', linkedin: DETAIL, email: DETAIL, phone: DETAIL, more_emails: [DETAIL], more_phones: [DETAIL] },
     people: [
       {
@@ -295,7 +333,8 @@ export function linkedinQuestion(job: JobFacts): string {
     ...(job.fresh ? startFresh(job) : startFrom(job)),
     '',
     'STEPS (do every step before you answer)',
-    '1. Read the job data for clues: names in the reviews (each review is a freelancer writing about this client: "Working with Anna was great", "Thanks Mike"), a signature in the description, company, brand, product, app, shop or domain names, links, email addresses, the industry, the city and country, and what the business does. The client’s numbers (money spent, hires, company size) tell how big the business is.',
+    '1. Read the job data for clues: names in the reviews (each review is a freelancer writing about this client: "Working with Anna was great", "Thanks Mike"), a signature in the description, company, brand, product, app, shop or domain names, links, email addresses, the industry, the city and country, and what the business does.' +
+      (job.baseOnly ? '' : ' The client’s numbers (money spent, hires, company size) tell how big the business is.'),
     '2. Find the company: its own website and its LinkedIn page ("<company> site:linkedin.com/company"). Check the place and the kind of business fit the job.',
     '3. Find the poster: the person who posted the job. With a first name and a company, look on the company’s Team / About pages and search "<name> <company> site:linkedin.com/in". The poster is often the owner or founder of a small company.',
     '4. Find the owner, CEO, founder or co-founder of the company: "<company> CEO founder site:linkedin.com/in", the website’s About page, Crunchbase, news.',
@@ -310,7 +349,7 @@ export function linkedinQuestion(job: JobFacts): string {
     '- "role": "poster" (posted this job), "ceo", "founder", "cofounder", "owner" or "other". The same person once, with all they are (a poster who is also the CEO: role "poster", title "CEO").',
     ...PERSON_RULES.map((rule) => `- ${rule}`),
     '- "poster_name", "client_city", "client_country": as the job data, the reviews or the web give them; empty when you do not know them.',
-    ...(job.fresh ? CHECK_RULES.map((rule) => `- ${rule}`) : []),
+    ...(job.fresh ? (job.baseOnly ? [NAME_RULE] : CHECK_RULES).map((rule) => `- ${rule}`) : []),
     '- "company"."name": the business’s real name, as its website, LinkedIn page or the job data names it. Never the job’s title or a part of it, the product or project being built, or "Individual" (Upwork’s word for a client without a company). Never a famous company, tool or platform the job works with (Unity, Shopify, Google…): it is not the client, and neither are its website, its founder or its CEO. Empty when you did not find the company.',
     '- Under "company": the client’s own company, website, LinkedIn page, email and phone, each with the page it was found on. More than one email or phone: the main one in "email" / "phone", the rest in "more_emails" / "more_phones" (up to 4 each).',
     '- Up to 5 people, the most likely first. When nobody fits, "people": [].',

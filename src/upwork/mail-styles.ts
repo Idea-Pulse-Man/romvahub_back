@@ -14,7 +14,7 @@
  */
 import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
-import { signatureHtml, signatureText, type MailSignature } from './mail-signature.js';
+import { signatureHtml, signatureText, whatsappHref, type MailSignature } from './mail-signature.js';
 import { heroHtml, sectionsHtml } from './mail-website.js';
 import { withoutSignerName } from './proposal-text.js';
 
@@ -197,6 +197,8 @@ export interface EmailParts {
   clientLocation: string | null;
   /** The sender's postal address (the footer). */
   address: string;
+  /** The bidder's WhatsApp number on the job (the footer, 2026-12-29); it goes before the signature's own. */
+  whatsapp?: string | null;
   /** The "no more emails" line (the footer). */
   optOut: string;
   /**
@@ -345,6 +347,13 @@ export function footerHtml(parts: EmailParts): string {
     .map((line) => line?.trim())
     .filter((line): line is string => Boolean(line))
     .map((line) => escapeHtml(line).replace(/\n/g, '<br>'));
+  const whatsapp = sig ? null : parts.whatsapp?.trim();
+  if (whatsapp) {
+    const chat = whatsappHref(whatsapp);
+    const number = chat ? `<a href="${chat}" style="color:#6b7280;text-decoration:underline;">${escapeHtml(whatsapp)}</a>` : escapeHtml(whatsapp);
+    // Under the name and address, over the "no more emails" line.
+    lines.splice([senderLine(parts), parts.address].filter((line) => line.trim()).length, 0, `WhatsApp ${number}`);
+  }
   if (to) {
     const link = `<a href="${escapeHtml(unsubscribeHref(to))}" style="color:#6b7280;text-decoration:underline;">${UNSUBSCRIBE_LINK}</a>`;
     lines.push(`${escapeHtml(UNSUBSCRIBE_BEFORE)}${link}${escapeHtml(UNSUBSCRIBE_AFTER)}`);
@@ -359,7 +368,7 @@ export function footerText(parts: EmailParts): string {
   const to = parts.unsubscribeTo?.trim();
   // Plain text has no "click here": the link itself is written out.
   const last = to ? `${UNSUBSCRIBE_BEFORE}click this link${UNSUBSCRIBE_AFTER.replace(/\.$/, '')}: ${unsubscribeHref(to)}` : parts.optOut.trim();
-  const who = parts.signature ? [signatureText(parts.signature, parts), ''] : [senderLine(parts), parts.address.trim()].filter(Boolean);
+  const who = parts.signature ? [signatureText(parts.signature, parts), ''] : [senderLine(parts), parts.address.trim(), parts.whatsapp?.trim() ? `WhatsApp ${parts.whatsapp.trim()}` : ''].filter(Boolean);
   return ['--', ...who, last].filter(Boolean).join('\n');
 }
 

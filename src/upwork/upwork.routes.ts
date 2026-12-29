@@ -84,6 +84,9 @@ import {
   FollowUpTextSchema,
   FollowUpAiSchema,
   FollowUpSendSchema,
+  ReplyAskSchema,
+  ReplyTextSchema,
+  ReplyMessageParamsSchema,
   DraftSchema,
   DraftParamsSchema,
   DraftAiSchema,
@@ -118,6 +121,8 @@ import {
   UpworkTokenIdParamsSchema,
   WatchBeatSchema,
   BetaULogsSchema,
+  WorkClicksSchema,
+  WorkFileQuerySchema,
   BetaULogFileQuerySchema,
   type CreateUpworkTokenInput,
   type DeleteUpworkJobsInput,
@@ -138,6 +143,8 @@ import {
   type WatchBeatInput,
   type BetaULogsInput,
   type BetaULogFileQuery,
+  type WorkClicksInput,
+  type WorkFileQuery,
 } from './upwork.schemas.js';
 import * as upwork from './upwork.service.js';
 import * as tokens from './upwork-tokens.js';
@@ -150,6 +157,7 @@ import { tokenLimits } from './token-limits.js';
 import multer from 'multer';
 import * as builds from './betau-builds.js';
 import { logFile, logUsers, saveLogs } from './betau-logs.js';
+import { noteActions, saveClicks, workFile, workUsers } from './work-log.js';
 import { knowsNobody, knownOnlyByCountry, withRules } from './client-read.js';
 import { noteNobody } from './clients.js';
 import { downloadStudy, studyCounts } from './study.js';
@@ -171,6 +179,7 @@ import * as mailTasks from './upwork-mail-tasks.js';
 import * as betam from './betam.js';
 import * as replies from './mail-replies.js';
 import { setAutoFollow } from './auto-follow.js';
+import * as replyChat from './reply-chat.js';
 import * as mailStyles from './mail-styles.js';
 import * as brands from './mail-brand.js';
 import * as mailImages from './mail-images.js';
@@ -205,7 +214,7 @@ import { requirePage } from '../auth/pages.js';
  *   GET    /jobs/:id       one job, in full
  *   PATCH  /jobs/:id       { status?, notes?, read?, important? } (read: the eye, important: the flag; this user's own marks)
  *   DELETE /jobs/:id       moves it to the Trash (removed for good 10 days later)
- *   POST   /jobs/:id/linkedin/find  { ai?, via?, again? } Find LinkedIn, in the background (`task`: for betaU)
+ *   POST   /jobs/:id/linkedin/find  { ai?, via?, again?, base? } Find LinkedIn, in the background (`task`: for betaU)
  *   POST   /jobs/:id/contact/find   { service?, personId?, via?, again? } Find contact info, in the background
  *   POST   /jobs/:id/contact/find-all  { service?, via?, keyId? } every person's contact info (none yet: the company's)
  *   POST   /jobs/:id/search/stop    { kind: linkedin | contact, personId? } stops a running search (what was found stays)
@@ -247,6 +256,11 @@ import { requirePage } from '../auth/pages.js';
  *                                 (PLAN.md §17) the emails romva sent, everyone they went to, one person's history
  *   GET    /mail-finders          the addresses never emailed again, who found each, and each service's rates
  *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up off or on (also before the proposal goes)
+ *   GET    /jobs/:id/reply        the Reply tab's chat (2026-12-28)   POST { text?, site?, via?, keyId? } asks the AI
+ *                                 (no text: a normal reply)   DELETE: new chat
+ *   POST   /jobs/:id/reply/client { text } the client's email, pasted
+ *   PUT    /jobs/:id/reply/messages/:messageId { text }   DELETE: that message
+ *   POST   /jobs/:id/reply/send   { text } sends it to the client
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
@@ -259,6 +273,8 @@ import { requirePage } from '../auth/pages.js';
  *   GET    /betau          the newest betaU on romva; GET /betau/download: it, as this user's own copy (a zip)
  *   POST   /betau-logs     (betaU 3.1.0+) { install, entries } lines of its log, kept 30 days
  *   GET    /betau-logs     (Super Admin) who has lines; GET /betau-logs/download?user=&days=&new=1: them, as a text file
+ *   POST   /work-log       (the website) { clicks } the buttons clicked on Upwork pages, kept 90 days (`work-log.ts`)
+ *   GET    /work-log       (Super Admin) who has steps; GET /work-log/download?user=&days=&new=1: them by job, a JSON file
  *   POST   /betau          (Upwork Admin) a betaU .zip (multipart `zip`): only its own files are kept
  *   GET    /tokens         (Upwork Admin) every Upwork token
  *   POST   /tokens         (Upwork Admin) { userId, label?, expiresInDays } → the new token, shown this once
@@ -276,6 +292,8 @@ upworkRouter.use(requireAuth, requireArea('upwork'), tokenLimits, (req, _res, ne
   if (req.user) changer.run(req.user.id, next);
   else next();
 });
+// The users' work log: what each click on the website asked romva to do.
+upworkRouter.use(noteActions);
 
 function actor(req: Request): upwork.UpworkActor {
   if (!req.user) throw new UnauthorizedError('Authentication required.');
@@ -695,6 +713,42 @@ upworkRouter.post('/jobs/:id/proposal/follow-up/send', validate({ params: Upwork
 upworkRouter.put('/jobs/:id/proposal/auto-follow', validate({ params: UpworkJobIdParamsSchema, body: AutoFollowSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof AutoFollowSchema>, { id: string }>;
   res.json(await setAutoFollow(actor(req), valid.params.id, valid.body.on));
+});
+
+/** The Reply tab's chat (2026-12-28). */
+upworkRouter.get('/jobs/:id/reply', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await replyChat.getReplyChat(actor(req), valid.params.id));
+});
+
+upworkRouter.post('/jobs/:id/reply', validate({ params: UpworkJobIdParamsSchema, body: ReplyAskSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ReplyAskSchema>, { id: string }>;
+  res.json(await replyChat.askReply(actor(req), valid.params.id, valid.body));
+});
+
+upworkRouter.delete('/jobs/:id/reply', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await replyChat.clearReplyChat(actor(req), valid.params.id));
+});
+
+upworkRouter.post('/jobs/:id/reply/client', validate({ params: UpworkJobIdParamsSchema, body: ReplyTextSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ReplyTextSchema>, { id: string }>;
+  res.json(await replyChat.addClientText(actor(req), valid.params.id, valid.body.text));
+});
+
+upworkRouter.post('/jobs/:id/reply/send', validate({ params: UpworkJobIdParamsSchema, body: ReplyTextSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ReplyTextSchema>, { id: string }>;
+  res.json(await replyChat.sendReply(actor(req), valid.params.id, valid.body.text));
+});
+
+upworkRouter.put('/jobs/:id/reply/messages/:messageId', validate({ params: ReplyMessageParamsSchema, body: ReplyTextSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ReplyTextSchema>, z.infer<typeof ReplyMessageParamsSchema>>;
+  res.json(await replyChat.editReplyMessage(actor(req), valid.params.id, valid.params.messageId, valid.body.text));
+});
+
+upworkRouter.delete('/jobs/:id/reply/messages/:messageId', validate({ params: ReplyMessageParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof ReplyMessageParamsSchema>>;
+  res.json(await replyChat.removeReplyMessage(actor(req), valid.params.id, valid.params.messageId));
 });
 
 /** PLAN.md §9: what the Inbox said about the people romva emailed (bounced, unsubscribed, replied), newest first. */
@@ -1411,6 +1465,26 @@ upworkRouter.get('/betau-logs/download', requireSuperAdmin, validate({ query: Be
   res.setHeader('content-type', 'text/plain; charset=utf-8');
   res.setHeader('content-disposition', `attachment; filename="betaU-logs-${new Date().toISOString().slice(0, 10)}.txt"`);
   await pipeline(Readable.from(logFile({ ...(user ? { userId: user } : {}), days, onlyNew: onlyNew === '1' })), res);
+});
+
+// ------------------------------------------------------------------ the users' work log (2026-12-29; read by the Super Admin only)
+
+upworkRouter.post('/work-log', validate({ body: WorkClicksSchema }), async (req, res) => {
+  if (req.user?.upworkTokenId) throw new ForbiddenError('Only the website sends its clicks.');
+  const body = (req as ValidatedRequest<WorkClicksInput>).valid.body;
+  res.json({ saved: await saveClicks(actor(req).id, body) });
+});
+
+upworkRouter.get('/work-log', requireSuperAdmin, async (_req, res) => {
+  res.json(await workUsers());
+});
+
+/** `user` left out: every user; `new=1`: the jobs with a step not downloaded before, else `days` 1–90 (30). It marks its steps. */
+upworkRouter.get('/work-log/download', requireSuperAdmin, validate({ query: WorkFileQuerySchema }), async (req, res) => {
+  const { user, days, new: onlyNew } = (req as ValidatedRequest<unknown, unknown, WorkFileQuery>).valid.query;
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.setHeader('content-disposition', `attachment; filename="romva-work-log-${new Date().toISOString().slice(0, 10)}.json"`);
+  await pipeline(Readable.from(workFile({ ...(user ? { userId: user } : {}), days, onlyNew: onlyNew === '1' })), res);
 });
 
 upworkRouter.get('/tokens', requireArea('upwork', 'admin'), async (_req, res) => {

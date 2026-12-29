@@ -29,6 +29,7 @@ describe('PLAN.md §9', () => {
     expect(isUnsubscribe({ subject: 'Re: Your sales dashboard', snippet: 'Please remove me from your contact list.' })).toBe(true);
     // romva's own footer, quoted under a real reply, is not the client unsubscribing.
     expect(isUnsubscribe({ subject: 'Re: Your sales dashboard', snippet: 'Sounds good, call Tuesday?\n\nOn Mon, Alex wrote:\n> click here to unsubscribe' })).toBe(false);
+    expect(isAutoReply({ subject: 'Re: Your sales dashboard', snippet: 'This is an automated response. We got your request.' })).toBe(true);
     expect(isAutoReply({ subject: 'Automatic reply: Your sales dashboard', snippet: 'I am out of the office' })).toBe(true);
     // Sent Friday 2026-12-18 15:00 Chicago + 1 day = Saturday → Monday 8:00–8:20 Chicago.
     const at = followTime(new Date('2026-12-18T21:00:00Z'), 1, 'United States');
@@ -144,6 +145,15 @@ describe('PLAN.md §9', () => {
       await user.agent.delete(`/api/upwork/mail-marks/${mark.id}`).expect(200);
       await sendFrom(user.id, box.id, mail('gone@acme.com'));
       expect(sent.map((one) => one.to)).toEqual(['privacy@shop.com', 'gone@acme.com']);
+    });
+
+    it('an automatic answer only rings the bell, once', async () => {
+      const box = await prisma.upworkMailbox.create({ data: { userId: user.id, kind: 'browser', provider: 'gmail', address: 'alex@gmail.com', secret: '' } });
+      await prisma.upworkMailSent.create({ data: { mailboxId: box.id, fromAddress: 'alex@gmail.com', toAddress: 'chad@acme.com', subject: 'Dashboard' } });
+      const away = (key: string) => ({ mailbox: 'alex@gmail.com', key, fromEmail: 'chad@acme.com', fromName: 'Chad Brown', subject: 'Automatic reply: Dashboard', snippet: 'I am out of the office until Monday.', at: null });
+      expect((await noteInbox(user.id, [away('o1'), away('o2')], 'imap')).replied).toEqual([]);
+      expect((await prisma.notification.findMany()).map((one) => [one.title, one.message])).toEqual([['Auto-reply from Chad Brown', '“Automatic reply: Dashboard”: I am out of the office until Monday.']]);
+      expect(await prisma.upworkMailMark.count()).toBe(0);
     });
 
     it('an unsubscribe or a bounce of one user bans the address for every romva user; a bounce without its reason only for its own', async () => {

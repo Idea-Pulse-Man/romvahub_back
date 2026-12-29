@@ -144,6 +144,12 @@ const NOT_A_COMPANY =
 /** Everyday short forms in a job, nobody's company (2026-12-22: "CAD" read as a gate maker's company, "LLM" as rational.is's). */
 const SHORT_FORM =
   /^(?:cad|cam|bim|crm|erp|cms|seo|sem|ppc|cro|ui|ux|ui\/ux|api|sdk|mvp|poc|faq|cta|kpi|roi|pdf|csv|html5?|css3?|php|sql|json|saas|b2b|b2c|diy|asap|eta|tbc|tbd|nda|usa|usd|aud|nzd|gbp|eur|est|pst|gmt|utc|ai|ml|ai\/ml|llms?|genai|gen ai|nlp|rag|gpts?|mcp|ocr|tts|stt|ivr|etl|iot|gis|ar|vr|xr|ar\/vr|gpu|cpu|pcb|fpga|cnc|qa|hr|url|dns|ssl|vpn|vps|vba|gdpr|hipaa|kyc|aml|nft|defi|web3|ugc|smm|dtc|d2c|kdp|fba|sop|rfp|uiux|aeo|aov|apd|arpu|bom|cac|capex|opex|cctv|cdn|cissp|cpa|cpc|cpm|crud|dhcp|dmca|ebs|ec2|ehr|emr|eks|esg|f2p|fcm|fmcg|ftp|ga4|gtm|gfx|vfx|ghl|grc|hoa|hsa|hvac|isms|iso|jwt|ltv|mep|mlm|mls|moba|moq|msp|mvc|mvvm|obj|okrs?|ooh|orm|otp|p2p|p&l|pdpl|pkce|pmp|pos|ppe|ppo|pwa|qbo|rbac|rest|rfq|rpa|rpg|rtl|rtk|scada|sdr|bdr|sip|sku|sms|mms|soc ?2|ssr|stl|swot|tms|wms|usb|utm|uae|vat|gst|voip|wcag|wifi|wi-fi|sre|ats|aso|aem|ceo|cto|cfo|coo|cmo|ic|w-?2|1099|c2c|corp-to-corp|va|ea|pm|po|pr|hq|jd|msa|sow|loi|nnn|arv|reia|llc|dba|ein)$/i;
+/**
+ * A language or a people alone, nobody's company (12-29: "POLISH", from a past post "Word Game Play Testing in Polish",
+ * for agavegames.com). With any other word it may be one ("Polish Bakery", "American Heiress").
+ */
+const LANGUAGE =
+  /^(?:(?:latin|latam|brazilian|european|mexican|canadian|american|british|us|uk|australian|simplified|traditional|swiss|austrian|modern|standard) )*(?:english|spanish|french|german|italian|portuguese|polish|dutch|flemish|russian|ukrainian|belarusian|turkish|arabic|hebrew|persian|farsi|urdu|hindi|bengali|bangla|punjabi|gujarati|marathi|tamil|telugu|kannada|malayalam|nepali|sinhala|indian|pakistani|chinese|mandarin|cantonese|taiwanese|japanese|korean|vietnamese|thai|khmer|lao|burmese|indonesian|malay|malaysian|tagalog|filipino|javanese|swedish|norwegian|danish|finnish|icelandic|estonian|latvian|lithuanian|czech|slovak|slovene|slovenian|hungarian|romanian|bulgarian|croatian|serbian|bosnian|macedonian|albanian|greek|georgian|armenian|azerbaijani|kazakh|uzbek|mongolian|swahili|amharic|somali|yoruba|hausa|zulu|afrikaans|catalan|basque|galician|irish|welsh|scottish|latin|brazilian|mexican|european|american|british|canadian|australian|swiss|austrian|african|asian)(?: (?:language|languages|translation|translator|speaker|speakers|native|version|localization))?$/i;
 /** Fields and technologies written like a brand, nobody's company (12-22: "DevOps"). */
 const TECH_WORD =
   /^(?:(?:dev|devsec|sec|ml|llm|ai|fin|rev|data|git|sys|no)ops|(?:fin|ed|prop|health|med|insur|legal|mar|ad|ag|bio|clean|hr)tech|(?:java|type|coffee|app)script|(?:my|no|postgre|t-|pl\/)sql|postgres|graphql|mongodb|dynamodb|mariadb|sqlite|redis|kubernetes|fastapi|laravel|django|node\.?js|next\.?js|react\.?js|vue\.?js|three\.?js|langchain|langgraph|pytorch|tensorflow|opencv|webgl|webrtc|websockets?|oauth|json-?ld|restful|power ?bi|powerpoint|sharepoint|cloudfront|cloudformation|crewai|digitalocean|filemaker|flashlist|jetbrains|onesignal|posthog|powershell|roblox|servicenow|swiftui|syncfusion|tanstack|testflight|youtubers?|terraform|openapi|tailwind(?: ?css)?|jquery|nestjs|vite|numpy|scikit-?learn|labview|matlab|plc|zbrush|cinema ?4d|indesign|lightroom|autocad|sketchup|solidworks|appsheet|github|gitlab|chatgpt|e-?learning|e-?books?|e-?commerce|phd|mba|paas|iaas)$/i;
@@ -267,7 +273,7 @@ const kindOfWork = (name: string) => {
 const TRADE = new Set(
   `solutions systems technology technologies health medical scientific financial finance legal insurance education construction energy
   fitness wellness beauty films events networks office logistics manufacturing recreation art studio studios direction all in one powered
-  weekly daily monthly segmented information cleaning landscaping plumbing roofing need new`.split(/\s+/),
+  weekly daily monthly segmented information trades home gaming esports cleaning landscaping plumbing roofing need new`.split(/\s+/),
 );
 /** Only everyday words of work and trade, no word of its own: too little to be a company when read out of a past job's title. */
 export const plainWords = (name: string): boolean =>
@@ -288,7 +294,7 @@ const TASK_WORDS = /\b(?:needed|wanted|required|prototype|project|mvp|developer|
 export function realCompany(company: string | null | undefined, title?: string | null): string | null {
   const name = (company ?? '').trim();
   const bare = name.replace(/[.!]+$/, '');
-  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || TECH_WORD.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
+  if (!name || NOT_A_COMPANY.test(bare) || SHORT_FORM.test(bare) || TECH_WORD.test(bare) || LANGUAGE.test(bare) || COMPANY_SIZE.test(bare) || HEADCOUNT.test(bare) || kindOfWork(bare)) return null;
   const key = squashCompany(name);
   // "Pty Ltd", "LLC": a legal form alone.
   if (key.length < 2 || TOOL_NAMES.has(key) || FAMOUS.has(key) || bare.split(/\s+/).every((word) => LEGAL_FORM.test(word))) return null;
@@ -434,14 +440,14 @@ export function rootDomain(domain: string): string {
 
 /** Places many people share, never one client's own website. */
 const SHARED_HOSTS =
-  /(^|\.)(upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|bitbucket|figma|notion|dropbox|apple|microsoft|live|office|sharepoint|medium|reddit|wikipedia|amazon|amazonaws|ebay|etsy|airtable|calendly|typeform|trello|slack|discord|telegram|t|whatsapp|wa|bit|tinyurl|drive|gmail|yahoo|outlook|hotmail|icloud|proton|protonmail|aol|fiverr|freelancer|behance|dribbble|pinterest|vimeo|crunchbase|glassdoor|indeed|stackoverflow|npmjs|vercel|netlify|herokuapp|webflow|wixsite|myshopify|wordpress|blogspot|canva|miro|muse|openai|anthropic|chatgpt|claude)\.(com|org|net|io|co|be|gl|me|ly|app|ai|so|us|do|gg|site|dev)$/i;
+  /(^|\.)(upwork|google|goo|youtube|youtu|loom|linkedin|facebook|fb|instagram|twitter|x|tiktok|github|gitlab|bitbucket|figma|notion|dropbox|apple|microsoft|live|office|sharepoint|medium|reddit|wikipedia|amazon|amazonaws|ebay|etsy|airtable|calendly|typeform|trello|slack|discord|telegram|t|whatsapp|wa|bit|tinyurl|drive|gmail|yahoo|outlook|hotmail|icloud|proton|protonmail|aol|fiverr|freelancer|behance|dribbble|pinterest|vimeo|crunchbase|glassdoor|indeed|stackoverflow|npmjs|vercel|netlify|herokuapp|webflow|wixsite|myshopify|mypixieset|pixieset|squarespace|godaddysites|carrd|wordpress|blogspot|canva|miro|muse|openai|anthropic|chatgpt|claude)\.(com|org|net|io|co|be|gl|me|ly|app|ai|so|us|do|gg|site|dev)$/i;
 
 /** Never one client's own website: a place many share, or a famous company's or a tool's site (12-22). */
 export const isSharedHost = (domain: string) => SHARED_HOSTS.test(domain) || isFamousHost(domain);
 
 /** Written before a link: it is the client's own website. What follows it, up to the link, has to agree. */
 const OWN_BEFORE =
-  /\b(about (?:us|the company|our company|the client)|(?:our|my) (?:[\p{L}'’-]+ ){0,2}(?:web ?sites?|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|this (?:web ?site|site|store|shop)\s*:|(?:the |company |business )?(?:web ?site|homepage) is|we are|we['’]re|who we are|(?:company|client) ?(?:web ?site|site|url|name)?\s*[:–-]|(?:web ?site|homepage)(?: url| link)?\s*[:–-]|(?:visit|find|check) us(?: out)?|(?:learn|read|see|find out) more(?: about us)?|(?:we|i) (?:need|want|have|run|own|operate)(?: an?| our| my)? (?:[\p{L}'’-]+ ){0,3}(?:web ?site|site|store|shop)|(?:existing|current) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|store|shop))(?![\p{L}])([^.!?\n]{0,40}|\s*[:–-]?\s*\n\s*)$/iu;
+  /\b(about (?:us|the company|our company|the client)|(?:i|we) (?:already |now )?(?:have|own|bought|registered) (?:the |a |an |our |my )?(?:url|domain)(?: name)?|(?:our|my) (?:[\p{L}'’-]+ ){0,2}(?:web ?sites?|site|web ?page|homepage|company|business|store|shop|app|platform|product|startup|agency|brand|domain)|this (?:web ?site|site|store|shop)\s*:|(?:the |company |business )?(?:web ?site|homepage) is|we are|we['’]re|who we are|(?:company|client) ?(?:web ?site|site|url|name)?\s*[:–-]|(?:web ?site|homepage)(?: url| link)?\s*[:–-]|(?:visit|find|check) us(?: out)?|(?:learn|read|see|find out) more(?: about us)?|(?:we|i) (?:need|want|have|run|own|operate)(?: an?| our| my)? (?:[\p{L}'’-]+ ){0,3}(?:web ?site|site|store|shop)|(?:existing|current) (?:[\p{L}'’-]+ ){0,2}(?:web ?site|site|store|shop))(?![\p{L}])([^.!?\n]{0,40}|\s*[:–-]?\s*\n\s*)$/iu;
 /** Written near a link: someone else's (a reference project, an example, a competitor, a tool). */
 const OTHER =
   /\b(like|similar|same (?:as|like|style|design|look|layout)|examples?|samples?|inspir\w*|competitors?|references?|reference[ds]|clones?|cop(?:y|ies) of|replicat?\w*|based on|model+ed|look and feel|design of|style of|such as|e\.?g|using|use|integrat\w*|api|scrap\w*|crawl\w*|extract\w*|data from|check out|from|via|migrat\w*|docs?|documentation|tools?|templates?|themes?|plugins?|demo|portfolio|love|admire|(?:built|made|designed|developed|powered|hosted) (?:by|on|with|in)|(?:previous|past|recent|earlier|finished|completed) (?:projects?|work|clients?|builds?))\b/i;
@@ -480,6 +486,9 @@ const OWN_RIGHT_BEFORE = [
   /\b(?:customers?|users?|visitors?) (?:to|can|will|should) (?:visit|go to|open) $/i,
   /\bhere(?:['’]s| is) (?:the |our |my )?(?:web ?site|site|store|link to (?:our|my) (?:web ?site|site|store)):? ?$/i,
   /(?:^|\n)\W*site(?: \d)?\s*: *$/i,
+  // 12-29: "a controlled cutover to swooshtech.com", "free SSL on nexusgridshop.com", "adding real-time bus ticket booking to helanixholidays.com".
+  /\b(?:cutover to|SSL (?:\([^)\n]{1,20}\) )?on) $/i,
+  /\b(?:is|are|we['’]re) adding (?![^\n]*\b(?:like|similar|from)\b)[\p{L} -]{3,50} to $/iu,
 ];
 /** Words of a name before a link in brackets, or before a dash, that say it is a part of the job or someone else's site (12-23). */
 export const NOT_SITE_NAME =
@@ -565,7 +574,8 @@ function namesDomain(core: string, names: string[]): boolean {
  * update"). The site itself is given, without a subdomain ("go.acme.com" → "acme.com").
  */
 export function ownWebsite(description: string, company?: string | null, title?: string | null, history?: string | null): string | null {
-  const text = description.replace(/\*\*|__/g, '');
+  // 12-29: "my existing carpet cleaning website, .cleanlifecarpet.com, while": a stray dot before the site.
+  const text = description.replace(/\*\*|__/g, '').replace(/(^|\s)\.(?=[a-z0-9-]{4,}\.(?:com|net|org|co|io)\b)/gi, '$1');
   const name = squashCompany(company);
   // 2026-12-18: "Trends & Technologies, Inc." and trends.com.ph: its first word, when a long one.
   const firstWord = squash((company ?? '').trim().split(/[\s,&]+/)[0]);

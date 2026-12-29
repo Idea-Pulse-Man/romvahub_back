@@ -27,6 +27,7 @@ import {
   referenceItems,
   referenceLinks,
   referenceLinksText,
+  referenceText,
   splitProposal,
 } from '../src/upwork/proposal-text.js';
 
@@ -71,6 +72,30 @@ describe('step 1: live products from the web', () => {
     ]);
     expect(items[1]!.links.map((link) => link.label)).toEqual(['Website', 'Google Play']);
     expect(items[1]!.text).toContain('Why: the same swipe-and-match flow.');
+  });
+});
+
+describe('step 1: names and links only', () => {
+  it('takes out the Why lines and the utm parts; a Why line with the only link is the website', () => {
+    const text = [
+      '1. J4JAYS Skincare — handmade skincare store (United Kingdom)',
+      'Website: https://j4jayskincare.com/',
+      'Why: https://j4jayskincare.com/?utm_source=openai',
+      '2. Plumera — skincare store (United States)',
+      'Website: [plumeraessentials.com](https://plumeraessentials.com/shop?a=1&utm_source=openai&b=2)',
+      '- **Why it matches:** small batches ([site](https://plumeraessentials.com/locations/?utm_source=openai))',
+      '3. Root Science — skincare store (United States)',
+      'Why: botanical. https://shoprootscience.com/?utm_source=openai.',
+    ].join('\n');
+    const clean = referenceText(text);
+    expect(clean).not.toMatch(/why|utm_/i);
+    expect(referenceItems(clean).map((item) => item.links)).toEqual([
+      [{ label: 'Website', url: 'https://j4jayskincare.com/' }],
+      [{ label: 'Website', url: 'https://plumeraessentials.com/shop?a=1&b=2' }],
+      [{ label: 'Website', url: 'https://shoprootscience.com/' }],
+    ]);
+    expect(referenceText(clean)).toBe(clean);
+    expect(referenceText(FIVE_WORKS)).toBe(FIVE_WORKS);
   });
 });
 
@@ -870,13 +895,13 @@ describe('the Proposal tab', () => {
     // The bidder: kept on the job and first in the user's list; × takes a name out.
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Alex Smith', country: 'Poland' }).expect(200);
     seen = (await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Maria Lopez', country: 'Spain' }).expect(200)).body;
-    expect(seen.bidder).toEqual({ name: 'Maria Lopez', country: 'Spain', address: null, rate: null });
+    expect(seen.bidder).toEqual({ name: 'Maria Lopez', country: 'Spain', address: null, rate: null, whatsapp: null });
     expect(seen.bidders).toEqual([
-      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null, profile: null },
-      { name: 'Alex Smith', country: 'Poland', address: null, rate: null, profile: null },
+      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null, whatsapp: null, profile: null },
+      { name: 'Alex Smith', country: 'Poland', address: null, rate: null, whatsapp: null, profile: null },
     ]);
     expect((await user.agent.delete('/api/upwork/me/bidders').query({ name: 'alex smith' }).expect(200)).body.bidders).toEqual([
-      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null, profile: null },
+      { name: 'Maria Lopez', country: 'Spain', address: null, rate: null, whatsapp: null, profile: null },
     ]);
 
     // The bidder signs (2026-12-18): step 2 is out of date; run again, a name from the job becomes the bidder's.

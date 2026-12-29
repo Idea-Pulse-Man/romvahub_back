@@ -26,7 +26,7 @@ import { historyOf, newerRules, RULES_BETAU, skipAfterQuickFind, versionAtLeast,
 import { RULES_VERSION } from './client-rules.js';
 import { afterWatchSave } from './page-check.js';
 import { linkedinView, markPerson, mergePerson, posterPerson, removePerson, startLinkedin } from './linkedin.service.js';
-import { contactInEnglish, jobWritten, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
+import { contactInEnglish, jobWritten, knownAs, peopleOf, personView, samePerson, shownTexts, type UpworkPerson } from './people.js';
 import { english, learnEnglish } from './translate.js';
 import type { UpworkContact } from './contact-text.js';
 import { publish, type LiveEvent } from './live.js';
@@ -37,6 +37,7 @@ import { questionsOf } from './proposal-text.js';
 import { copyTexts, keepReviews } from './client-reviews.js';
 import { pastJobsOfTexts } from './reviews.js';
 import { keepBeforeRemoving } from './saved-people.js';
+import { keepWorkedJobs } from './work-log.js';
 import type {
   FindAllContactsInput,
   FindContactInput,
@@ -62,7 +63,7 @@ const isAdmin = (actor: UpworkActor) => actor.upwork === 'admin';
 /** Days a deleted job stays in the Trash before it is removed for good. */
 export const TRASH_DAYS = 10;
 const TRASH_MS = TRASH_DAYS * 86_400_000;
-/** The Applied tab's statuses: applied to, and a reply came. */
+/** Applied to: the statuses of the Applied, Reply and Warm tabs, never on the Jobs tab. */
 const APPLIED_TAB: Array<'APPLIED' | 'REPLY' | 'WARM'> = ['APPLIED', 'REPLY', 'WARM'];
 
 /** Whose jobs a request reads: the user's own, or (admin) everyone's or one user's. */
@@ -136,7 +137,9 @@ type JobRow = LinkRow['job'];
  * shown: the poster picked as the right person, else the newest.
  */
 export function clientPeople(row: { clientName: string | null; clientNames: string[] }, people: UpworkPerson[]) {
-  const names = clientNames(row);
+  const all = clientNames(row);
+  // "Cresi", known to be Michael Cresci (2026-12-29): not a second name beside "Michael".
+  const names = all.filter((name) => !people.some((p) => !samePerson(p.name, name) && knownAs(p, name) && all.some((other) => samePerson(p.name, other))));
   const picked = people.find((person) => person.right && person.role === 'poster');
   const shown = picked && names.some((name) => name.toLowerCase() === picked.name.toLowerCase()) ? picked.name : (names[0] ?? row.clientName);
   return { name: shown ?? null, names };
@@ -182,6 +185,8 @@ export function reachOf(people: UpworkPerson[], contact: UpworkContact | null) {
   // The job's own contact counts only for the same person, and only its person's details.
   const own = contact?.name && (!person || samePerson(contact.name, person.name)) ? contact : null;
   const company = new Set([contact?.companyEmail, contact?.companyPhone, info?.companyEmail, info?.companyPhone].filter(Boolean));
+  // What the person's card shows as theirs is theirs here too, kept as the company's or not (12-29: green on the card, grey here).
+  for (const value of [info?.email, info?.phone]) if (value) company.delete(value);
   // Every email and phone of that person (5 each at most). Shown on hover.
   const all = (lists: Array<string | null | undefined>, key: (value: string) => string) => {
     const out: string[] = [];
@@ -335,7 +340,7 @@ const lastSent = { orderBy: { sentAt: 'desc' }, take: 1, select: { sentAt: true 
 
 /** The email going out next: `waiting` goes about `at`; `sending` is going now. A browser's email past its time is not. */
 function outgoingOf(link: Pick<LinkRow, 'mailQueue' | 'mailTasks'>) {
-  const kindOf = (kind: string) => (kind === 'followup' ? ('followup' as const) : ('proposal' as const));
+  const kindOf = (kind: string) => (kind === 'followup' || kind === 'reply' ? kind : ('proposal' as const));
   const task = link.mailTasks[0];
   if (task && !mailTaskLate(task)) return { kind: kindOf(task.kind), status: 'sending' as const, at: null, to: task.toAddress };
   const row = link.mailQueue[0];
@@ -594,7 +599,7 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     ...(query.status ? { status: query.status.toUpperCase() as 'NEW' } : {}),
     job,
   };
-  // The Applied tab: only Applied, Reply and Warm jobs (a reply came to one applied to); the Jobs tab: all but them
+  // `applied=true`: Applied, Reply and Warm jobs (each tab asks for its own status too); the Jobs tab: all but them
   // (a status asked for wins).
   if (!trash && query.applied === 'true') where.status = query.status === 'reply' || query.status === 'warm' || query.status === 'applied' ? where.status : { in: APPLIED_TAB };
   else if (!trash && query.applied === 'false' && !query.status) where.status = { notIn: APPLIED_TAB };
@@ -639,21 +644,26 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
   const orderBy = byColumn[sort] ?? (trash ? [{ deletedAt: 'desc' as const }, ...newest] : newest);
   const skip = (query.page - 1) * query.pageSize;
 
-  const [total, trashCount, appliedCount, rows] = await Promise.all([
+  const [total, trashCount, appliedByStatus, rows] = await Promise.all([
     prisma.upworkJobUser.count({ where }),
     prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: { not: null } } }),
-    prisma.upworkJobUser.count({ where: { ...(userId ? { userId } : {}), deletedAt: null, status: { in: APPLIED_TAB } } }),
+    // One read for the Applied, Reply and Warm tabs' numbers.
+    prisma.upworkJobUser.groupBy({ by: ['status'], where: { ...(userId ? { userId } : {}), deletedAt: null, status: { in: APPLIED_TAB } }, _count: { _all: true } }),
     COMPUTED_SORTS.has(sort)
       ? computedPage(where, sort, way, skip, query.pageSize)
       : prisma.upworkJobUser.findMany({ where, orderBy, include: listInclude, skip, take: query.pageSize }),
   ]);
   const seen = await asSeen(actor, rows);
   await learnJobsEnglish(seen);
+  const countOf = (status: string) => appliedByStatus.find((group) => group.status === status)?._count._all ?? 0;
   return {
     items: seen.map((row) => toJob(row, { full: false })),
     total,
     trashCount,
-    appliedCount,
+    // Applied: no answer yet (the user, 12-29); a Reply or Warm job is counted on its own tab.
+    appliedCount: countOf('APPLIED'),
+    replyCount: countOf('REPLY'),
+    warmCount: countOf('WARM'),
     trashDays: TRASH_DAYS,
     page: query.page,
     pageSize: query.pageSize,
@@ -959,6 +969,7 @@ export async function purgeJobs(actor: UpworkActor, ids: string[], { anywhere = 
   const jobs = await prisma.upworkJobUser.findMany({ where, select: { id: true, jobId: true, userId: true } });
   // Person cards keep the people found on them (a LinkedIn, an email or a phone) after the job is gone.
   await keepBeforeRemoving(jobs);
+  await keepWorkedJobs(jobs);
   const { count } = await prisma.upworkJobUser.deleteMany({ where: { id: { in: jobs.map((row) => row.id) } } });
   await removeOrphans(jobs.map((row) => row.jobId));
   publish(jobs.map((row) => ({ kind: 'deleted', id: row.id, userId: row.userId })));
@@ -971,6 +982,7 @@ export async function purgeExpired(now = new Date()) {
   const expired = await prisma.upworkJobUser.findMany({ where, select: { id: true, jobId: true, userId: true } });
   // Person cards keep the people found on them (a LinkedIn, an email or a phone) after the job is gone.
   await keepBeforeRemoving(expired);
+  await keepWorkedJobs(expired);
   const { count } = expired.length > 0 ? await prisma.upworkJobUser.deleteMany({ where: { id: { in: expired.map((row) => row.id) } } }) : { count: 0 };
   const orphans = await removeOrphans();
   if (orphans > 0) logger.info({ jobs: orphans }, 'Upwork jobs no user has any more were removed');

@@ -293,7 +293,7 @@ export async function setMailboxAutoFollow(userId: string, id: string, on: boole
   if (!on) {
     const planned = await prisma.upworkJobUser.findMany({
       where: { userId, autoFollowState: 'waiting' },
-      select: { id: true, mailSent: { where: { kind: { not: 'followup' } }, orderBy: { sentAt: 'desc' }, take: 1, select: { mailboxId: true } } },
+      select: { id: true, mailSent: { where: { kind: 'proposal' }, orderBy: { sentAt: 'desc' }, take: 1, select: { mailboxId: true } } },
     });
     await prisma.upworkJobUser.updateMany({
       where: { id: { in: planned.filter((one) => one.mailSent[0]?.mailboxId === row.id).map((one) => one.id) }, autoFollowState: 'waiting' },

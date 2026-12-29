@@ -260,6 +260,38 @@ describe('Find LinkedIn', () => {
     expect(realCompany('IC')).toBeNull();
   });
 
+  it('"Base info only" tells the AI the job, reviews, place and industry alone; another company it finds stays off the client (2026-12-28)', async () => {
+    const reviews = "Client's recent history\nApp design\nJan 2026 - Feb 2026\nDana was great to work with.\nBilled: $100";
+    const id = await save(user, { clientName: 'Chris', clientCompany: 'Scour Design', clientCity: 'Milpitas', clientIndustry: 'Tech & IT', context: { reviews } });
+    await user.agent.patch(`/api/upwork/jobs/${id}`).send({ notes: 'Maybe Zenofix' }).expect(200);
+    const answer = JSON.stringify({ company: { name: 'Harbor Deals', website: 'harbordeals.com', email: { value: 'info@harbordeals.com', source: 'https://harbordeals.com' } }, people: [person('Dana Reed', 'https://www.linkedin.com/in/dana-reed-1a2b')] });
+    const check = (asked: string, seen: { client: unknown; people: Array<{ name: string }>; contact: unknown }) => {
+      const data = questionData(asked) as { client: object; job: object };
+      expect(Object.keys(data)).toEqual(['task', 'client', 'job']);
+      expect(data.client).toEqual({ city: 'Milpitas', country: 'United States', industry: 'Tech & IT' });
+      expect(data.job).toMatchObject({ client_reviews: expect.stringContaining('Dana was great') });
+      expect(asked).not.toMatch(/Chris|Scour|Zenofix|not_checked|name_check/);
+      expect(seen.client).toMatchObject({ name: 'Chris', company: 'Scour Design' });
+      expect(seen.people.map((one) => one.name)).toContain('Dana Reed');
+      expect(JSON.stringify(seen.contact ?? null)).not.toContain('harbordeals');
+    };
+
+    // In betaU's window.
+    const admin = await upworkUser('ADMIN');
+    const bearer = { Authorization: `Bearer ${(await admin.agent.post('/api/upwork/tokens').send({ userId: user.id }).expect(201)).body.token as string}` };
+    const started = await user.agent.post(`/api/upwork/jobs/${id}/linkedin/find`).send({ ai: 'gemini', base: true }).expect(202);
+    const url = `/api/upwork/ai-tasks/${started.body.task.id}`;
+    const question = (await request().get(url).set(bearer).expect(200)).body.question as string;
+    await request().post(`${url}/answer`).set(bearer).send({ answer }).expect(200);
+    check(question, await view(id));
+
+    // On an API key.
+    await giveKey(user.id);
+    replies.push(answer);
+    const seen = await find(id, { again: true, base: true });
+    check(questions[0]![0]!.text, seen);
+  });
+
   it('asks once more for an answer that is not JSON, then says the search failed', async () => {
     await giveKey(user.id);
     const id = await save(user);

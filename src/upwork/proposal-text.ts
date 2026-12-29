@@ -63,7 +63,7 @@ export const DEFAULT_PROMPTS: Record<ProposalStep, string> = {
     'Search the web for the 5 live products that best match what this job asks to build, the best match first: real, launched apps ' +
     'or websites people use today (not open-source code, demos or tutorials). If the job is a mobile app (iOS and/or Android), pick ' +
     'apps that are live in the stores and give their Google Play and Apple App Store links as well as their website. For each: its ' +
-    'name, what it is and its country, its links, and one short line on why it matches. Only real pages you found: never make up a link.',
+    'name, what it is and its country, and its links. Only real pages you found: never make up a link.',
   // The user's proposal_rule.md, made for romva (2026-12-11): see proposal-rule.ts.
   2: PROPOSAL_RULE,
   3:
@@ -122,6 +122,13 @@ export const DEFAULT_FOLLOWUP_PROMPT =
   'the first email. End with one easy ask (a short call or a reply), a sign-off and the bidder\'s name. Polite and ' +
   'low-pressure: no "just checking in" or "bumping this", no urgency, no discounts. Never invent experience, numbers, ' +
   'clients or links: use only the first email and the job. No subject line, no title, no markdown.';
+
+/** The Reply tab (user, 2026-12-28): a normal reply to a client who wrote back. */
+export const DEFAULT_REPLY_PROMPT =
+  'You help me answer a client who replied to my proposal. A reply is a normal, short email: 30–120 words, plain text, ' +
+  'friendly and to the point, like a person typed it. Greet the client by name when it is known. Answer every question ' +
+  'they asked, then end with one clear next step (a call, a detail you need, or the start) and a sign-off with my name. ' +
+  'Write in the language of the client\'s email. No subject line, no markdown, no filler such as "I hope this email finds you well".';
 
 /** What the AI is given for a follow-up: the prompt, the first email, the job and how long ago it went. */
 export function followUpQuestion(input: {
@@ -343,7 +350,7 @@ function jobBlock(job: ProposalJob): string {
 export const REFERENCE_FORMAT =
   'Search the web for them. Write each product as a numbered item: a line "1. Name — what it is (country)", then one line per link: ' +
   '"Website: <link>", and for a mobile app also "Google Play: <link>" and "Apple App Store: <link>" (leave out a store it is not in), ' +
-  'then a line "Why: …". One item per product, nothing between the items.';
+  'and nothing else: no "Why" line, no reason, no source, no "?utm_…" part in a link. One item per product, nothing between the items.';
 
 /**
  * Step 2's data, the user's template (2026-12-17): the job description after
@@ -618,6 +625,34 @@ function linksOf(lines: string[], labelFrom = 1): ReferenceItem['links'] {
     for (const url of urls) if (!out.some((link) => link.url === url)) out.push({ label: label || 'Link', url });
   });
   return out;
+}
+
+/** "Why: …", "- **Why it matches:** …", "Reason: …": not wanted in step 1's list (2026-12-28). */
+const WHY_LINE = /^[ \t]*(?:[-*•][ \t]*)?[*_]*(?:why|reason)\b[^:\n]{0,40}:/i;
+
+/** A link without the "utm_…" parts an AI adds to it ("?utm_source=openai"). */
+const withoutTracking = (url: string) =>
+  url.replace(/([?&])(?:utm_\w+=[^&#]*(?:&|(?=#|$)))+/gi, '$1').replace(/[?&](?=#|$)/, '');
+
+/**
+ * Step 1's list as the AI wrote it, with only what the user wants (2026-12-28):
+ * each product's name and its website or app links. The "Why" lines go (their
+ * link is the website again); one that holds the product's only link becomes its
+ * "Website:" line.
+ */
+export function referenceText(text: string): string {
+  const out: string[] = [];
+  let linked = false;
+  for (const line of text.replace(/\r\n?/g, '\n').replace(URL, withoutTracking).split('\n')) {
+    if (ITEM_START.test(line)) linked = false;
+    const url = line.match(URL)?.[0];
+    if (WHY_LINE.test(line)) {
+      if (!url || linked) continue;
+      out.push(`Website: ${cleanUrl(url)}`);
+    } else out.push(line);
+    if (url) linked = true;
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** A line that names a work (a heading, "**Acme Builders**"): no link, not a field ("Description: …"), short. */

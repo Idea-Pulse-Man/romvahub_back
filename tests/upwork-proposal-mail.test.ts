@@ -57,6 +57,16 @@ describe('HTML styles and the US cold-email footer', () => {
     expect(emailText(on)).toMatch(/click this link and I won't email you again: mailto:alex@example\.com\?subject=Unsubscribe&body=/);
   });
 
+  it('the job’s WhatsApp number (2026-12-29): under the address, and before the signature’s own', () => {
+    const own = { ...PARTS, address: '1 Main St', whatsapp: '+63 900 111 2222' };
+    const link = '<a href="https://wa.me/639001112222"';
+    expect(withFooter('<html><body></body></html>', own)).toContain(`1 Main St<br>WhatsApp ${link}`);
+    expect(emailText(own)).toContain('1 Main St\nWhatsApp +63 900 111 2222\n');
+    const signature = cleanSignature({ bidder: 'Alex Smith', whatsapp: '+48 600 100 200' });
+    expect(withFooter('<html><body></body></html>', { ...own, signature })).toContain(link);
+    expect(withFooter('<html><body></body></html>', { ...own, whatsapp: '', signature })).toContain('wa.me/48600100200');
+  });
+
   it('a bidder with a signature (2026-12-23): role, phones, website and banner in place of the name and address lines', () => {
     const signature = cleanSignature({ bidder: 'Alex Smith', title: 'Director', address: 'Level 3\nPO Box 1', phone: '+48 (0) 22 100', whatsapp: '+48 600 100 200', website: 'smithlabs.example', banner: 'https://a.example/b.png' });
     const signed = { ...PARTS, signature };

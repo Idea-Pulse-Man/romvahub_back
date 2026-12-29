@@ -10,7 +10,7 @@ import { BadRequestError, NotFoundError } from '../http/errors.js';
 import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type Turn } from '../ai/web-search/index.js';
-import { onRouteKeys, routeFor, type Route, type RouteInput } from './methods.js';
+import { METHOD_NAMES, onRouteKeys, routeFor, type Route, type RouteInput } from './methods.js';
 import { problemOfAiError, reportProblem, reportWorks } from './problems.js';
 import { AGAIN_QUESTION, htmlDesigns, htmlResult, proposalResult } from './proposal-text.js';
 import { afterUse } from './service-keys.js';
@@ -20,6 +20,8 @@ export type MailAiPurpose = (typeof MAIL_AI_PURPOSES)[number];
 
 /** A betaU task with no job is a mail AI run; it is asked like the HTML email (step 5). */
 export const MAIL_AI_STEP = 5;
+/** The Reply tab's runs, asked on their own method, "Reply chat" (2026-12-28). */
+export const REPLY_CHAT_STEP = 7;
 
 /** The answer's result for its purpose ('' or null: nothing usable). */
 export function mailAiResult(purpose: string, answer: string): string | null {
@@ -92,9 +94,10 @@ export async function startMailAi(
   purpose: MailAiPurpose,
   question: string,
   given: RouteInput = {},
+  method: 'proposalHtml' | 'replyChat' = 'proposalHtml',
 ): Promise<MailAiView & { done: Promise<void> }> {
-  const route = await routeFor(userId, 'proposalHtml', { site: given.site, via: given.via, keyId: given.keyId });
-  if (!route) throw new BadRequestError('No AI is set for "Proposal · HTML email" on My profile → AI per method.');
+  const route = await routeFor(userId, method, { site: given.site, via: given.via, keyId: given.keyId });
+  if (!route) throw new BadRequestError(`No AI is set for "${METHOD_NAMES[method]}" on My profile → AI per method.`);
   if (route.via === 'api' && !route.key) throw new BadRequestError(`No ${AI_NAMES[route.site]} API key to use. Save one on My profile → Keys, or use the window.`);
   const id = randomUUID();
   const row = await prisma.upworkMailAi.create({
@@ -102,7 +105,7 @@ export async function startMailAi(
   });
   if (route.via === 'tab') {
     await prisma.upworkAiTask.create({
-      data: { id, userId, jobId: null, kind: 'proposal', step: MAIL_AI_STEP, site: route.site, level: route.level, auto: false, question },
+      data: { id, userId, jobId: null, kind: 'proposal', step: method === 'replyChat' ? REPLY_CHAT_STEP : MAIL_AI_STEP, site: route.site, level: route.level, auto: false, question },
     });
     return { ...viewOf(row), done: Promise.resolve() };
   }
@@ -140,10 +143,12 @@ async function runOnKey(userId: string, row: Row, route: Route & { key: NonNulla
 }
 
 async function end(id: string, outcome: { result: string; model: string | null } | { failed: string }): Promise<void> {
-  await prisma.upworkMailAi.updateMany({
+  const { count } = await prisma.upworkMailAi.updateMany({
     where: { id, status: { in: ['waiting', 'working'] } },
     data: 'failed' in outcome ? { status: 'failed', message: outcome.failed } : { status: 'done', result: outcome.result, model: outcome.model, message: null },
   });
+  // An answer of a job's Reply tab is kept in its chat (this row goes after 7 days).
+  if (count) await (await import('./reply-chat.js')).replyRunEnded(id, 'failed' in outcome ? { failed: outcome.failed } : { result: outcome.result });
 }
 
 // ------------------------------------------------------------------ betaU's window (ai-tasks.ts)

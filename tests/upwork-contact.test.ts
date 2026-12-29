@@ -6,6 +6,7 @@ import type { Prisma } from '../src/generated/prisma/client.js';
 import { providers } from '../src/ai/web-search/index.js';
 import { EMPTY_CONTACT, companyByDomain, companyInTitle, goodEmail, goodPhone, isSharedHost, linkedinUrl, linkText, ownWebsite, plainSentence, readPage, realCompany, splitTitle, withoutFamous } from '../src/upwork/contact-text.js';
 import { addPeople, peopleOf } from '../src/upwork/people.js';
+import { posterPerson } from '../src/upwork/linkedin.service.js';
 import { parseLinkedinAnswer } from '../src/upwork/questions.js';
 import { icypeasWait, markdownToHtml, prospeoPace, signalhireWait, web } from '../src/upwork/contact-sources.js';
 import { signalhireAddress } from '../src/upwork/signalhire-callback.js';
@@ -384,6 +385,31 @@ describe('Find contact info', () => {
     // Found under the old name again: still that card.
     const again = peopleOf([...merged, poster('x', 'Mike')]);
     expect(again.map((p) => p.name)).toEqual(['Xin Wang']);
+  });
+
+  it('a last name alone or mistyped on the job page is the full name’s card (12-29: "Cresi", Michael Cresci); near first names are not', async () => {
+    const none = { status: 'none', message: null, at: null, by: null, info: null };
+    const card = (cid: string, name: string, extra = {}) => ({ id: cid, name, role: 'poster', match: 'strong', reason: 'r', foundBy: 'Job page', addedAt: new Date().toISOString(), contact: none, ...extra });
+    const michael = card('m', 'Michael Cresci', { linkedin: 'https://www.linkedin.com/in/michaelcresci', title: 'President' });
+    const namesOf = (...cards: unknown[]) => peopleOf(structuredClone(cards)).map((p) => p.name);
+    for (const word of ['Cresi', 'Cresci', 'Micheal']) {
+      expect(namesOf(michael, card('c', word))).toEqual(['Michael Cresci']);
+      expect(namesOf(card('c', word), michael)).toEqual(['Michael Cresci']);
+    }
+    expect(namesOf(card('a', 'Maria Lopez'), card('b', 'Marina'))).toHaveLength(2);
+    expect(namesOf(card('a', 'Kevin Martin'), card('b', 'Martin'), card('c', 'Martin Smith'))).toHaveLength(2);
+    expect(namesOf(michael, card('c', 'Cresi', { linkedin: 'https://www.linkedin.com/in/ana-cresi' }))).toHaveLength(2);
+    expect(namesOf(card('a', 'Martin'), card('b', 'Luis Marin', { role: 'ceo' }))).toHaveLength(2);
+    expect(namesOf(card('a', 'Marin'), card('b', 'Luis Marin', { role: 'ceo' }))).toEqual(['Luis Marin']);
+    // An unsure full name stays unsure in both orders.
+    const maybe = { ...michael, match: 'possible' };
+    for (const cards of [[maybe, card('c', 'Cresi')], [card('c', 'Cresi'), maybe]]) expect(peopleOf(structuredClone(cards))).toMatchObject([{ name: 'Michael Cresci', match: 'possible' }]);
+
+    const id = await addJob({ clientName: 'Michael', clientNames: ['Michael', 'Cresi'] });
+    const jobId = await jobOf(id);
+    await prisma.upworkJob.update({ where: { id: jobId }, data: { people: [michael, card('c', 'Cresi')] as Prisma.InputJsonValue } });
+    expect(await posterPerson(jobId, 'Cresi')).toBe('m');
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body).toMatchObject({ client: { names: ['Michael'] } });
   });
 
   it('Icypeas with only a LinkedIn: reads it, then asks for the email at the employer’s website it names', async () => {

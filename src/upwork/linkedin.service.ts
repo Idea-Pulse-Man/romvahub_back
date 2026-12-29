@@ -38,15 +38,17 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { AI_KEY_SERVICE, AI_NAMES, AiError, AiKeyError, askWithWebSearch, type AiSite, type SearchLevel } from '../ai/web-search/index.js';
 import { clientKey } from './client-key.js';
 import { factsOf, lookupOf, resolveLookup, savedContact, searchEnded, uncheckedOf, type Started } from './contact.service.js';
-import { clientNames, EMPTY_CONTACT, isRemoved, realCompany, squash, squashCompany, withAll, type UpworkContact } from './contact-text.js';
+import { clientNames, domainOf, EMPTY_CONTACT, isRemoved, realCompany, squash, squashCompany, withAll, type UpworkContact } from './contact-text.js';
 import { readWebsite } from './contact-sources.js';
-import { mergeCards, addPeople, byText, isRunning, jobWritten, peopleJson, peopleOf, sameProfile, samePerson, searchView, withJobLock, type SearchStatus } from './people.js';
-import { isRestricted, newValues, recordSearch, type Values } from './activity.js';
+import { mergeCards, addPeople, byText, isRunning, jobWritten, knownAs, peopleJson, peopleOf, sameProfile, samePerson, searchView, withJobLock, type SearchStatus, type UpworkPerson } from './people.js';
+import { isRestricted, newValues, recordSearch, viaOfBy, type Values } from './activity.js';
+import { notePeopleEnd } from './work-log.js';
 import { FOUND_BEFORE, NOBODY_BEFORE, clientOfInput, clientRetyped, fillFromClient, findClient, sameAccount } from './clients.js';
 import { problemOfAiError, problemOfReason, reportProblem, reportWorks } from './problems.js';
 import {
   FIX_QUESTION,
   hasAnything,
+  baseFacts,
   linkedinQuestion,
   parseLinkedinAnswer,
   retryQuestion,
@@ -88,13 +90,14 @@ export async function claimLinkedin(jobId: string, by: string): Promise<Linkedin
   return count === 1 ? { jobId, at: at.toISOString() } : null;
 }
 
-/** Ends Find LinkedIn, when it is still this search's turn. */
-export async function endLinkedin(target: LinkedinTarget, outcome: { status: SearchStatus; message: string | null; by: string }) {
+/** Ends Find LinkedIn, when it is still this search's turn. `userId`: whose failed search it was, for their work log. */
+export async function endLinkedin(target: LinkedinTarget, outcome: { status: SearchStatus; message: string | null; by: string }, userId: string | null = null) {
   const { count } = await prisma.upworkJob.updateMany({
     where: { id: target.jobId, linkedinStatus: 'finding', linkedinAt: new Date(target.at) },
     data: { linkedinStatus: outcome.status, linkedinMessage: outcome.message, linkedinBy: outcome.by, linkedinAt: new Date() },
   });
   if (count === 1) await jobWritten(target.jobId);
+  if (count === 1 && userId) await notePeopleEnd(userId, target.jobId, { ...outcome, startedAt: target.at });
   return count === 1;
 }
 
@@ -153,6 +156,21 @@ function clientOnto(contact: UpworkContact | null, answer: PeopleAnswer, foundBy
   return next;
 }
 
+/**
+ * "Base info only" (2026-12-28): the AI was not told the company the job shows. When it found another one, its people
+ * stay as suggestions (each with their own company), but that company's website, email and phone do not go under this one.
+ */
+function withoutOtherCompany(answer: PeopleAnswer, known: { company: string | null; domain: string | null }): PeopleAnswer {
+  const { client } = answer;
+  if (!known.company && !known.domain) return answer;
+  if (client.company && known.company && squashCompany(client.company) === squashCompany(known.company)) return answer;
+  if (client.website && known.domain && domainOf(client.website) === known.domain) return answer;
+  return {
+    ...answer,
+    client: { ...client, company: null, website: null, companyLinkedin: null, companyEmail: null, companyPhone: null, companyEmails: [], companyPhones: [] },
+  };
+}
+
 /** The people and the client an AI found, added to the job's (under its lock). Returns where it stands. */
 export async function applyPeople(
   target: LinkedinTarget,
@@ -160,13 +178,16 @@ export async function applyPeople(
   site: AiSite,
   by: string,
   userId: string | null = null,
+  { base = false } = {},
 ): Promise<SearchStatus> {
   if (!answer) {
     const ended = await endLinkedin(target, { status: 'failed', message: `${AI_NAMES[site]}’s answer was not the JSON asked for. Try again.`, by });
-    if (ended && userId) await recordSearch({ userId, kind: 'people', service: site, services: [site], jobId: target.jobId, status: 'failed' });
+    if (ended && userId) await recordSearch({ userId, kind: 'people', service: site, services: [site], jobId: target.jobId, status: 'failed', via: viaOfBy(by), message: 'The answer was not the JSON asked for.', startedAt: target.at });
     return 'failed';
   }
   const found = answer.people;
+  /** What goes on the job of who the client is. */
+  let used = answer;
   // What this search brought (the activity log, and what a restricted user sees: `activity.ts`).
   let brought: { people: string[]; values: Values } | null = null;
   const status = await withJobLock(target.jobId, async (tx, job): Promise<SearchStatus | null> => {
@@ -175,10 +196,11 @@ export async function applyPeople(
     // job shows only: a website an AI found before is not the client's word (2026-12-16).
     const right = rightCompany(job, answer);
     const { domain, company } = resolveLookup({ ...lookupOf(job), found: null, ...(right ? { company: right } : {}) });
+    if (base) used = withoutOtherCompany(answer, { company, domain });
     // An email at another company's domain than the person's or the job's is one of their more emails (2026-12-16).
     const people = addPeople(peopleOf(job.people), found, AI_NAMES[site], { guess: !domain && !company, at: { companies: [company], domains: [domain] } });
     const status: SearchStatus = people.length > 0 ? 'found' : 'not_found';
-    const contact = job.contactStatus === 'finding' ? null : clientOnto(savedContact(job.contact), answer, AI_NAMES[site], right ? job.clientCompany : null);
+    const contact = job.contactStatus === 'finding' ? null : clientOnto(savedContact(job.contact), used, AI_NAMES[site], right ? job.clientCompany : null);
     // Only what this answer added to the job's contact (not what someone found before).
     const ofClient = newValues(contact, savedContact(job.contact));
     brought = {
@@ -212,12 +234,12 @@ export async function applyPeople(
   if (status === null) return 'failed';
   if (userId && brought) {
     const { people, values } = brought as { people: string[]; values: Values };
-    await recordSearch({ userId, kind: 'people', service: site, services: [site], jobId: target.jobId, status, people, values });
+    await recordSearch({ userId, kind: 'people', service: site, services: [site], jobId: target.jobId, status, people, values, via: viaOfBy(by), startedAt: target.at });
   }
   const job = await prisma.upworkJob.findUnique({ where: { id: target.jobId } });
   if (job) {
     await recordStudy(job, answer, AI_NAMES[site], userId);
-    await fillFromAnswer(job, answer);
+    await fillFromAnswer(job, used);
   }
   return status;
 }
@@ -300,7 +322,8 @@ function posterProfile(job: PosterJob, name: string): FoundProfile {
 /** The id of the job's person `name` (one of the client's people), added when not there yet (removed by hand, say). */
 export async function posterPerson(jobId: string, name: string): Promise<string> {
   return withJobLock(jobId, async (tx, job) => {
-    const same = (person: { name: string }) => samePerson(person.name, name);
+    // Under a name of a card merged into theirs too ("Cresi" on Michael Cresci's).
+    const same = (person: UpworkPerson) => samePerson(person.name, name) || knownAs(person, name);
     const before = peopleOf(job.people);
     const there = before.find(same);
     if (there) return there.id;
@@ -431,6 +454,8 @@ export interface StartLinkedinInput {
   via?: 'api' | 'tab' | null;
   /** Search again, though people were found for another job of this client. */
   again?: boolean;
+  /** "Base info only" ticked: the job, the reviews, the place and the industry; no name, company or website (`baseFacts`). */
+  base?: boolean;
   /** The key to use this one time (`keys/key-access.ts`); left out: the user's choice. */
   keyId?: string | null;
   /** `light`: the quick find. Left out: `deep` (a search started on romva). */
@@ -489,7 +514,8 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
   const job = await prisma.upworkJob.findUniqueOrThrow({ where: { id: jobId } });
   // Find people clicked by the user: their own notes on the job go with it (what they found by hand).
   const notes = level === 'light' || input.auto ? null : ((await prisma.upworkJobUser.findFirst({ where: { userId, jobId }, select: { notes: true } }))?.notes ?? null);
-  const facts = { ...factsOf(job, input.context ?? null), notes, fresh: level !== 'light' && !input.auto };
+  const known = factsOf(job, input.context ?? null);
+  const facts = input.base ? baseFacts(known) : { ...known, notes, fresh: level !== 'light' && !input.auto };
   const via = route.via;
 
   if (!hasAnything(facts)) {
@@ -510,7 +536,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
 
   if (via === 'tab') {
     const { startTabSearch } = await import('./ai-tasks.js');
-    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null, level, auto: input.auto === true, context: input.context ?? null, notes });
+    return startTabSearch(userId, jobId, { kind: 'linkedin', site: ai, personId: null, level, auto: input.auto === true, context: input.context ?? null, notes, base: input.base });
   }
 
   const target = await claimLinkedin(jobId, byText(ai, 'api'));
@@ -518,12 +544,12 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
   const question = linkedinQuestion(facts);
   const done = (async () => {
     if (!withKey(route)) {
-      await endLinkedin(target, { status: 'failed', message: `No ${AI_NAMES[ai]} API key on My profile.`, by: byText(ai, 'key') });
+      await endLinkedin(target, { status: 'failed', message: `No ${AI_NAMES[ai]} API key on My profile.`, by: byText(ai, 'key') }, userId);
       return;
     }
     try {
       const { found } = await askApi(userId, route, question);
-      const status = await applyPeople(target, found, ai, byText(ai, 'api'), userId);
+      const status = await applyPeople(target, found, ai, byText(ai, 'api'), userId, { base: input.base });
       if (!input.auto) await searchEnded(userId, jobId, 'linkedin', status);
     } catch (error) {
       // The key that failed last (`onRouteKeys` noted it).
@@ -532,7 +558,7 @@ export async function startLinkedin(userId: string, jobId: string, input: StartL
       if (problem) await reportProblem(userId, problem, ai);
       if (!keyFailed && !(error instanceof AiError)) logger.error({ err: error, jobId }, 'Find people failed');
       const message = error instanceof AiKeyError || error instanceof AiError ? error.message : 'The search failed. Try again.';
-      await endLinkedin(target, { status: 'failed', message, by: byText(ai, keyFailed ? 'key' : 'api') });
+      await endLinkedin(target, { status: 'failed', message, by: byText(ai, keyFailed ? 'key' : 'api') }, userId);
     }
   })().catch((error: unknown) => logger.error({ err: error, jobId }, 'Find people could not be saved'));
   return { task: null, done };
@@ -770,7 +796,7 @@ async function fromBetaU(userId: string, jobId: string, given: NonNullable<Saved
     // Signed out, a "verify you are human" check, or a limit: the user's Telegram (once until it works again).
     const problem = api ? null : problemOfReason(reason);
     if (problem === 'signout' || problem === 'verify human' || problem === 'limited') await reportProblem(userId, problem, site);
-    await endLinkedin(target, { status: 'failed', message: reason, by });
+    await endLinkedin(target, { status: 'failed', message: reason, by }, userId);
     return;
   }
   await applyPeople(target, parseLinkedinAnswer(given.answer), site, by, userId);

@@ -119,7 +119,7 @@ import { onRouteKeys, routeFor, type Route } from './methods.js';
 import { keyFailedOver, keysToTry, type ResolvedKey } from '../keys/key-access.js';
 import { isAiSite, upworkChoices, type SearchService } from './upwork-settings.js';
 import type { SaveContactInput } from './upwork.schemas.js';
-import { emptyOwn, isRestricted, mergeContact, newValues, ownFinds, recordSearch, seenContact, serviceOfBy, valuesOf } from './activity.js';
+import { emptyOwn, isRestricted, mergeContact, newValues, ownFinds, recordSearch, seenContact, serviceOfBy, valuesOf, viaOfBy } from './activity.js';
 
 /** The same client's contact, found for another job, is used again for this long. */
 const REUSE_MS = 90 * 86_400_000;
@@ -1802,7 +1802,7 @@ export async function startingContact(userId: string | null | undefined, jobId: 
 }
 
 /** A search ended: noted for the admin's Activity page, with what it brought. */
-async function noteContactSearch(target: Target, outcome: { status: SearchStatus; by: string; contact?: UpworkContact | null; found?: FoundDetails | null; services?: string[] }) {
+async function noteContactSearch(target: Target, outcome: { status: SearchStatus; message: string | null; by: string; contact?: UpworkContact | null; found?: FoundDetails | null; services?: string[] }) {
   if (!target.userId) return;
   const values = newValues(outcome.contact ?? null, target.seen ?? null);
   const linkedin = outcome.found?.linkedin;
@@ -1817,6 +1817,9 @@ async function noteContactSearch(target: Target, outcome: { status: SearchStatus
     personId: target.personId,
     status: outcome.status,
     values,
+    via: viaOfBy(outcome.by),
+    message: outcome.message,
+    startedAt: target.at,
   });
 }
 
@@ -2425,6 +2428,9 @@ export async function endCard(
       cardId,
       status: outcome.status,
       values: newValues(c ?? null, savedContact(card.contact)),
+      via: viaOfBy(outcome.by),
+      message: outcome.message,
+      startedAt: card.contactAt,
     });
   }
   return count === 1;
@@ -2666,7 +2672,8 @@ export async function savePersonContact(
     // A restricted user's typing is added to what the others see, never over it.
     const contact = restricted ? mergeContact(person.contact.info, typed) : typed;
     person.contact = empty
-      ? { ...NO_CONTACT }
+      // Emptied by hand: not filled again from the client's other jobs (`client-share.ts`).
+      ? { ...NO_CONTACT, at: new Date().toISOString(), by: 'manual' }
       : { status: reachable(contact) ? 'found' : 'not_found', message: null, at: new Date().toISOString(), by: 'manual', info: contact };
     if (input.title) person.title = input.title;
     // Typed in by hand: the user knows who it is.

@@ -7,6 +7,7 @@ import { validate, type ValidatedRequest } from '../http/validate.js';
 import { getAutoMakeStatus } from '../local/auto-make-state.js';
 import { makingNow, resumeSaveDir } from '../local/chatgpt-resume.js';
 import { prisma } from '../prisma.js';
+import { shown } from '../notifications/notifications.service.js';
 
 /**
  * GET /api/sync?profileId=… — everything an open page checks for, in one request:
@@ -35,9 +36,9 @@ syncRouter.get('/', validate({ query: SyncQuerySchema }), async (req, res) => {
   const [bidsVersion, unreadCount, latest, autoMake] = await Promise.all([
     // An admin with no Profile chosen has no list on screen to refresh.
     isAdmin(actor) && !profileId ? Promise.resolve(null) : bidsService.bidsVersion(actor, { profileId }),
-    prisma.notification.count({ where: { recipientId: userId, readAt: null } }),
+    prisma.notification.count({ where: { recipientId: userId, readAt: null, ...shown } }),
     prisma.notification.findFirst({
-      where: { recipientId: userId },
+      where: { recipientId: userId, ...shown },
       orderBy: { createdAt: 'desc' },
       select: { createdAt: true },
     }),

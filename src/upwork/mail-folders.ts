@@ -19,9 +19,9 @@ import { logger } from '../logger.js';
 import { prisma } from '../prisma.js';
 import type { RouteInput } from './methods.js';
 import { startMailAi, type MailAiView } from './mail-ai.js';
-import { imapHostOf, type ImapLogin } from './mail-imap.js';
+import { imapHostOf, wordsOfSource, type ImapLogin, type ImapPlace } from './mail-imap.js';
 import { replyOf, type ReplyTo } from './mail-inbox.js';
-import { emailedBy, fromMailSystem } from './mail-replies.js';
+import { bouncedAddresses, emailedBy, fromMailSystem, isDeliveryNotice, isUndelivered } from './mail-replies.js';
 import { escapeHtml, letterHtml } from './mail-styles.js';
 import { savedContact } from './contact.service.js';
 import { seenByUser } from './person-cards.js';
@@ -766,15 +766,16 @@ export async function actOn(userId: string, id: string, input: { folder: FolderK
   );
 }
 
-/** How far back `trashNotFound` looks. */
-const NOT_FOUND_DAYS = 120;
+/** Emails `trashNotFound` lists or moves in one command, and opens at most a run (those whose subject does not tell). */
+const NOTICE_BATCH = 200;
+const NOTICE_OPEN = 300;
 
 /**
- * "Address not found" emails go from the Inbox to Trash by themselves (user, 2026-12-28), but only those romva marked
- * an address for (mail-replies.ts): any other one, and one whose mark the user took off, stays. Trash, not for good:
- * it can be looked at or restored there.
+ * "Your email did not arrive" emails go from the Inbox to Trash by themselves (user, 2026-12-28): all of them,
+ * however old, whatever the reason ("address not found", "Message blocked", mailbox full, a delay) and whoever it went to. Trash, not
+ * for good. Only emails the reader has read (`upTo`), so none goes before its address is marked.
  */
-export async function trashNotFound(userId: string, id: string): Promise<number> {
+export async function trashNotFound(userId: string, id: string, upTo: ImapPlace): Promise<number> {
   return withBox(
     userId,
     id,
@@ -785,26 +786,36 @@ export async function trashNotFound(userId: string, id: string): Promise<number>
         select: { key: true },
         take: 2000,
       });
-      if (!marks.length) return 0;
+      const emailed = await emailedBy(userId);
       const keys = new Set(marks.map((mark) => mark.key));
       const inbox = (await pathOf(conn, 'inbox'))!;
       const trash = (await pathOf(conn, 'trash', true))!;
       return inFolder(conn, inbox, async ({ exists, validity }) => {
-        if (!exists) return 0;
+        if (!exists || upTo.uid == null || upTo.validity !== validity) return 0;
         const senders = ['mailer-daemon', 'mailer_daemon', 'maildaemon', 'mail-daemon', 'postmaster', 'microsoftexchange', 'bounce', 'mail-delivery', 'maildelivery', 'mail delivery'];
-        const found = await conn.client.search({ since: new Date(Date.now() - NOT_FOUND_DAYS * 24 * 60 * MINUTE), or: senders.map((from) => ({ from })) }, { uid: true });
+        const found = await conn.client.search({ or: senders.map((from) => ({ from })) }, { uid: true });
         if (!found) throw new Error('the mail server refused this search');
-        const uids = [...found].sort((a, b) => b - a).slice(0, 500);
-        if (!uids.length) return 0;
-        const gone = (await conn.client.fetchAll(uids, { uid: true, envelope: true }, { uid: true }))
-          .filter((mail) => {
+        const uids = found.filter((uid) => uid <= upTo.uid!).sort((a, b) => b - a);
+        const heads = [];
+        for (let n = 0; n < uids.length; n += NOTICE_BATCH) heads.push(...(await conn.client.fetchAll(uids.slice(n, n + NOTICE_BATCH), { uid: true, envelope: true }, { uid: true })));
+        const reports = heads
+          .map((mail) => {
             const from = mail.envelope?.from?.[0];
             // The key mail-imap.ts gave it.
             const key = (mail.envelope?.messageId?.trim() || `imap:${id}:${validity}:${mail.uid}`).slice(0, 500);
-            return fromMailSystem(from?.address ?? '', from?.name || null) && keys.has(key);
+            return { uid: mail.uid, key, fromEmail: (from?.address ?? '').toLowerCase(), fromName: from?.name || null, subject: mail.envelope?.subject ?? '' };
           })
-          .map((mail) => mail.uid);
-        await moveTo(conn, gone, trash);
+          .filter((mail) => fromMailSystem(mail.fromEmail, mail.fromName));
+        // Marked, or its subject says it ("Delivery Status Notification (Failure)").
+        const known = (mail: (typeof reports)[number]) => keys.has(mail.key) || isDeliveryNotice({ ...mail, snippet: '' });
+        const gone = reports.filter(known).map((mail) => mail.uid);
+        // The others: their words say whether they are about an email that did not arrive.
+        for (const mail of reports.filter((one) => !known(one)).sort((a, b) => b.uid - a.uid).slice(0, NOTICE_OPEN)) {
+          const body = await conn.client.fetchOne(String(mail.uid), { source: { maxLength: 64_000 } }, { uid: true });
+          const item = { ...mail, mailbox: box.address, snippet: body && body.source ? await wordsOfSource(body.source) : '', at: null };
+          if (isDeliveryNotice(item) || (isUndelivered(item) && bouncedAddresses(item, emailed).length)) gone.push(mail.uid);
+        }
+        for (let n = 0; n < gone.length; n += NOTICE_BATCH) await moveTo(conn, gone.slice(n, n + NOTICE_BATCH), trash);
         return gone.length;
       });
     },
@@ -835,7 +846,7 @@ const attachmentOf = (file: Attachment): MailAttachment => ({
   ...(file.cid ? { cid: file.cid } : {}),
 });
 
-const plainHtml = (text: string, below = '') => `<div style="font-family:Arial,sans-serif;font-size:14px;color:#222;">${letterHtml(text)}${below}</div>`;
+export const plainHtml = (text: string, below = '') => `<div style="font-family:Arial,sans-serif;font-size:14px;color:#222;">${letterHtml(text)}${below}</div>`;
 
 /** The addresses typed, checked; one on "No more emails" stops it unless the user said to send anyway. */
 async function recipients(userId: string, to: string[], anyway: boolean): Promise<string[]> {

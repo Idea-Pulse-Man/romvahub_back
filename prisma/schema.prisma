@@ -206,6 +206,8 @@ model User {
   upworkActivity        UpworkActivity[]
   /// The lines of this user's betaU logs, kept 30 days (`upwork/betau-logs.ts`).
   upworkBetauLogs       UpworkBetauLog[]
+  /// The buttons this user clicked on Upwork pages, kept 90 days (`upwork/work-log.ts`).
+  upworkWorkLog         UpworkWorkLog[]
 
   @@map("users")
 }
@@ -296,7 +298,8 @@ model UpworkMailSent {
   /// Inbox first (PLAN.md §6): the proposal went as a plain letter while the job has a designed email; the
   /// follow-up carries the designed one.
   heldDesign    Boolean        @default(false)
-  /// `proposal` (Apply), `followup` (Follow up, 2026-12-20) or `reply` (a Reply or a draft sent on Upwork → Mail, §12: no job).
+  /// `proposal` (Apply), `followup` (Follow up, 2026-12-20) or `reply` (sent on Upwork → Mail, §12: no job; or on a
+  /// job's Reply tab, 2026-12-28).
   kind          String         @default("proposal")
   /// Who bid, as the email went out (2026-12-20): a follow-up goes out as the same bidder, from the same mailbox.
   bidderName    String?
@@ -824,6 +827,9 @@ model UpworkJobUser {
   proposalBidderAddress String?
   /// The bidder's hourly rate (2026-12-21, Run all's pop-up), as typed ("$35/hr"): step 2 writes it in the proposal.
   proposalBidderRate    String?
+  /// The bidder's WhatsApp number (2026-12-29, Run all's pop-up): the email footer shows it. Null: never set here;
+  /// empty: taken out for this job.
+  proposalBidderWhatsapp String?
   /// The emails Apply sends to, picked on its ▾ (2026-12-19; a list; null: romva's pick, the right person's emails).
   proposalMailTo        Json?
   /// "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends (null: none).
@@ -859,6 +865,8 @@ model UpworkJobUser {
   /// Its emails betaU sends (or sent) from the mail signed in in the browser (phase 3).
   mailTasks             UpworkMailTask[]
   mailQueue             UpworkMailQueue[]
+  /// The Reply tab's chat (2026-12-28).
+  replyMessages         UpworkReplyMessage[]
 
   /// When this user saved it.
   createdAt DateTime @default(now())
@@ -870,6 +878,41 @@ model UpworkJobUser {
   @@index([deletedAt])
   @@index([jobId])
   @@map("upwork_job_users")
+}
+
+/// The Reply tab's chat of a job (2026-12-28): the client's emails (read from the inbox, or pasted), the user's
+/// prompts, the AI's answers, and the replies sent.
+model UpworkReplyMessage {
+  id        String        @id @default(uuid()) @db.Uuid
+  jobUserId String        @db.Uuid
+  jobUser   UpworkJobUser @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  /// client | me | ai | sent
+  role      String
+  text      String        @default("")
+  /// done | working (the AI writes, or the email is going out) | failed
+  status    String        @default("done")
+  /// Why it failed.
+  note      String?
+  /// `ai`: an answer to the user, not a reply to send.
+  aside     Boolean       @default(false)
+  /// `ai`: its run (`upwork_mail_ai`). `sent`: the browser's email (`upwork_mail_tasks`).
+  runId     String?       @db.Uuid
+  /// `client`: the email it was read from (once each).
+  key       String?
+  /// `client`: who wrote, the mailbox it came to, its subject. `sent`: from which mailbox, to whom.
+  fromName  String?
+  fromEmail String?
+  mailbox   String?
+  subject   String?
+  site      String?
+  at        DateTime      @default(now())
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@unique([jobUserId, key])
+  @@index([jobUserId, createdAt])
+  @@index([runId])
+  @@map("upwork_reply_messages")
 }
 
 /// A question for an AI in the user's own browser (betaU opens it in a new
@@ -1006,12 +1049,46 @@ model UpworkActivity {
   linkedins String[] @default([])
   /// kind credits: how many.
   credits   Float?
+  /// For the users' work log (2026-12-29): how it ran (api, tab, key…), what it said, when it started, and when
+  /// the Super Admin last downloaded it there.
+  via          String?
+  message      String?
+  startedAt    DateTime?
+  downloadedAt DateTime?
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
   @@index([userId, jobId])
   @@index([createdAt])
   @@map("upwork_activity")
+}
+
+/// The users' work log (2026-12-29, `upwork/work-log.ts`): which buttons a user clicked on Upwork pages, in what order,
+/// and what each asked romva. What the searches brought is in `upwork_activity`; the Super Admin's file has both, by
+/// user and job. Kept 90 days.
+model UpworkWorkLog {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// click (a button on the page), action (what it asked romva), result (a search that ended with nothing noted in
+  /// `upwork_activity`), or gone (the job as it was when the user's copy was removed for good).
+  kind         String
+  what         String
+  /// The user's copy of the job (the id in the page's address), and the shared job when known. No relations.
+  jobUserId    String?   @db.Uuid
+  jobId        String?   @db.Uuid
+  personId     String?
+  cardId       String?   @db.Uuid
+  detail       Json?
+  at           DateTime
+  /// When the Super Admin last downloaded it. Null: not downloaded yet ("Download new").
+  downloadedAt DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([userId, at])
+  @@index([jobUserId])
+  @@index([createdAt])
+  @@map("upwork_work_log")
 }
 
 /// A line of betaU's own log (betaU 3.1.0+, 2026-12-22), kept 30 days; only the Super Admin downloads them.

@@ -242,7 +242,7 @@ describe('Upwork jobs', () => {
     expect((await bidder.agent.get('/api/upwork/jobs?applied=false').expect(200)).body.total).toBe(2);
   });
 
-  it('keeps a Reply job on the Applied tab, and counts it on the dashboard', async () => {
+  it('keeps a Reply job off the Jobs tab, with its own number, and counts it on the dashboard', async () => {
     const bidder = await upworkUser();
     const saved = await bidder.agent.post('/api/upwork/jobs').send({ jobs: [job('21'), job('22'), job('23')] }).expect(200);
     const [x, y] = saved.body.jobs.map((j: { id: string }) => j.id);
@@ -251,7 +251,7 @@ describe('Upwork jobs', () => {
     expect(replied.body.status).toBe('reply');
 
     const jobsTab = await bidder.agent.get('/api/upwork/jobs?applied=false').expect(200);
-    expect(jobsTab.body).toMatchObject({ total: 1, appliedCount: 2 });
+    expect(jobsTab.body).toMatchObject({ total: 1, appliedCount: 1, replyCount: 1, warmCount: 0 });
     expect((await bidder.agent.get('/api/upwork/jobs?applied=true').expect(200)).body.total).toBe(2);
     const replyOnly = await bidder.agent.get('/api/upwork/jobs?applied=true&status=reply').expect(200);
     expect(replyOnly.body.items.map((j: { id: string }) => j.id)).toEqual([y]);
@@ -265,10 +265,10 @@ describe('Upwork jobs', () => {
     expect((await bidder.agent.patch(`/api/upwork/jobs/${z}`).send({ status: 'flagged' }).expect(200)).body.status).toBe('flagged');
     expect((await bidder.agent.get('/api/upwork/jobs?applied=false&status=flagged').expect(200)).body.total).toBe(1);
 
-    // Warm (12-23): on the Applied tab, with its own filter and count.
+    // Warm (12-23): its own tab and count (12-29).
     await bidder.agent.patch(`/api/upwork/jobs/${y}`).send({ status: 'warm' }).expect(200);
     const warm = await bidder.agent.get('/api/upwork/jobs?applied=true&status=warm').expect(200);
-    expect(warm.body).toMatchObject({ total: 1, appliedCount: 2 });
+    expect(warm.body).toMatchObject({ total: 1, appliedCount: 1, replyCount: 0, warmCount: 1 });
     expect((await bidder.agent.get('/api/upwork/dashboard').expect(200)).body.statuses).toMatchObject({ reply: 0, warm: 1 });
   });
 

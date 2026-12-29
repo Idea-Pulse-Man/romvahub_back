@@ -28,7 +28,7 @@ import { applyPeople, claimLinkedin, endLinkedin } from './linkedin.service.js';
 import { byText, parseBy, peopleJson, peopleOf, withJobLock, type SearchStatus } from './people.js';
 import { problemOfReason, reportProblem, reportWorks } from './problems.js';
 import { AGAIN_QUESTION } from './proposal-text.js';
-import { contactQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, retryQuestion, type QuickFindContext } from './questions.js';
+import { baseFacts, contactQuestion, isBaseQuestion, linkedinQuestion, parseContactAnswer, parseLinkedinAnswer, retryQuestion, type QuickFindContext } from './questions.js';
 
 const KEEP_DAYS = 7;
 
@@ -45,6 +45,8 @@ export function methodOfTask(task: Pick<TaskRow, 'kind' | 'level' | 'step'>): Me
   if (task.kind === 'proposal' && task.step === 5) return 'proposalHtml';
   // Step 6 is the CV (2026-12-23).
   if (task.kind === 'proposal' && task.step === 6) return 'proposalCv';
+  // Step 7 is a job's Reply tab (2026-12-28).
+  if (task.kind === 'proposal' && task.step === 7) return 'replyChat';
   if (task.kind === 'proposal') return stepMethod((task.step ?? 1) as ProposalStep);
   if (task.kind === 'contact') return 'contactAi';
   return task.level === 'light' ? 'quickFind' : 'findPeople';
@@ -57,7 +59,7 @@ const mailAi = () => import('./mail-ai.js');
 export async function startTabSearch(
   userId: string,
   jobId: string,
-  input: { kind: 'linkedin' | 'contact'; site: AiSite; personId: string | null; level?: SearchLevel; auto?: boolean; context?: QuickFindContext | null; notes?: string | null },
+  input: { kind: 'linkedin' | 'contact'; site: AiSite; personId: string | null; level?: SearchLevel; auto?: boolean; context?: QuickFindContext | null; notes?: string | null; base?: boolean },
 ): Promise<Started> {
   const id = randomUUID();
   const by = byText(input.site, input.auto ? 'queued' : 'tab-wait', id);
@@ -68,7 +70,8 @@ export async function startTabSearch(
     const target = await claimLinkedin(jobId, by);
     if (!target) return { task: null, done: Promise.resolve() };
     at = target.at;
-    question = linkedinQuestion({ ...factsOf(job, input.context ?? null), notes: input.notes ?? null, fresh: input.level !== 'light' && !input.auto });
+    const facts = factsOf(job, input.context ?? null);
+    question = linkedinQuestion(input.base ? baseFacts(facts) : { ...facts, notes: input.notes ?? null, fresh: input.level !== 'light' && !input.auto });
   } else {
     const claimed = await claimContact(jobId, input.personId, by);
     if (!claimed) return { task: null, done: Promise.resolve() };
@@ -189,7 +192,7 @@ async function giveUp(task: TaskRow, message: string) {
   }
   const by = byText(task.site, task.auto ? 'queued' : 'tab-wait', task.id);
   const target = targetOf(task);
-  if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by });
+  if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by }, task.userId);
   else await endContact(target, { status: 'failed', message, by });
   await close(task, 'failed', message);
 }
@@ -232,7 +235,7 @@ export async function answerTask(userId: string, id: string, answer: string): Pr
       await prisma.upworkAiTask.update({ where: { id }, data: { attempt: 2 } });
       return { again: true, question: retryQuestion(task.question) };
     }
-    status = await applyPeople({ jobId: target.jobId, at: target.at }, found, site, by, userId);
+    status = await applyPeople({ jobId: target.jobId, at: target.at }, found, site, by, userId, { base: isBaseQuestion(task.question) });
   } else {
     const details = parseContactAnswer(answer);
     if (!details && task.attempt < 2) {
@@ -318,7 +321,7 @@ export async function failTask(userId: string, id: string, reason: string): Prom
   }
   const by = byText(task.site, task.status === 'waiting' ? (task.auto ? 'queued' : 'tab-wait') : 'tab', task.id);
   const target = targetOf(task);
-  if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by });
+  if (task.kind === 'linkedin') await endLinkedin({ jobId: target.jobId, at: target.at }, { status: 'failed', message, by }, task.userId);
   else await endContact(target, { status: 'failed', message, by });
   await close(task, 'failed', message);
 }

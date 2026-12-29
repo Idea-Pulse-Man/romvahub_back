@@ -43,6 +43,18 @@ describe('bidder profiles', () => {
     await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ name: 'Jhun', country: 'Japan', address: 'Other' }).expect(200);
     expect((await listBidders(user.id))[0]).toMatchObject({ name: 'Jhun', country: 'Philippines', address: '1 Main St' });
 
+    // WhatsApp (2026-12-29): the job's own, kept when left out; another bidder starts without one.
+    const put = async (body: object, status = 200) => (await user.agent.put(`/api/upwork/jobs/${id}/proposal/bidder`).send({ country: null, ...body }).expect(status)).body;
+    expect((await put({ name: 'Jhun' })).bidder.whatsapp).toBeNull();
+    await put({ name: 'Jhun', whatsapp: 'call me' }, 400);
+    expect((await put({ name: 'Jhun', whatsapp: ' +63 999 000 0000 ' })).bidder.whatsapp).toBe('+63 999 000 0000');
+    expect((await put({ name: 'Jhun' })).bidder.whatsapp).toBe('+63 999 000 0000');
+    expect((await put({ name: 'Typed', whatsapp: '+1 555 000 1111' })).bidders[0]).toMatchObject({ name: 'Typed', whatsapp: '+1 555 000 1111' });
+    expect((await put({ name: 'Jhun' })).bidder.whatsapp).toBeNull();
+    expect((await put({ name: 'Typed' })).bidders[0].whatsapp).toBe('+1 555 000 1111');
+    expect((await put({ name: 'Jhun', whatsapp: '' })).bidder.whatsapp).toBe('');
+    expect((await listBidders(user.id))[0]).toMatchObject({ name: 'Jhun', whatsapp: '+63 900 111 2222' });
+
     await user.agent.put('/api/upwork/me/signature').send({ bidder: 'Jhun', title: 'Developer' }).expect(200);
     await save({ ...jhun, oldName: 'Jhun', name: 'Jhun Cruz' });
     expect((await user.agent.get('/api/upwork/me/mail').expect(200)).body.signatures).toMatchObject([{ bidder: 'Jhun Cruz', title: 'Developer' }]);

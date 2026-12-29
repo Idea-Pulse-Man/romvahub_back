@@ -84,6 +84,9 @@ import {
   FollowUpTextSchema,
   FollowUpAiSchema,
   FollowUpSendSchema,
+  ReplyAskSchema,
+  ReplyTextSchema,
+  ReplyMessageParamsSchema,
   DraftSchema,
   DraftParamsSchema,
   DraftAiSchema,
@@ -171,6 +174,7 @@ import * as mailTasks from './upwork-mail-tasks.js';
 import * as betam from './betam.js';
 import * as replies from './mail-replies.js';
 import { setAutoFollow } from './auto-follow.js';
+import * as replyChat from './reply-chat.js';
 import * as mailStyles from './mail-styles.js';
 import * as brands from './mail-brand.js';
 import * as mailImages from './mail-images.js';
@@ -247,6 +251,11 @@ import { requirePage } from '../auth/pages.js';
  *                                 (PLAN.md §17) the emails romva sent, everyone they went to, one person's history
  *   GET    /mail-finders          the addresses never emailed again, who found each, and each service's rates
  *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up off or on (also before the proposal goes)
+ *   GET    /jobs/:id/reply        the Reply tab's chat (2026-12-28)   POST { text?, site?, via?, keyId? } asks the AI
+ *                                 (no text: a normal reply)   DELETE: new chat
+ *   POST   /jobs/:id/reply/client { text } the client's email, pasted
+ *   PUT    /jobs/:id/reply/messages/:messageId { text }   DELETE: that message
+ *   POST   /jobs/:id/reply/send   { text } sends it to the client
  *   POST   /watch                 (betaU) { watching, reason?, byUser? } the watch's heartbeat
  *   POST   /jobs/delete    { ids } moves several to the Trash
  *   POST   /jobs/restore   { ids } puts them back from the Trash
@@ -695,6 +704,42 @@ upworkRouter.post('/jobs/:id/proposal/follow-up/send', validate({ params: Upwork
 upworkRouter.put('/jobs/:id/proposal/auto-follow', validate({ params: UpworkJobIdParamsSchema, body: AutoFollowSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof AutoFollowSchema>, { id: string }>;
   res.json(await setAutoFollow(actor(req), valid.params.id, valid.body.on));
+});
+
+/** The Reply tab's chat (2026-12-28). */
+upworkRouter.get('/jobs/:id/reply', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await replyChat.getReplyChat(actor(req), valid.params.id));
+});
+
+upworkRouter.post('/jobs/:id/reply', validate({ params: UpworkJobIdParamsSchema, body: ReplyAskSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ReplyAskSchema>, { id: string }>;
+  res.json(await replyChat.askReply(actor(req), valid.params.id, valid.body));
+});
+
+upworkRouter.delete('/jobs/:id/reply', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  res.json(await replyChat.clearReplyChat(actor(req), valid.params.id));
+});
+
+upworkRouter.post('/jobs/:id/reply/client', validate({ params: UpworkJobIdParamsSchema, body: ReplyTextSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ReplyTextSchema>, { id: string }>;
+  res.json(await replyChat.addClientText(actor(req), valid.params.id, valid.body.text));
+});
+
+upworkRouter.post('/jobs/:id/reply/send', validate({ params: UpworkJobIdParamsSchema, body: ReplyTextSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ReplyTextSchema>, { id: string }>;
+  res.json(await replyChat.sendReply(actor(req), valid.params.id, valid.body.text));
+});
+
+upworkRouter.put('/jobs/:id/reply/messages/:messageId', validate({ params: ReplyMessageParamsSchema, body: ReplyTextSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ReplyTextSchema>, z.infer<typeof ReplyMessageParamsSchema>>;
+  res.json(await replyChat.editReplyMessage(actor(req), valid.params.id, valid.params.messageId, valid.body.text));
+});
+
+upworkRouter.delete('/jobs/:id/reply/messages/:messageId', validate({ params: ReplyMessageParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof ReplyMessageParamsSchema>>;
+  res.json(await replyChat.removeReplyMessage(actor(req), valid.params.id, valid.params.messageId));
 });
 
 /** PLAN.md §9: what the Inbox said about the people romva emailed (bounced, unsubscribed, replied), newest first. */

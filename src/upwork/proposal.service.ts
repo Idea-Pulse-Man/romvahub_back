@@ -31,6 +31,7 @@ import {
   AGAIN_QUESTION,
   DEFAULT_HTML_PROMPT,
   DEFAULT_PROMPTS,
+  DEFAULT_REPLY_PROMPT,
   DEFAULT_WEBSITE_PROMPT,
   DEFAULT_FOLLOWUP_PROMPT,
   htmlStepResult,
@@ -179,8 +180,9 @@ type StepKey = '1' | '2' | '3' | '4';
 /** The four steps' system prompts, and the HTML email's (the HTML Style tab's AI option, 2026-12-17). */
 /** `website` (PLAN.md §4, 2026-12-19): the AI's website design and free design. */
 /** `followup` (2026-12-20): the follow-up email after the proposal email. */
-type PromptKey = StepKey | 'html' | 'website' | 'followup';
-const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website', 'followup'];
+/** `reply` (2026-12-28): the replies of a job's Reply tab. */
+type PromptKey = StepKey | 'html' | 'website' | 'followup' | 'reply';
+const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website', 'followup', 'reply'];
 const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   '1': DEFAULT_PROMPTS[1],
   '2': DEFAULT_PROMPTS[2],
@@ -189,8 +191,9 @@ const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   html: DEFAULT_HTML_PROMPT,
   website: DEFAULT_WEBSITE_PROMPT,
   followup: DEFAULT_FOLLOWUP_PROMPT,
+  reply: DEFAULT_REPLY_PROMPT,
 };
-const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)', followup: 'Follow-up email (AI)' };
+const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)', followup: 'Follow-up email (AI)', reply: 'Reply to the client (AI)' };
 
 /**
  * Where a step's system prompt comes from (the user's names, 2026-12-17):
@@ -220,7 +223,7 @@ function savedTexts(value: unknown): Partial<Record<PromptKey, string>> {
 
 /** The saved texts of the four steps only (this job's own prompts are steps only). */
 function stepTexts(value: unknown): Partial<Record<StepKey, string>> {
-  const { html: _html, website: _website, followup: _followup, ...steps } = savedTexts(value);
+  const { html: _html, website: _website, followup: _followup, reply: _reply, ...steps } = savedTexts(value);
   return steps;
 }
 
@@ -277,7 +280,7 @@ export function promptsOf(
  * The HTML email's system prompt for a user (the HTML Style tab's AI option). `madeWith`: the text an HTML made
  * before is compared with; while the user's own is `missing`, the default it was made with (it is not out of date).
  */
-export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' = 'html'): Promise<PromptNow & { madeWith: string }> {
+export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' | 'reply' = 'html'): Promise<PromptNow & { madeWith: string }> {
   const [row, admin, page] = await Promise.all([settingsOf(userId), adminDefaults(), seesPage(userId, 'htmlStyle')]);
   const now = promptNow(key, savedTexts(row?.proposalPrompts), admin, ownFirstOf(row?.proposalDefaults ?? false, page));
   return { ...now, madeWith: now.source === 'missing' ? defaultsOf(admin)[key] : now.text };

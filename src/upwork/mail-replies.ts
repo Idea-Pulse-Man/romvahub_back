@@ -9,7 +9,8 @@
  *     other emails (proposal-mail.ts `followUpOf`);
  *   - **unsubscribed** ("please remove me"): every email of that person goes to "No more emails" (user, 2026-12-21:
  *     the whole person, not just the address);
- *   - **replied** (a real answer, not an out-of-office): the job turns Reply and its auto follow-up stops.
+ *   - **replied** (a real answer, not an out-of-office): the job turns Reply, its auto follow-up stops, and the AI
+ *     writes an answer on the job's Reply tab (`reply-chat.ts`, 2026-12-28).
  *
  * Each mark shows next to the email on the job page and the Person cards page. Only an answer rings the bell (user,
  * 2026-12-28: "I need real reply from client or admin send news, only this"), an automatic one as "Auto-reply from …":
@@ -429,13 +430,14 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
       out.replied.push(item.fromEmail);
       if (job) {
         await stopAutoFollow(job.id, `${name ?? item.fromEmail} replied.`);
+        await (await import('./reply-chat.js')).noteClientReply(userId, job.id, item, name);
         await setStatus(job.id, 'REPLY', ['WARM']); // a Warm job stays Warm
       }
       await bell(
         userId,
         `Reply from ${name ?? item.fromName ?? item.fromEmail}`,
         `${item.subject ? `“${item.subject}”: ` : ''}${newPart(item.snippet).slice(0, 300)}`,
-        job ? `/upwork/jobs/${job.id}/proposal` : '/upwork/jobs',
+        job ? `/upwork/jobs/${job.id}/reply` : '/upwork/jobs',
       );
     } catch (error) {
       logger.warn({ err: error, userId, via }, 'An inbox email could not be read');

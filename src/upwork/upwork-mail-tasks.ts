@@ -41,8 +41,10 @@ const SEND_MS = 10 * 60_000;
 /** Tasks are kept this long (their HTML with them), then removed. */
 const KEEP_DAYS = 30;
 
-/** What a sent email was for: the proposal (Apply) or a follow-up (2026-12-20). */
-export type SentKind = 'proposal' | 'followup';
+/** What a sent email was for: the proposal (Apply), a follow-up (2026-12-20) or a reply (the Reply tab, 2026-12-28). */
+export type SentKind = 'proposal' | 'followup' | 'reply';
+
+const sentKind = (value: string): SentKind => (value === 'followup' || value === 'reply' ? value : 'proposal');
 
 export type MailTaskStatus = 'waiting' | 'sending' | 'sent' | 'failed';
 
@@ -135,7 +137,7 @@ export async function expireMailTasks(userId: string, now = Date.now()): Promise
 /** The newest task of a job's proposal (in the last day), for the Proposal tab. */
 export async function latestMailTask(jobUserId: string): Promise<MailTaskView | null> {
   const row = await prisma.upworkMailTask.findFirst({
-    where: { jobUserId, createdAt: { gt: new Date(Date.now() - 86_400_000) } },
+    where: { jobUserId, kind: { not: 'reply' }, createdAt: { gt: new Date(Date.now() - 86_400_000) } },
     orderBy: { createdAt: 'desc' },
   });
   return row ? mailTaskView(row) : null;
@@ -198,7 +200,7 @@ export async function recordSent(
   const kind = sent.kind ?? 'proposal';
   // Who bid (2026-12-20): the proposal's bidder now; a follow-up keeps the bidder of the proposal it follows.
   const first =
-    kind === 'followup'
+    kind !== 'proposal'
       ? await prisma.upworkMailSent.findFirst({ where: { jobUserId: link.id, kind: 'proposal' }, orderBy: { sentAt: 'desc' }, select: { bidderName: true, bidderCountry: true } })
       : null;
   await prisma.upworkMailSent.create({
@@ -216,6 +218,8 @@ export async function recordSent(
       bidderCountry: first ? first.bidderCountry : link.proposalBidderCountry,
     },
   });
+  // A reply (2026-12-28) changes nothing else: the job keeps its status and its next proposal its mailbox.
+  if (kind === 'reply') return;
   // The follow-up went: its text is cleared for the next one.
   if (kind === 'followup') await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalFollowUp: null } });
   // PLAN.md §9: the proposal went, so its auto follow-up is planned and the AI writes its text.
@@ -245,7 +249,7 @@ export async function mailTaskSent(userId: string, id: string): Promise<MailTask
       await prisma.upworkMailbox.updateMany({ where: { id: row.mailboxId }, data: { lastUsedAt: new Date(), lastError: null } });
     }
     if (row.jobUserId) {
-      await recordSent(row.jobUserId, { mailboxId: row.mailboxId, from: row.fromAddress, to: row.toAddress, subject: row.subject, messageId: null, heldDesign: row.heldDesign, kind: row.kind === 'followup' ? 'followup' : 'proposal' });
+      await recordSent(row.jobUserId, { mailboxId: row.mailboxId, from: row.fromAddress, to: row.toAddress, subject: row.subject, messageId: null, heldDesign: row.heldDesign, kind: sentKind(row.kind) });
     }
   }
   return mailTaskView(await ownTask(userId, id));

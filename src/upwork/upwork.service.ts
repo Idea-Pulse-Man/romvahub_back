@@ -335,7 +335,7 @@ const lastSent = { orderBy: { sentAt: 'desc' }, take: 1, select: { sentAt: true 
 
 /** The email going out next: `waiting` goes about `at`; `sending` is going now. A browser's email past its time is not. */
 function outgoingOf(link: Pick<LinkRow, 'mailQueue' | 'mailTasks'>) {
-  const kindOf = (kind: string) => (kind === 'followup' ? ('followup' as const) : ('proposal' as const));
+  const kindOf = (kind: string) => (kind === 'followup' || kind === 'reply' ? kind : ('proposal' as const));
   const task = link.mailTasks[0];
   if (task && !mailTaskLate(task)) return { kind: kindOf(task.kind), status: 'sending' as const, at: null, to: task.toAddress };
   const row = link.mailQueue[0];

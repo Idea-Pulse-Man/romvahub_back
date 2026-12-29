@@ -1,0 +1,109 @@
+/** The Reply tab's chat (2026-12-28). No real mail server or AI: `mailSenders` is faked, betaU's answers are handed in. */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { prisma } from '../src/prisma.js';
+import { noteInbox } from '../src/upwork/mail-replies.js';
+import { answerTask } from '../src/upwork/ai-tasks.js';
+import { mailTaskSent } from '../src/upwork/upwork-mail-tasks.js';
+import { readReply } from '../src/upwork/reply-chat.js';
+import { mailSenders, type OutgoingMail } from '../src/upwork/upwork-mailboxes.js';
+import { createUser, type TestUser } from './helpers.js';
+
+describe('Reply tab', () => {
+  let user: TestUser;
+  let sent: OutgoingMail[];
+  let id: string;
+  const original = { ...mailSenders };
+  const url = () => `/api/upwork/jobs/${id}/reply`;
+  const chat = async () => (await user.agent.get(url()).expect(200)).body;
+  const answer = async (taskId: string, text: string) => answerTask(user.id, taskId, `===BEGIN===\n${text}\n===END===`);
+
+  beforeEach(async () => {
+    user = await createUser();
+    await prisma.user.update({ where: { id: user.id }, data: { remoteAccess: false, upworkRole: 'USER' } });
+    await user.agent.post('/api/auth/login').send({ email: user.email, password: user.password }).expect(200);
+    sent = [];
+    mailSenders.smtpCheck = async () => undefined;
+    mailSenders.smtp = async (_login, mail) => {
+      sent.push(mail);
+      return { messageId: `<m${sent.length}@test>` };
+    };
+    const job = { upworkId: `~07${Date.now()}`, url: `https://www.upwork.com/jobs/~07${Date.now()}`, title: 'Dashboard', description: 'A React dashboard.', clientName: 'Chad', clientCountry: 'United States' };
+    id = (await user.agent.post('/api/upwork/jobs').send({ jobs: [job] }).expect(200)).body.jobs[0].id;
+  });
+  afterEach(() => Object.assign(mailSenders, original));
+
+  /** The proposal went from alex@gmail.com to chad@acme.com, and Chad wrote back. */
+  const replied = async (kind: 'smtp' | 'browser' = 'smtp') => {
+    const box =
+      kind === 'smtp'
+        ? (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0]
+        : await prisma.upworkMailbox.create({ data: { userId: user.id, kind: 'browser', provider: 'gmail', address: 'alex@gmail.com', secret: '' } });
+    await prisma.upworkMailSent.create({
+      data: { jobUserId: id, mailboxId: box.id, fromAddress: 'alex@gmail.com', toAddress: 'chad@acme.com', subject: 'Your dashboard', messageId: '<bid@test>', bidderName: 'Alex Smith', sentAt: new Date(Date.now() - 86_400_000) },
+    });
+    await noteInbox(user.id, [{ mailbox: 'alex@gmail.com', key: '<chad1@acme.com>', fromEmail: 'chad@acme.com', fromName: 'Chad Brown', subject: 'Re: Your dashboard', snippet: 'What is your price?\n\nOn Mon, Alex wrote:\n> Hi', at: null }], 'imap');
+  };
+
+  it('a client’s reply comes in with a normal reply of the AI; a prompt changes it; Send goes in the same conversation', async () => {
+    await replied();
+    let view = await chat();
+    expect(view.messages.map((m: { role: string; status: string; text: string }) => [m.role, m.status, m.text])).toEqual([
+      ['client', 'done', 'What is your price?'],
+      ['ai', 'working', ''],
+    ]);
+    const first = await prisma.upworkAiTask.findUniqueOrThrow({ where: { id: view.task.id } });
+    expect(first.step).toBe(7);
+    expect(first.question).toContain('What is your price?');
+    expect(first.question).toContain('Write a normal reply');
+    await user.agent.post(url()).send({ text: 'shorter' }).expect(409); // one at a time
+    await answer(first.id, 'Hi Chad,\n\nHappy to share a price.\n\nBest regards,\nAlex');
+
+    view = (await user.agent.post(url()).send({ text: 'Say $500' }).expect(200)).body;
+    const second = await prisma.upworkAiTask.findUniqueOrThrow({ where: { id: view.task.id } });
+    expect(second.question).toContain('Happy to share a price.');
+    expect(second.question).toMatch(/### What I ask now\nSay \$500$/);
+    await answer(second.id, 'NOTE TO ME: is $500 for the whole job?');
+    view = await chat();
+    expect(view.messages.at(-1)).toMatchObject({ role: 'ai', status: 'done', aside: true, text: 'is $500 for the whole job?' });
+    expect(view.target).toMatchObject({ from: 'alex@gmail.com', to: ['chad@acme.com'], subject: 'Re: Your dashboard', problem: null });
+
+    view = (await user.agent.post(`${url()}/send`).send({ text: 'Hi Chad,\n\nIt is $500.' }).expect(200)).body;
+    expect(view.messages.at(-1)).toMatchObject({ role: 'sent', status: 'done' });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ to: 'chad@acme.com', subject: 'Re: Your dashboard', inReplyTo: '<chad1@acme.com>', references: ['<bid@test>', '<chad1@acme.com>'], from: { name: 'Alex Smith' } });
+    expect(sent[0]!.text).toContain('> What is your price?');
+    await user.agent.post(`${url()}/send`).send({ text: 'Hi Chad,\n\nIt is $500.' }).expect(409); // a double click
+    // A reply is no proposal and no follow-up: the job stays Reply, the Proposal tab's sent list as it was.
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).toBe('reply');
+    expect((await user.agent.get(`/api/upwork/jobs/${id}/proposal/email`).expect(200)).body.sent).toHaveLength(1);
+
+    // New chat keeps the client's email and what was sent; a removed inbox email does not come back.
+    view = (await user.agent.delete(url()).expect(200)).body;
+    expect(view.messages.map((m: { role: string }) => m.role)).toEqual(['client', 'sent']);
+    await user.agent.delete(`${url()}/messages/${view.messages[0].id}`).expect(200);
+    expect((await chat()).messages.map((m: { role: string }) => m.role)).toEqual(['sent']);
+  });
+
+  it('a pasted email works without any mailbox; from the browser the reply is sent when betaU says so; others cannot read it', async () => {
+    await user.agent.post(url()).send({}).expect(400); // nothing to answer
+    let view = (await user.agent.post(`${url()}/client`).send({ text: 'Can you start Monday?' }).expect(200)).body;
+    expect(view).toMatchObject({ suggest: true, target: null });
+    view = (await user.agent.put(`${url()}/messages/${view.messages[0].id}`).send({ text: 'Can you start Tuesday?' }).expect(200)).body;
+    expect(view.messages[0].text).toBe('Can you start Tuesday?');
+    await user.agent.post(`${url()}/send`).send({ text: 'Yes' }).expect(400);
+
+    await replied('browser');
+    view = (await user.agent.post(`${url()}/send`).send({ text: 'Yes, Tuesday works.' }).expect(200)).body;
+    expect(view.mailTask).toMatchObject({ status: 'waiting', to: 'chad@acme.com' });
+    expect(view.messages.at(-1)).toMatchObject({ role: 'sent', status: 'working' });
+    await mailTaskSent(user.id, view.mailTask.id);
+    expect((await chat()).messages.at(-1)).toMatchObject({ role: 'sent', status: 'done' });
+    expect(await prisma.upworkMailSent.count({ where: { jobUserId: id, kind: 'reply' } })).toBe(1);
+
+    const other = await createUser();
+    await prisma.user.update({ where: { id: other.id }, data: { remoteAccess: false, upworkRole: 'USER' } });
+    await other.agent.post('/api/auth/login').send({ email: other.email, password: other.password }).expect(200);
+    await other.agent.get(url()).expect(404);
+    expect(readReply('**Note to me:** ask for the budget')).toEqual({ text: 'ask for the budget', aside: true });
+  });
+});

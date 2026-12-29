@@ -57,7 +57,7 @@ export async function planAutoFollow(jobUserId: string, sentAt = new Date()): Pr
   if (link.autoFollowState !== 'on') {
     if (!settings.autoFollow) return;
     const bid = await prisma.upworkMailSent.findFirst({
-      where: { jobUserId: link.id, kind: { not: 'followup' } },
+      where: { jobUserId: link.id, kind: 'proposal' },
       orderBy: { sentAt: 'desc' },
       select: { mailbox: { select: { address: true, autoFollow: true } } },
     });
@@ -83,7 +83,7 @@ export async function setAutoFollow(actor: UpworkActor, id: string, on: boolean)
     await prisma.upworkJobUser.update({ where: { id: link.id }, data: { autoFollowState: 'off', autoFollowNote: null } });
     return getEmail(actor, id);
   }
-  const bid = await prisma.upworkMailSent.findFirst({ where: { jobUserId: link.id, kind: { not: 'followup' } }, orderBy: { sentAt: 'desc' }, select: { sentAt: true } });
+  const bid = await prisma.upworkMailSent.findFirst({ where: { jobUserId: link.id, kind: 'proposal' }, orderBy: { sentAt: 'desc' }, select: { sentAt: true } });
   if (!bid) {
     await prisma.upworkJobUser.update({ where: { id: link.id }, data: { autoFollowState: 'on', autoFollowNote: null } });
     return getEmail(actor, id);
@@ -149,7 +149,7 @@ export async function tickAutoFollow(now = new Date()): Promise<number> {
         continue;
       }
       const rows = await prisma.upworkMailSent.findMany({ where: { jobUserId: link.id }, orderBy: { sentAt: 'desc' }, take: 20, select: { kind: true, sentAt: true } });
-      const bid = rows.find((one) => one.kind !== 'followup');
+      const bid = rows.find((one) => one.kind === 'proposal');
       if (!bid) {
         await stopAutoFollow(link.id, 'No proposal email was sent.');
         continue;

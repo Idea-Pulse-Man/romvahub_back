@@ -404,7 +404,7 @@ export const MyUpworkSchema = z.object({
 });
 // ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
 
-export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv'] as const;
+export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv', 'replyChat'] as const;
 
 const methodModels = {
   window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
@@ -427,7 +427,7 @@ export const MethodsSchema = z.partialRecord(
 /** The four proposal prompts; null or "": back to the default. Step 2's default, the proposal rule, is long (2026-12-11). */
 export const PromptsSchema = z.partialRecord(
   // The four steps' system prompts, and the HTML email's (2026-12-17).
-  z.enum(['1', '2', '3', '4', 'html', 'website', 'followup']),
+  z.enum(['1', '2', '3', '4', 'html', 'website', 'followup', 'reply']),
   z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
 );
 
@@ -635,6 +635,10 @@ export const BlockAiSchema = z.object({ html: z.string().min(1).max(40_000), ask
 export const FollowUpTextSchema = z.object({ text: z.string().max(8000).nullable() });
 export const FollowUpAiSchema = z.object({ ...aiRoute });
 export const FollowUpSendSchema = z.object({ text: z.string().max(8000).nullish() });
+/** The Reply tab's chat (2026-12-28): a prompt (null: a normal reply to the client), the client's email pasted, a text changed, Send. */
+export const ReplyAskSchema = z.object({ text: z.string().trim().max(8000).nullish(), ...aiRoute });
+export const ReplyTextSchema = z.object({ text: z.string().trim().min(1, 'Write something first.').max(20_000) });
+export const ReplyMessageParamsSchema = z.object({ id: z.uuid('Not a valid job id.'), messageId: z.uuid('Not a valid message id.') });
 export const MailAiParamsSchema = z.object({ aiId: z.uuid('Not a valid AI run id.') });
 export const MailDailyLimitSchema = z.object({ dailyLimit: z.number().int().min(1).max(2000) });
 const recipient = z.object({ email: z.string().trim().min(3).max(200), name: z.string().trim().max(120).nullish() });

@@ -45,6 +45,8 @@ export function methodOfTask(task: Pick<TaskRow, 'kind' | 'level' | 'step'>): Me
   if (task.kind === 'proposal' && task.step === 5) return 'proposalHtml';
   // Step 6 is the CV (2026-12-23).
   if (task.kind === 'proposal' && task.step === 6) return 'proposalCv';
+  // Step 7 is a job's Reply tab (2026-12-28).
+  if (task.kind === 'proposal' && task.step === 7) return 'replyChat';
   if (task.kind === 'proposal') return stepMethod((task.step ?? 1) as ProposalStep);
   if (task.kind === 'contact') return 'contactAi';
   return task.level === 'light' ? 'quickFind' : 'findPeople';

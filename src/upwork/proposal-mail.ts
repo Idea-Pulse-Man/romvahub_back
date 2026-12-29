@@ -460,7 +460,7 @@ export interface FollowUpView {
 
 type SentRow = Awaited<ReturnType<typeof prisma.upworkMailSent.findMany>>[number];
 
-const reSubject = (subject: string) => (/^re:/i.test(subject.trim()) ? subject.trim() : `Re: ${subject.trim()}`);
+export const reSubject = (subject: string) => (/^re:/i.test(subject.trim()) ? subject.trim() : `Re: ${subject.trim()}`);
 
 /**
  * Who the follow-up goes to (PLAN.md §9): the people the proposal went to, less those marked "No more emails"; an
@@ -572,7 +572,8 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     proposalView(link, actorId),
     mailSettings(link.userId),
     htmlRowOf(link),
-    prisma.upworkMailSent.findMany({ where: { jobUserId: link.id }, orderBy: { sentAt: 'desc' }, take: 10 }),
+    // Not the Reply tab's: the Proposal tab is about the proposal and its follow-ups.
+    prisma.upworkMailSent.findMany({ where: { jobUserId: link.id, kind: { not: 'reply' } }, orderBy: { sentAt: 'desc' }, take: 10 }),
     latestMailTask(link.id),
     prisma.upworkMailQueue.findMany({ where: { jobUserId: link.id, status: { not: 'sent' } }, orderBy: { sendAfter: 'asc' }, take: 10 }),
   ]);

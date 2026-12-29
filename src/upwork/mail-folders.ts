@@ -846,7 +846,7 @@ const attachmentOf = (file: Attachment): MailAttachment => ({
   ...(file.cid ? { cid: file.cid } : {}),
 });
 
-const plainHtml = (text: string, below = '') => `<div style="font-family:Arial,sans-serif;font-size:14px;color:#222;">${letterHtml(text)}${below}</div>`;
+export const plainHtml = (text: string, below = '') => `<div style="font-family:Arial,sans-serif;font-size:14px;color:#222;">${letterHtml(text)}${below}</div>`;
 
 /** The addresses typed, checked; one on "No more emails" stops it unless the user said to send anyway. */
 async function recipients(userId: string, to: string[], anyway: boolean): Promise<string[]> {

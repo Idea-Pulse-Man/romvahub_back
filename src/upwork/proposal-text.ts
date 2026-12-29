@@ -123,6 +123,13 @@ export const DEFAULT_FOLLOWUP_PROMPT =
   'low-pressure: no "just checking in" or "bumping this", no urgency, no discounts. Never invent experience, numbers, ' +
   'clients or links: use only the first email and the job. No subject line, no title, no markdown.';
 
+/** The Reply tab (user, 2026-12-28): a normal reply to a client who wrote back. */
+export const DEFAULT_REPLY_PROMPT =
+  'You help me answer a client who replied to my proposal. A reply is a normal, short email: 30–120 words, plain text, ' +
+  'friendly and to the point, like a person typed it. Greet the client by name when it is known. Answer every question ' +
+  'they asked, then end with one clear next step (a call, a detail you need, or the start) and a sign-off with my name. ' +
+  'Write in the language of the client\'s email. No subject line, no markdown, no filler such as "I hope this email finds you well".';
+
 /** What the AI is given for a follow-up: the prompt, the first email, the job and how long ago it went. */
 export function followUpQuestion(input: {
   prompt: string;

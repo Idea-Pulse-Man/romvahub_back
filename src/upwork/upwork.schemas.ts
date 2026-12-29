@@ -437,7 +437,7 @@ export const MyUpworkSchema = z.object({
 });
 // ------------------------------------------------------------------ AI per method, prompts, portfolio, proposals
 
-export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv', 'replyChat'] as const;
+export const METHOD_VALUES = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv', 'proposalBidCv', 'proposalShort', 'replyChat'] as const;
 
 const methodModels = {
   window: z.record(z.string().max(20), z.union([z.string().max(40), z.boolean()])).optional(),
@@ -460,7 +460,7 @@ export const MethodsSchema = z.partialRecord(
 /** The four proposal prompts; null or "": back to the default. Step 2's default, the proposal rule, is long (2026-12-11). */
 export const PromptsSchema = z.partialRecord(
   // The four steps' system prompts, and the HTML email's (2026-12-17).
-  z.enum(['1', '2', '3', '4', 'html', 'website', 'followup', 'reply']),
+  z.enum(['1', '2', '3', '4', 'html', 'website', 'followup', 'reply', 'bidCv', 'shortMail']),
   z.string().max(PROMPT_MAX, `A prompt is ${PROMPT_MAX.toLocaleString('en-US')} characters at most.`).nullable(),
 );
 
@@ -497,7 +497,23 @@ export const GenerateStepSchema = z.object({
 /** A step's text typed by the user, and (steps 2–4) its title, the email subject (left out: it stays). */
 export const StepTextSchema = z.object({ text: z.string().max(20_000), subject: z.string().max(300).nullish() });
 /** Run all (2026-12-17): with reference work (the default) or without. */
-export const RunAllSchema = z.object({ reference: z.boolean().optional(), applyFrom: z.uuid().nullish() });
+/** `short` (2026-12-29): then the CV and the short email made from the last card, which is what Apply sends. */
+export const RunAllSchema = z.object({ reference: z.boolean().optional(), applyFrom: z.uuid().nullish(), short: z.boolean().optional() });
+/** What Apply sends for the job: the full proposal, or the short email with the CV (PLAN.md §18). */
+export const MailKindSchema = z.object({ kind: z.enum(['full', 'short']) });
+export const CvFactsSchema = z.object({ facts: z.string().max(40_000) });
+/** The short email's CV, edited by hand (cleaned in `bid-cv.ts`). */
+export const BidCvSchema = z.object({
+  cv: z.object({
+    role: z.string().max(300),
+    need: z.string().max(3000),
+    steps: z.array(z.string().max(2000)).max(20),
+    fit: z.array(z.object({ need: z.string().max(500), me: z.string().max(2000) })).max(20),
+    experience: z.array(z.object({ title: z.string().max(300), company: z.string().max(300), dates: z.string().max(200), points: z.array(z.string().max(2000)).max(20) })).max(20),
+    firstWeek: z.string().max(3000),
+  }),
+});
+export const ShortMailSchema = z.object({ text: z.string().trim().min(1, 'The email is empty.').max(8000), subject: z.string().max(300).nullish() });
 /** This job's own system prompt for one step (the card's ✎); null: back to the user's system prompt. */
 export const JobPromptSchema = z.object({
   step: z.number().int().min(1).max(4),
@@ -721,7 +737,7 @@ export const MailReadAllSchema = z.object({ folder: mailFolder });
 export const MailTrackQuerySchema = z.object({
   q: z.string().trim().max(200).default(''),
   status: z.enum(['all', 'waiting', 'sent', 'replied', 'bounced', 'unsubscribed', 'failed']).default('all'),
-  kind: z.enum(['all', 'proposal', 'followup', 'email', 'reply', 'forward']).default('all'),
+  kind: z.enum(['all', 'proposal', 'full', 'short', 'followup', 'email', 'reply', 'forward']).default('all'),
   from: z.string().trim().max(320).default(''),
   days: z.coerce.number().int().min(0).max(3650).default(0),
   page: z.coerce.number().int().min(1).max(100_000).default(1),

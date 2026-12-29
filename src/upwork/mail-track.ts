@@ -8,6 +8,7 @@
  */
 import { NotFoundError } from '../http/errors.js';
 import { prisma } from '../prisma.js';
+import { isBidCv, mailCvOf } from './bid-cv.js';
 import { bannedAmong } from './mail-ban.js';
 import { linksOf, type MailLinks } from './mail-folders.js';
 import { listMarks, type MailMarkView } from './mail-replies.js';
@@ -48,6 +49,8 @@ export interface TrackMail {
   followUpAt: string | null;
   /** Why it failed. */
   message: string | null;
+  /** A proposal that went as the short email with the CV (PLAN.md §18). */
+  short: boolean;
 }
 
 export interface TrackContact {
@@ -69,7 +72,8 @@ export interface TrackContact {
 export interface TrackAsk {
   q: string;
   status: TrackStatus | 'all';
-  kind: TrackKind | 'all';
+  /** `full` and `short`: proposals only, by what was sent (PLAN.md §18). */
+  kind: TrackKind | 'all' | 'full' | 'short';
   /** The mailbox's address ('' = every one). */
   from: string;
   /** The last … days (0: all). */
@@ -114,13 +118,13 @@ async function everyMail(userId: string): Promise<{ mails: TrackMail[]; marks: M
       where: { OR: [{ mailbox: { userId } }, { jobUser: { userId } }, { draftId: { in: drafts } }] },
       orderBy: { sentAt: 'desc' },
       take: MAX,
-      select: { id: true, kind: true, draftId: true, jobUserId: true, fromAddress: true, toAddress: true, subject: true, bidderName: true, sentAt: true, jobUser: jobPart },
+      select: { id: true, kind: true, draftId: true, jobUserId: true, fromAddress: true, toAddress: true, subject: true, bidderName: true, mailKind: true, sentAt: true, jobUser: jobPart },
     }),
     prisma.upworkMailQueue.findMany({
       where: { userId, status: { in: ['waiting', 'sending', 'failed'] } },
       orderBy: { createdAt: 'desc' },
       take: MAX,
-      select: { id: true, kind: true, mailboxId: true, toEmail: true, toName: true, fromName: true, subject: true, status: true, message: true, sendAfter: true, jobUser: jobPart },
+      select: { id: true, kind: true, mailboxId: true, toEmail: true, toName: true, fromName: true, subject: true, status: true, message: true, sendAfter: true, cv: true, jobUser: jobPart },
     }),
     // A mailbox's Test is no email to anyone.
     prisma.upworkMailTask.findMany({
@@ -152,6 +156,7 @@ async function everyMail(userId: string): Promise<{ mails: TrackMail[]; marks: M
         ...jobOf(row.jobUser),
         bidder: row.bidderName,
         message: null,
+        short: row.mailKind === 'short',
       };
     }),
     ...queue.map((row): TrackMail => {
@@ -167,6 +172,7 @@ async function everyMail(userId: string): Promise<{ mails: TrackMail[]; marks: M
         ...jobOf(row.jobUser),
         bidder: row.fromName,
         message: row.message,
+        short: isBidCv(mailCvOf(row.cv)),
       };
     }),
     ...tasks.map((row): TrackMail => {
@@ -182,6 +188,7 @@ async function everyMail(userId: string): Promise<{ mails: TrackMail[]; marks: M
         ...jobOf(row.jobUser),
         bidder: null,
         message: row.message,
+        short: false,
       };
     }),
   ];
@@ -200,19 +207,31 @@ async function addNames(mails: TrackMail[], marks: Marks): Promise<void> {
 const has = (mail: TrackMail, q: string) =>
   [mail.subject, mail.from, mail.job?.title, mail.company, mail.bidder, ...mail.to.flatMap((one) => [one.email, one.name])].some((value) => value?.toLowerCase().includes(q));
 
+const isKind = (mail: TrackMail, kind: TrackAsk['kind']) => (kind === 'full' || kind === 'short' ? mail.kind === 'proposal' && mail.short === (kind === 'short') : kind === 'all' || mail.kind === kind);
+
+/** The full proposals against the short emails with the CV: how many went, and how many were answered. */
+function waysOf(mails: TrackMail[]) {
+  const of = (kind: 'full' | 'short') => {
+    const went = mails.filter((mail) => isKind(mail, kind) && mail.status !== 'waiting' && mail.status !== 'failed');
+    return { sent: went.length, replied: went.filter((mail) => mail.status === 'replied').length };
+  };
+  return { full: of('full'), short: of('short') };
+}
+
 /** The emails the filters ask for (every status), and the mailboxes there are to pick from. */
 async function asked(userId: string, ask: Omit<TrackAsk, 'status' | 'page'>) {
   const { mails, marks } = await everyMail(userId);
   const froms = [...new Set(mails.map((mail) => mail.from).filter(Boolean))].sort();
   const since = ask.days ? Date.now() - ask.days * DAY : 0;
-  let list = mails.filter((mail) => (ask.kind === 'all' || mail.kind === ask.kind) && (!ask.from || mail.from === ask.from.toLowerCase()) && new Date(mail.at).getTime() >= since);
+  const inTime = mails.filter((mail) => (!ask.from || mail.from === ask.from.toLowerCase()) && new Date(mail.at).getTime() >= since);
+  let list = inTime.filter((mail) => isKind(mail, ask.kind));
   const q = ask.q.trim().toLowerCase();
   if (q) {
     // The names are looked up for every email only when they are searched.
     await addNames(list, marks);
     list = list.filter((mail) => has(mail, q));
   }
-  return { list, marks, froms };
+  return { list, marks, froms, ways: waysOf(inTime) };
 }
 
 function pageOf<T extends { status: TrackStatus }>(all: T[], ask: TrackAsk) {
@@ -225,10 +244,10 @@ function pageOf<T extends { status: TrackStatus }>(all: T[], ask: TrackAsk) {
 
 /** Sent emails. */
 export async function trackMails(userId: string, ask: TrackAsk) {
-  const { list, marks, froms } = await asked(userId, ask);
+  const { list, marks, froms, ways } = await asked(userId, ask);
   const { rows, ...rest } = pageOf(list, ask);
   await addNames(rows, marks);
-  return { mails: rows, ...rest, froms };
+  return { mails: rows, ...rest, froms, ways };
 }
 
 /** One person, from their emails (newest first). */

@@ -304,6 +304,8 @@ model UpworkMailSent {
   /// Who bid, as the email went out (2026-12-20): a follow-up goes out as the same bidder, from the same mailbox.
   bidderName    String?
   bidderCountry String?
+  /// `short` (PLAN.md §18): the short email with the CV; null: the full proposal, or no proposal.
+  mailKind      String?
   sentAt        DateTime       @default(now())
 
   @@index([jobUserId, sentAt(sort: Desc)])
@@ -820,6 +822,8 @@ model UpworkJobUser {
   proposalUseLinks      Boolean              @default(false)
   /// "CV" ticked (2026-12-23): Run all makes the bidder's CV for this job too, and the email carries it as a PDF.
   proposalCv            Boolean              @default(false)
+  /// What Apply sends (PLAN.md §18, 2026-12-29): null the full proposal, `short` the short email with the CV made from it.
+  proposalMailKind      String?
   /// The bidder this proposal goes out as (2026-12-17, PLAN.md §1): the name and country on the Proposal tab.
   proposalBidderName    String?
   proposalBidderCountry String?
@@ -1011,8 +1015,9 @@ model UpworkCvTemplate {
   bidder    String
   /// The bidder's name in small letters.
   bidderKey String
-  fileName  String
-  sha256    String
+  /// The Word template (null: only facts, 2026-12-29).
+  fileName  String?
+  sha256    String?
   facts     String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

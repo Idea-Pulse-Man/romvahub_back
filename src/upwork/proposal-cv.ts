@@ -36,16 +36,38 @@ const keyOf = (bidder: string) => bidder.trim().toLowerCase();
 const KNOWN_TAG = /^(?:.*summary.*|(?:core-)?skill.*|role-.*|title|resume-title)$/i;
 
 export async function cvTemplateOf(userId: string, bidder: string | null | undefined) {
-  if (!bidder?.trim()) return null;
-  return prisma.upworkCvTemplate.findUnique({ where: { userId_bidderKey: { userId, bidderKey: keyOf(bidder) } } });
+  const row = await cvFactsOf(userId, bidder);
+  // Only facts (the short email's CV needs no Word file, 2026-12-29): no template.
+  return row?.fileName && row.sha256 ? { ...row, fileName: row.fileName, sha256: row.sha256 } : null;
 }
 export type CvTemplate = NonNullable<Awaited<ReturnType<typeof cvTemplateOf>>>;
 
-/** Saves the bidder's facts, and the template when a file is given (needed the first time). */
-export async function saveCvTemplate(userId: string, bidder: string, input: { file: { name: string; bytes: Buffer } | null; facts: string }): Promise<void> {
-  const facts = input.facts.replace(/\r\n?/g, '\n').trim();
+/** The bidder's saved facts, with or without a Word template. */
+export async function cvFactsOf(userId: string, bidder: string | null | undefined) {
+  if (!bidder?.trim()) return null;
+  return prisma.upworkCvTemplate.findUnique({ where: { userId_bidderKey: { userId, bidderKey: keyOf(bidder) } } });
+}
+
+function factsText(value: string): string {
+  const facts = value.replace(/\r\n?/g, '\n').trim();
   if (!facts) throw new BadRequestError('Write the facts first: the CV says only what is there.');
   if (facts.length > CV_FACTS_MAX) throw new BadRequestError(`The facts are too long: ${CV_FACTS_MAX.toLocaleString('en-US')} characters at most.`);
+  return facts;
+}
+
+/** Saves the bidder's facts alone; a Word template they have stays. */
+export async function saveCvFacts(userId: string, bidder: string, value: string): Promise<void> {
+  const facts = factsText(value);
+  await prisma.upworkCvTemplate.upsert({
+    where: { userId_bidderKey: { userId, bidderKey: keyOf(bidder) } },
+    create: { userId, bidderKey: keyOf(bidder), bidder: bidder.trim(), facts },
+    update: { facts },
+  });
+}
+
+/** Saves the bidder's facts, and the template when a file is given (needed the first time). */
+export async function saveCvTemplate(userId: string, bidder: string, input: { file: { name: string; bytes: Buffer } | null; facts: string }): Promise<void> {
+  const facts = factsText(input.facts);
   let file: { fileName: string; sha256: string } | null = null;
   if (input.file) {
     const { name, bytes } = input.file;
@@ -68,7 +90,7 @@ export async function saveCvTemplate(userId: string, bidder: string, input: { fi
     await prisma.upworkCvTemplate.upsert({ where, create: { userId, bidderKey: keyOf(bidder), ...data }, update: data });
     return;
   }
-  const { count } = await prisma.upworkCvTemplate.updateMany({ where: { userId, bidderKey: keyOf(bidder) }, data: { facts } });
+  const { count } = await prisma.upworkCvTemplate.updateMany({ where: { userId, bidderKey: keyOf(bidder), sha256: { not: null } }, data: { facts } });
   if (!count) throw new BadRequestError('Upload the CV template (.docx) first.');
 }
 

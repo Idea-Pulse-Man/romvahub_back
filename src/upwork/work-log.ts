@@ -137,7 +137,7 @@ const NAMES: Array<[string, RegExp, string]> = [
 const BULK: Record<string, string> = { delete: 'Delete job', restore: 'Put job back', purge: 'Delete job for good', 'delete-forever': 'Delete job for good' };
 
 /** The choices worth knowing: never a text someone wrote. */
-const CHOICES = ['service', 'ai', 'site', 'via', 'again', 'base', 'kind', 'right', 'status', 'read', 'important', 'use', 'picks', 'reference', 'on'];
+const CHOICES = ['service', 'ai', 'site', 'via', 'again', 'base', 'kind', 'right', 'status', 'read', 'important', 'use', 'picks', 'reference', 'short', 'on'];
 
 function detailOf(rest: string, body: Record<string, unknown>): Record<string, unknown> {
   const detail: Record<string, unknown> = {};

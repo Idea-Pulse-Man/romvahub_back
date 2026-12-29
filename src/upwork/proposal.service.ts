@@ -56,7 +56,32 @@ import {
   type ScreeningAnswer,
   type StepData,
 } from './proposal-text.js';
-import { CV_STEP, cvAgain, cvBuildOf, cvDetailsOf, cvFailed, cvFile, cvFileName, cvQuestion, cvTemplateOf, readCvAnswer, saveCvTemplate, type CvBuild, type CvFormat, type CvTemplate } from './proposal-cv.js';
+import { CV_STEP, cvAgain, cvBuildOf, cvDetailsOf, cvFailed, cvFile, cvFileName, cvQuestion, cvFactsOf, cvTemplateOf, readCvAnswer, saveCvFacts, saveCvTemplate, type CvBuild, type CvFormat, type CvTemplate } from './proposal-cv.js';
+import {
+  applicationTitle,
+  BID_CV_STEP,
+  bidCvContact,
+  bidCvFile,
+  bidCvOf,
+  bidCvProblems,
+  bidCvQuestion,
+  DEFAULT_BID_CV_PROMPT,
+  DEFAULT_SHORT_PROMPT,
+  parseBidCv,
+  readBidCv,
+  readShortMail,
+  SHORT_STEP,
+  SHORT_STEPS,
+  shortAgain,
+  shortFailed,
+  shortMailQuestion,
+  wordCount,
+  type BidCv,
+  type BidCvBuild,
+  type MailCv,
+  type ShortSource,
+  type ShortStep,
+} from './bid-cv.js';
 import { biddersOf, bidderNamed, bidderUsed, phoneOf, rateOf, sameBidder, type Bidder, type SavedBidder } from './bidders.js';
 import { afterUse } from './service-keys.js';
 import { savedContact } from './contact.service.js';
@@ -182,8 +207,9 @@ type StepKey = '1' | '2' | '3' | '4';
 /** `website` (PLAN.md §4, 2026-12-19): the AI's website design and free design. */
 /** `followup` (2026-12-20): the follow-up email after the proposal email. */
 /** `reply` (2026-12-28): the replies of a job's Reply tab. */
-type PromptKey = StepKey | 'html' | 'website' | 'followup' | 'reply';
-const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website', 'followup', 'reply'];
+/** `bidCv` and `shortMail` (PLAN.md §18, 2026-12-29): the short email's CV, and the short email. */
+type PromptKey = StepKey | 'html' | 'website' | 'followup' | 'reply' | 'bidCv' | 'shortMail';
+const PROMPT_KEYS: readonly PromptKey[] = ['1', '2', '3', '4', 'html', 'website', 'followup', 'reply', 'bidCv', 'shortMail'];
 const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   '1': DEFAULT_PROMPTS[1],
   '2': DEFAULT_PROMPTS[2],
@@ -193,8 +219,10 @@ const BUILTIN_PROMPTS: Record<PromptKey, string> = {
   website: DEFAULT_WEBSITE_PROMPT,
   followup: DEFAULT_FOLLOWUP_PROMPT,
   reply: DEFAULT_REPLY_PROMPT,
+  bidCv: DEFAULT_BID_CV_PROMPT,
+  shortMail: DEFAULT_SHORT_PROMPT,
 };
-const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)', followup: 'Follow-up email (AI)', reply: 'Reply to the client (AI)' };
+const PROMPT_TITLES: Record<PromptKey, string> = { '1': STEP_TITLES[1], '2': STEP_TITLES[2], '3': STEP_TITLES[3], '4': STEP_TITLES[4], html: 'HTML email (AI)', website: 'Website design (AI)', followup: 'Follow-up email (AI)', reply: 'Reply to the client (AI)', bidCv: 'Short email: the CV (AI)', shortMail: 'Short email: the email (AI)' };
 
 /**
  * Where a step's system prompt comes from (the user's names, 2026-12-17):
@@ -224,8 +252,8 @@ function savedTexts(value: unknown): Partial<Record<PromptKey, string>> {
 
 /** The saved texts of the four steps only (this job's own prompts are steps only). */
 function stepTexts(value: unknown): Partial<Record<StepKey, string>> {
-  const { html: _html, website: _website, followup: _followup, reply: _reply, ...steps } = savedTexts(value);
-  return steps;
+  const saved = savedTexts(value);
+  return Object.fromEntries((['1', '2', '3', '4'] as const).flatMap((key) => (saved[key] ? [[key, saved[key]]] : [])));
 }
 
 /** The default system prompts an Upwork Admin saved; a key missing: romva's built-in. */
@@ -281,7 +309,7 @@ export function promptsOf(
  * The HTML email's system prompt for a user (the HTML Style tab's AI option). `madeWith`: the text an HTML made
  * before is compared with; while the user's own is `missing`, the default it was made with (it is not out of date).
  */
-export async function htmlPromptOf(userId: string, key: 'html' | 'website' | 'followup' | 'reply' = 'html'): Promise<PromptNow & { madeWith: string }> {
+export async function htmlPromptOf(userId: string, key: Exclude<PromptKey, StepKey> = 'html'): Promise<PromptNow & { madeWith: string }> {
   const [row, admin, page] = await Promise.all([settingsOf(userId), adminDefaults(), seesPage(userId, 'htmlStyle')]);
   const now = promptNow(key, savedTexts(row?.proposalPrompts), admin, ownFirstOf(row?.proposalDefaults ?? false, page));
   return { ...now, madeWith: now.source === 'missing' ? defaultsOf(admin)[key] : now.text };
@@ -564,6 +592,10 @@ export interface ProposalView {
   steps: StepView[];
   /** The CV with the proposal (2026-12-23). */
   cv: CvView;
+  /** What Apply sends (PLAN.md §18, 2026-12-29): the full proposal, or the short email with the CV made from it. */
+  mailKind: 'full' | 'short';
+  bidCv: BidCvView;
+  shortMail: ShortMailView;
   /** Step 4's text, else the last step with text: Copy final. Only the cover letter when screening answers follow it. */
   final: string | null;
   /** The step `final` is from (null: no text yet). */
@@ -583,15 +615,9 @@ export interface ProposalView {
   portfolioCount: number;
 }
 
-/** The CV card (step 6, `proposal-cv.ts`). */
-export interface CvView {
-  /** "CV" ticked: Run all makes it too, and Apply attaches it as a PDF. */
-  on: boolean;
-  /** The bidder's template (null: none uploaded, or no bidder); the facts only for the proposal's own user. */
-  template: { fileName: string; savedAt: string; facts: string } | null;
+/** A run beside the four cards: how it stands. */
+interface ExtraView {
   made: boolean;
-  /** "Acian CV.pdf" (null: not made). */
-  fileName: string | null;
   status: StepView['status'];
   message: string | null;
   site: string | null;
@@ -602,6 +628,31 @@ export interface CvView {
   outOfDate: boolean;
   staleWhy: string[];
   task: StepView['task'];
+}
+
+/** The CV card (step 6, `proposal-cv.ts`). */
+export interface CvView extends ExtraView {
+  /** "CV" ticked: Run all makes it too, and Apply attaches it as a PDF. */
+  on: boolean;
+  /** The bidder's template (null: none uploaded, or no bidder); the facts only for the proposal's own user. */
+  template: { fileName: string; savedAt: string; facts: string } | null;
+  /** The bidder's facts, also without a template (null: none saved, or another user's proposal). */
+  facts: string | null;
+  /** "Acian CV.pdf" (null: not made). */
+  fileName: string | null;
+}
+
+/** The short email's CV (step 8, `bid-cv.ts`). */
+export interface BidCvView extends ExtraView {
+  cv: BidCv | null;
+}
+
+/** The short email (step 9). */
+export interface ShortMailView extends ExtraView {
+  text: string | null;
+  /** "Application for …" (romva's, from the job post), or as typed. */
+  subject: string;
+  words: number;
 }
 
 const RUNNING = ['waiting', 'working'];
@@ -709,6 +760,7 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
       proposalRunAll: true,
       proposalApplyAfter: true,
       proposalCv: true,
+      proposalMailKind: true,
       userId: true,
       proposalBidderName: true,
       proposalBidderCountry: true,
@@ -755,25 +807,33 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
   const questions = questionsOf(link.job.screeningQuestions);
   const bidders = mine ? biddersOf((await settingsOf(fresh.userId))?.proposalBidders) : [];
   const cvRow = map.get(CV_STEP);
-  const cvTemplate = await cvTemplateOf(fresh.userId, fresh.proposalBidderName);
-  const cvWhy = whyCvOld(cvRow, cvTemplate, link.job);
-  const cvTask = cvRow?.taskId ? tasks.find((t) => t.id === cvRow.taskId) : undefined;
+  const [cvTemplate, cvFacts] = await Promise.all([cvTemplateOf(fresh.userId, fresh.proposalBidderName), cvFactsOf(fresh.userId, fresh.proposalBidderName)]);
   const cvName = cvBuildFrom(cvRow)?.name;
+  const extraView = (row: StepRow | undefined, why: string[]): ExtraView => {
+    const task = row?.taskId ? tasks.find((t) => t.id === row.taskId) : undefined;
+    return {
+      made: Boolean(row?.text),
+      status: (row?.status ?? 'idle') as StepView['status'],
+      message: row?.message ?? null,
+      site: row?.site ?? null,
+      via: row?.via ?? null,
+      model: row?.model ?? null,
+      madeAt: row?.madeAt?.toISOString() ?? null,
+      startedAt: row?.startedAt?.toISOString() ?? null,
+      outOfDate: why.length > 0,
+      staleWhy: why,
+      task: task ? { id: task.id, site: task.site, auto: task.auto } : null,
+    };
+  };
+  const bidRow = map.get(BID_CV_STEP);
+  const shortRow = map.get(SHORT_STEP);
+  const shortFrom = bidRow || shortRow ? await shortSource(link, rows) : null;
   const cv: CvView = {
     on: fresh.proposalCv,
     template: cvTemplate ? { fileName: cvTemplate.fileName, savedAt: cvTemplate.updatedAt.toISOString(), facts: mine ? cvTemplate.facts : '' } : null,
-    made: Boolean(cvRow?.text),
+    facts: mine ? (cvFacts?.facts ?? null) : null,
     fileName: cvName ? cvFileName(cvName, 'pdf') : null,
-    status: (cvRow?.status ?? 'idle') as StepView['status'],
-    message: cvRow?.message ?? null,
-    site: cvRow?.site ?? null,
-    via: cvRow?.via ?? null,
-    model: cvRow?.model ?? null,
-    madeAt: cvRow?.madeAt?.toISOString() ?? null,
-    startedAt: cvRow?.startedAt?.toISOString() ?? null,
-    outOfDate: cvWhy.length > 0,
-    staleWhy: cvWhy,
-    task: cvTask ? { id: cvTask.id, site: cvTask.site, auto: cvTask.auto } : null,
+    ...extraView(cvRow, whyCvOld(cvRow, cvTemplate, link.job)),
   };
   return {
     id: link.id,
@@ -787,6 +847,14 @@ async function view(link: LinkRow, actorId: string): Promise<ProposalView> {
     useLinks: ctx.useLinks,
     steps,
     cv,
+    mailKind: mailKindOf(fresh),
+    bidCv: { ...extraView(bidRow, whyShortOld(BID_CV_STEP, bidRow, shortFrom)), cv: parseBidCv(bidRow?.text) },
+    shortMail: {
+      ...extraView(shortRow, whyShortOld(SHORT_STEP, shortRow, shortFrom)),
+      text: shortRow?.text ?? null,
+      subject: shortRow?.subject ?? applicationTitle(link.job.title),
+      words: wordCount(shortRow?.text ?? ''),
+    },
     final: parts?.letter ?? null,
     finalStep: last?.step ?? null,
     finalSubject: last?.subject ?? null,
@@ -1022,11 +1090,18 @@ async function startStep(link: LinkRow, step: ProposalStep, given: StepInput, au
 export const HTML_STEP = 5;
 
 /**
- * What a run's answer holds: the step's text, (step 5) the HTML, or (step 6) the CV's JSON, looked at against the
- * template the run began with. None: "", with what to say when it is asked once more (`again`), and why it failed.
+ * What a run's answer holds: the step's text, (step 5) the HTML, (step 6) the CV's JSON, looked at against the
+ * template the run began with, or (steps 8 and 9) the short email's CV and the email, against the bidder's facts. None: "", with what to say when it is asked once more (`again`), and why it failed.
  */
 async function resultOf(jobUserId: string, step: number, answer: string): Promise<{ text: string; again?: string; failed?: string }> {
   if (step === HTML_STEP) return { text: htmlStepResult(answer) };
+  if (isShortStep(step)) {
+    const link = await prisma.upworkJobUser.findUnique({ where: { id: jobUserId }, include: linkInclude });
+    const source = link ? await shortSource(link as LinkRow) : null;
+    if (!source?.facts) return { text: '', failed: NO_FACTS };
+    const { text, problems } = step === BID_CV_STEP ? readBidCv(answer, source) : readShortMail(answer, source);
+    return text ? { text } : { text, again: shortAgain(step, problems), failed: shortFailed(step, problems) };
+  }
   if (step !== CV_STEP) return { text: proposalResult(answer) };
   const row = await prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId, step } }, select: { runInputs: true } });
   const sha256 = inputsOf(row?.runInputs)?.['template'];
@@ -1119,13 +1194,15 @@ async function endStep(jobUserId: string, step: number, runId: string, outcome: 
       }
     }
     // Steps 2–4 (2026-12-18): signed with the job's bidder now; the client's name is never taken for theirs.
-    const owner = letterStep ? await tx.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { proposalBidderName: true, job: true } }) : null;
+    const signed = letterStep || step === SHORT_STEP;
+    const owner = signed ? await tx.upworkJobUser.findUnique({ where: { id: jobUserId }, select: { proposalBidderName: true, job: true } }) : null;
     await tx.upworkProposalStep.update({
       where: { id: row.id },
       data: {
         // Steps 2–4: the proposal ends with a sign-off ("Best Regards" when the AI left it out) and the bidder's name.
-        text: letterStep ? withSignOff(text, { bidder: owner?.proposalBidderName, client: owner ? clientOf(owner.job).name : null }) : text,
-        subject: letterStep ? subject : null,
+        text: signed ? withSignOff(text, { bidder: owner?.proposalBidderName, client: owner ? clientOf(owner.job).name : null }) : text,
+        // The short email keeps the title typed on its card (none: "Application for …").
+        subject: signed ? subject : null,
         history: asJson(pushed(row)),
         version: row.version + 1,
         basedOn: row.runBasedOn,
@@ -1157,7 +1234,7 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
   const rows = byStep(await stepRows(jobUserId));
   const next = nextToRun(rows, await contextOf(full as LinkRow));
   if (!next) {
-    if (await runAllCv(full as LinkRow, { wait })) return;
+    if (await runAllExtras(full as LinkRow, { wait })) return;
     // Taken once (two answers at once never send twice); "Apply after" is kept until the email went, so the page
     // keeps looking and shows it sent (2026-12-20).
     const { count } = await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, proposalRunAll: true }, data: { proposalRunAll: false } });
@@ -1181,27 +1258,49 @@ async function continueRunAll(jobUserId: string, { wait }: { wait: boolean }): P
 }
 
 /**
- * Run all's CV (2026-12-23), after the last step: made when "CV" is ticked and there is none, or an old one. True:
- * it runs now (or could not start, which stops Run all), and Run all goes on when it is made.
+ * Run all's runs after the last card: the CV when "CV" is ticked (2026-12-23), or the short email's CV and the short
+ * email (PLAN.md §18), each when there is none, or an old one. True: one runs now (or could not start, which stops
+ * Run all), and Run all goes on when it is made.
  */
-async function runAllCv(link: LinkRow, { wait }: { wait: boolean }): Promise<boolean> {
-  const need = await cvNeed(link);
-  if (need === 'no') return false;
-  if (need === 'running') return true;
+async function runAllExtras(link: LinkRow, { wait }: { wait: boolean }): Promise<boolean> {
+  const next = await extraNeed(link);
+  if (!next) return false;
+  if (next.running) return true;
   try {
-    const started = await startCv(link, {}, true);
+    const started = await startExtra(link, next.step, {}, true);
     if (wait) await started.done;
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'The CV could not be started.';
+    const message = error instanceof Error ? error.message : 'It could not be started.';
     await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
     await prisma.upworkProposalStep.upsert({
-      where: { jobUserId_step: { jobUserId: link.id, step: CV_STEP } },
-      create: { jobUserId: link.id, step: CV_STEP, status: 'failed', message },
+      where: { jobUserId_step: { jobUserId: link.id, step: next.step } },
+      create: { jobUserId: link.id, step: next.step, status: 'failed', message },
       update: { status: 'failed', message },
     });
   }
   return true;
 }
+
+/** The first run after the cards that Run all must make (null: none left). */
+async function extraNeed(link: LinkRow): Promise<{ step: typeof CV_STEP | ShortStep; running: boolean } | null> {
+  const own = await prisma.upworkJobUser.findUnique({ where: { id: link.id }, select: { proposalMailKind: true } });
+  if (!own) return null;
+  if (mailKindOf(own) === 'full') {
+    const need = await cvNeed(link);
+    return need === 'no' ? null : { step: CV_STEP, running: need === 'running' };
+  }
+  const rows = await stepRows(link.id);
+  const source = await shortSource(link, rows);
+  for (const step of SHORT_STEPS) {
+    const row = rows.find((one) => one.step === step);
+    if (row && RUNNING.includes(row.status)) return { step, running: true };
+    if (!row?.text || row.status === 'failed' || whyShortOld(step, row, source).length) return { step, running: false };
+  }
+  return null;
+}
+
+const startExtra = (link: LinkRow, step: typeof CV_STEP | ShortStep, given: StepInput, auto: boolean) =>
+  step === CV_STEP ? startCv(link, given, auto) : startShort(link, step, given, auto);
 
 /**
  * Run all's email: sent now. With the AI making the HTML (Run all + Apply by HTML email, 2026-12-21) and no HTML
@@ -1248,8 +1347,9 @@ export async function generateStep(actor: UpworkActor, id: string, step: Proposa
  * Run all: every step that is empty, out of date or failed, in order. The first is handed to betaU by the page.
  * With reference work (the default, 2026-12-17) Use value turns on and card 1 runs only while it is empty;
  * without, Use value turns off and card 1 never runs (step 2 gets no "Past project").
+ * `short` (PLAN.md §18, 2026-12-29): after the last card, the CV and the short email made from it, which Apply sends.
  */
-export async function runAll(actor: UpworkActor, id: string, reference = true, applyFrom: string | null = null): Promise<ProposalStarted> {
+export async function runAll(actor: UpworkActor, id: string, reference = true, applyFrom: string | null = null, short = false): Promise<ProposalStarted> {
   const link = await ownLink(actor, id);
   await expireStale(link, await stepRows(link.id));
   // Every prompt Run all needs is asked for at once, before anything changes (2026-12-22): from the first card with
@@ -1260,16 +1360,20 @@ export async function runAll(actor: UpworkActor, id: string, reference = true, a
   const missing = PROPOSAL_STEPS.filter((step) => from !== undefined && step >= from && now.prompts[step].source === 'missing');
   if (missing.length) throw new PromptMissingError(missing);
   // Its email with the AI's HTML needs that prompt at the end: said now, not after four cards.
-  if (applyFrom && link.proposalHtmlBy) {
+  if (applyFrom && link.proposalHtmlBy && !short) {
     const key = link.proposalHtmlBy === 'ai' ? 'html' : 'website';
     if ((await htmlPromptOf(link.userId, key)).source === 'missing') throw new HtmlPromptMissingError(key);
   }
-  if (link.proposalCv) {
+  if (short) {
+    if (!link.proposalBidderName?.trim()) throw new BadRequestError('Choose the bidder first: the CV is theirs.');
+    if (!(await cvFactsOf(link.userId, link.proposalBidderName))) throw new BadRequestError(NO_FACTS);
+    if (applyFrom) await refuseCvInBrowser(link.userId, applyFrom, true);
+  } else if (link.proposalCv) {
     if (!(await cvTemplateOf(link.userId, link.proposalBidderName))) throw new BadRequestError(NO_TEMPLATE);
     if (applyFrom) await refuseCvInBrowser(link.userId, applyFrom);
   }
   // "Run all + Apply by email" (2026-12-19): the mailbox the email goes out from when Run all ends.
-  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: reference, proposalApplyAfter: applyFrom } });
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalUseLinks: reference, proposalApplyAfter: applyFrom, proposalMailKind: short ? 'short' : null } });
   const rows = byStep(await stepRows(link.id));
   if (PROPOSAL_STEPS.some((step) => RUNNING.includes(rows.get(step)?.status ?? ''))) {
     // A step runs now: Run all goes on after it.
@@ -1277,13 +1381,13 @@ export async function runAll(actor: UpworkActor, id: string, reference = true, a
     return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
   }
   const next = nextToRun(rows, await contextOf(link));
-  const cvIs = next ? 'no' : await cvNeed(link);
-  if (cvIs !== 'no') {
-    // Every step is done: only the CV is left (the page hands a window's task to betaU).
+  const extra = next ? null : await extraNeed(link);
+  if (extra) {
+    // Every step is done: only the CV (or the short email) is left (the page hands a window's task to betaU).
     await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: true } });
-    if (cvIs === 'running') return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
+    if (extra.running) return { view: await view(link, actor.id), task: null, done: Promise.resolve() };
     try {
-      const started = await startCv(link, {}, false);
+      const started = await startExtra(link, extra.step, {}, false);
       return { view: await view(link, actor.id), ...started };
     } catch (error) {
       await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalRunAll: false, proposalApplyAfter: null } });
@@ -1578,8 +1682,9 @@ export async function downloadCv(actor: UpworkActor, id: string, format: CvForma
   return cvFile(await withDetails(link.userId, build), format);
 }
 
-/** The CV the job's email carries (null: "CV" is not ticked). Ticked and not ready: refused, saying why. */
-export async function cvForEmail(link: LinkRow): Promise<CvBuild | null> {
+/** The CV the job's email carries (null: none). Not ready: refused, saying why. `mailbox`: the address it goes from. */
+export async function cvForEmail(link: LinkRow, mailbox: string | null = null): Promise<MailCv | null> {
+  if (mailKindOf(link) === 'short') return bidCvForEmail(link, mailbox);
   if (!link.proposalCv) return null;
   const row = await cvRowOf(link.id);
   if (row && RUNNING.includes(row.status)) throw new BadRequestError('The CV is being made: wait for it, or untick CV.');
@@ -1591,11 +1696,185 @@ export async function cvForEmail(link: LinkRow): Promise<CvBuild | null> {
 }
 
 /** A mailbox signed in in the browser: betaU and betaM type the email there, and cannot attach a file. */
-export async function refuseCvInBrowser(userId: string, mailboxId: string): Promise<void> {
+export async function refuseCvInBrowser(userId: string, mailboxId: string, short = false): Promise<void> {
   const box = await prisma.upworkMailbox.findFirst({ where: { id: mailboxId, userId }, select: { kind: true, address: true } });
   if (box?.kind === 'browser') {
-    throw new BadRequestError(`${box.address} sends from your browser, which cannot attach the CV. Add it with an app password (My profile → Mail), pick another mailbox, or untick CV.`);
+    const instead = short ? 'send the full proposal' : 'untick CV';
+    throw new BadRequestError(`${box.address} sends from your browser, which cannot attach the CV. Add it with an app password (My profile → Mail), pick another mailbox, or ${instead}.`);
   }
+}
+
+// ------------------------------------------------------------------ steps 8 and 9: short email + CV (PLAN.md §18, bid-cv.ts)
+
+const NO_FACTS = 'Write this bidder’s facts first (Run all → Short email + CV, or Facts on the CV card): the CV’s experience comes only from them.';
+
+export const mailKindOf = (link: { proposalMailKind: string | null }): 'full' | 'short' => (link.proposalMailKind === 'short' ? 'short' : 'full');
+const isShortStep = (step: number): step is ShortStep => (SHORT_STEPS as readonly number[]).includes(step);
+
+/** What both are made from now; `letter` '' without a proposal, `facts` '' without facts. */
+type ShortFrom = ShortSource & { prompts: Record<ShortStep, string> };
+
+/** The last card's text (card 4 after Run all), without the screening answers. */
+const lastLetter = (rows: StepRow[]): string => {
+  const last = [...rows].reverse().find((row) => row.step >= 2 && row.step <= 4 && row.text?.trim());
+  return last?.text ? splitProposal(last.text).letter.trim() : '';
+};
+
+async function shortSource(link: LinkRow, given?: StepRow[]): Promise<ShortFrom> {
+  const own = await prisma.upworkJobUser.findUniqueOrThrow({ where: { id: link.id }, select: { proposalBidderName: true } });
+  const [rows, facts, cv, mail] = await Promise.all([
+    given ?? stepRows(link.id),
+    cvFactsOf(link.userId, own.proposalBidderName),
+    htmlPromptOf(link.userId, 'bidCv'),
+    htmlPromptOf(link.userId, 'shortMail'),
+  ]);
+  return {
+    letter: lastLetter(rows),
+    facts: facts?.facts ?? '',
+    bidder: own.proposalBidderName?.trim() ?? '',
+    client: clientOf(link.job).name,
+    job: { title: link.job.title, description: link.job.description, skills: link.job.skills },
+    prompts: { [BID_CV_STEP]: cv.text, [SHORT_STEP]: mail.text },
+  };
+}
+
+const shortInputs = (step: ShortStep, from: ShortFrom): Inputs => ({
+  letter: hashOf(from.letter),
+  facts: hashOf(from.facts),
+  job: hashOf([from.job.title, from.job.description, from.job.skills]),
+  name: from.bidder,
+  prompt: hashOf(from.prompts[step]),
+  ...(step === SHORT_STEP ? { client: hashOf(from.client) } : {}),
+});
+
+const SHORT_WHY: Record<string, string> = {
+  letter: 'the proposal changed',
+  facts: 'the facts changed',
+  job: 'the job changed',
+  name: 'the bidder changed',
+  prompt: 'its prompt changed',
+  client: 'the client’s name changed',
+};
+
+function whyShortOld(step: ShortStep, row: StepRow | undefined, from: ShortFrom | null): string[] {
+  const saved = inputsOf(row?.inputs);
+  if (!row?.text || !saved || !from) return [];
+  const now = shortInputs(step, from);
+  return Object.keys(now).filter((key) => saved[key] !== now[key]).map((key) => SHORT_WHY[key]!);
+}
+
+async function startShort(link: LinkRow, step: ShortStep, given: StepInput, auto: boolean): Promise<{ task: ProposalStarted['task']; done: Promise<void> }> {
+  const rows = await stepRows(link.id);
+  if (rows.some((row) => row.step <= 4 && RUNNING.includes(row.status))) throw new ConflictError('A card is running: this is made from the finished proposal. Wait for it, or press Stop.');
+  const from = await shortSource(link, rows);
+  if (!from.letter) throw new BadRequestError('Write the proposal first: the CV and the short email are made from it.');
+  if (!from.bidder) throw new BadRequestError('Choose the bidder first: the CV is theirs.');
+  if (!from.facts) throw new BadRequestError(NO_FACTS);
+  const what = step === BID_CV_STEP ? ({ step, method: 'proposalBidCv', name: 'The CV' } as const) : ({ step, method: 'proposalShort', name: 'The short email' } as const);
+  const question = step === BID_CV_STEP ? bidCvQuestion(from.prompts[step], from) : shortMailQuestion(from.prompts[step], from);
+  return startExtraRun(link, what, question, shortInputs(step, from), given, auto);
+}
+
+export async function generateShort(actor: UpworkActor, id: string, step: ShortStep, given: StepInput): Promise<ProposalStarted> {
+  const link = await ownLink(actor, id);
+  await expireStale(link, await stepRows(link.id));
+  const started = await startShort(link, step, given, false);
+  return { view: await view(link, actor.id), ...started };
+}
+
+/** "Apply sends": the full proposal, or the short email with the CV. */
+export async function saveMailKind(actor: UpworkActor, id: string, kind: 'full' | 'short'): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalMailKind: kind === 'short' ? 'short' : null } });
+  return view(link, actor.id);
+}
+
+/** The bidder's facts alone (the short email's CV needs no Word template); for every job they bid on. */
+export async function saveFacts(actor: UpworkActor, id: string, facts: string): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  if (!link.proposalBidderName?.trim()) throw new BadRequestError('Choose the bidder first: the facts are theirs.');
+  await saveCvFacts(link.userId, link.proposalBidderName, facts);
+  return view(link, actor.id);
+}
+
+/** The user's own words: up to date with the proposal as it is now, so Run all leaves them until it changes. */
+async function saveShortRow(link: LinkRow, step: ShortStep, text: string, subject: string | null): Promise<void> {
+  const row = await prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId: link.id, step } } });
+  if (row && RUNNING.includes(row.status)) throw new ConflictError('It is being made. Wait for it, or press Stop.');
+  const data = {
+    text,
+    subject,
+    history: asJson(pushed(row)),
+    version: (row?.version ?? 0) + 1,
+    inputs: jsonOrNull(shortInputs(step, await shortSource(link))),
+    status: 'done',
+    message: null,
+    via: 'hand',
+    madeAt: new Date(),
+  };
+  if (row) await prisma.upworkProposalStep.update({ where: { id: row.id }, data });
+  else await prisma.upworkProposalStep.create({ data: { jobUserId: link.id, step, ...data } });
+}
+
+export async function saveBidCv(actor: UpworkActor, id: string, input: unknown): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  const cv = bidCvOf(input);
+  const problems = bidCvProblems(cv);
+  if (problems.length) throw new BadRequestError(`The CV is not ready: ${problems.join('; ')}.`);
+  await saveShortRow(link, BID_CV_STEP, JSON.stringify(cv), null);
+  return view(link, actor.id);
+}
+
+export async function saveShortMail(actor: UpworkActor, id: string, text: string, subject: string | null | undefined): Promise<ProposalView> {
+  const link = await ownLink(actor, id);
+  const title = subject?.replace(/\s+/g, ' ').trim().slice(0, 200) || null;
+  await saveShortRow(link, SHORT_STEP, text.replace(/\r\n?/g, '\n').trim(), title === applicationTitle(link.job.title) ? null : title);
+  return view(link, actor.id);
+}
+
+/** The PDF's parts now: a new phone number or rate needs no new run. */
+async function bidCvBuild(link: LinkRow, json: string, mailbox: string | null): Promise<BidCvBuild> {
+  const bidder = await bidderNamed(link.userId, link.proposalBidderName);
+  return {
+    kind: 'bid',
+    json,
+    name: link.proposalBidderName?.trim() ?? '',
+    country: link.proposalBidderCountry,
+    rate: link.proposalBidderRate,
+    // Taken out on this job (empty): not on the CV either.
+    contact: bidCvContact(bidder, link.proposalBidderWhatsapp ?? bidder?.whatsapp ?? null, mailbox),
+  };
+}
+
+const shortRowOf = (jobUserId: string, step: ShortStep) => prisma.upworkProposalStep.findUnique({ where: { jobUserId_step: { jobUserId, step } } });
+
+/** Preview and PDF: as it would go from the bidder's mailbox (else the last one used). */
+export async function downloadBidCv(actor: UpworkActor, id: string) {
+  const link = await findOwned(actor, id);
+  const row = await shortRowOf(link.id, BID_CV_STEP);
+  if (!row?.text) throw new BadRequestError('The CV is not made yet.');
+  const own = (await bidderNamed(link.userId, link.proposalBidderName))?.profile?.mailboxes[0] ?? null;
+  const last = own ? null : await prisma.upworkUserSettings.findUnique({ where: { userId: link.userId }, select: { lastMailboxId: true } });
+  const box = last?.lastMailboxId ? await prisma.upworkMailbox.findFirst({ where: { id: last.lastMailboxId, userId: link.userId }, select: { address: true } }) : null;
+  return bidCvFile(await bidCvBuild(link, row.text, own ?? box?.address ?? null));
+}
+
+/** Why the short email cannot go yet (none: it can). No CV, no email: it says "attached". */
+export function shortProblems(proposal: Pick<ProposalView, 'bidCv' | 'shortMail'>): string[] {
+  const out: string[] = [];
+  for (const [what, it] of [['CV', proposal.bidCv], ['short email', proposal.shortMail]] as const) {
+    if (RUNNING.includes(it.status)) out.push(`The ${what} is being made.`);
+    else if (!it.made) out.push(`The ${what} is not made yet: Run all → Short email + CV, or Generate on its card.`);
+    else if (it.outOfDate) out.push(`The ${what} is out of date (${it.staleWhy.join(', ')}): generate it again.`);
+  }
+  return out;
+}
+
+async function bidCvForEmail(link: LinkRow, mailbox: string | null): Promise<BidCvBuild> {
+  const problem = shortProblems(await view(link, link.userId))[0];
+  const row = await shortRowOf(link.id, BID_CV_STEP);
+  if (problem || !row?.text) throw new BadRequestError(problem ?? 'The CV is not made yet.');
+  return bidCvBuild(link, row.text, mailbox);
 }
 
 // ------------------------------------------------------------------ betaU's window (ai-tasks.ts)

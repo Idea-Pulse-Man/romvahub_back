@@ -44,6 +44,10 @@ import {
   ProposalStepParamsSchema,
   StepTextSchema,
   RunAllSchema,
+  MailKindSchema,
+  CvFactsSchema,
+  BidCvSchema,
+  ShortMailSchema,
   JobPromptSchema,
   BidderSchema,
   BidderQuerySchema,
@@ -173,6 +177,7 @@ import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type
 import * as bidders from './bidders.js';
 import * as proposal from './proposal.service.js';
 import * as proposalMail from './proposal-mail.js';
+import { BID_CV_STEP, SHORT_STEP } from './bid-cv.js';
 import { CV_FACTS_MAX, cvTemplateFile, exampleTemplate } from './proposal-cv.js';
 import * as mailboxes from './upwork-mailboxes.js';
 import * as mailTasks from './upwork-mail-tasks.js';
@@ -572,7 +577,7 @@ upworkRouter.get('/jobs/:id/proposal', validate({ params: UpworkJobIdParamsSchem
 
 upworkRouter.post('/jobs/:id/proposal/run-all', validate({ params: UpworkJobIdParamsSchema, body: RunAllSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof RunAllSchema>, { id: string }>;
-  res.json(startedView(await proposal.runAll(actor(req), valid.params.id, valid.body.reference ?? true, valid.body.applyFrom ?? null)));
+  res.json(startedView(await proposal.runAll(actor(req), valid.params.id, valid.body.reference ?? true, valid.body.applyFrom ?? null, valid.body.short ?? false)));
 });
 
 upworkRouter.post('/jobs/:id/proposal/stop', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
@@ -653,6 +658,42 @@ upworkRouter.get('/jobs/:id/proposal/cv/file', validate({ params: UpworkJobIdPar
   res.setHeader('Content-Type', file.contentType);
   res.setHeader('Content-Disposition', contentDisposition('attachment', file.filename));
   res.send(file.content);
+});
+
+// Short email + CV (PLAN.md §18, bid-cv.ts): what Apply sends, the bidder's facts, the two runs, their edits, the PDF.
+upworkRouter.put('/jobs/:id/proposal/mail-kind', validate({ params: UpworkJobIdParamsSchema, body: MailKindSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof MailKindSchema>, { id: string }>;
+  res.json(await proposal.saveMailKind(actor(req), valid.params.id, valid.body.kind));
+});
+
+upworkRouter.put('/jobs/:id/proposal/cv/facts', validate({ params: UpworkJobIdParamsSchema, body: CvFactsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof CvFactsSchema>, { id: string }>;
+  res.json(await proposal.saveFacts(actor(req), valid.params.id, valid.body.facts));
+});
+
+for (const [path, step] of [['bid-cv', BID_CV_STEP], ['short-mail', SHORT_STEP]] as const) {
+  upworkRouter.post(`/jobs/:id/proposal/${path}/generate`, validate({ params: UpworkJobIdParamsSchema, body: GenerateStepSchema }), async (req, res) => {
+    const { valid } = req as ValidatedRequest<z.infer<typeof GenerateStepSchema>, { id: string }>;
+    res.json(startedView(await proposal.generateShort(actor(req), valid.params.id, step, valid.body)));
+  });
+}
+
+upworkRouter.put('/jobs/:id/proposal/bid-cv', validate({ params: UpworkJobIdParamsSchema, body: BidCvSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof BidCvSchema>, { id: string }>;
+  res.json(await proposal.saveBidCv(actor(req), valid.params.id, valid.body.cv));
+});
+
+upworkRouter.get('/jobs/:id/proposal/bid-cv/file', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+  const file = await proposal.downloadBidCv(actor(req), valid.params.id);
+  res.setHeader('Content-Type', file.contentType);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', file.filename));
+  res.send(file.content);
+});
+
+upworkRouter.put('/jobs/:id/proposal/short-mail', validate({ params: UpworkJobIdParamsSchema, body: ShortMailSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ShortMailSchema>, { id: string }>;
+  res.json(await proposal.saveShortMail(actor(req), valid.params.id, valid.body.text, valid.body.subject));
 });
 
 // The proposal by email (PLAN.md §1 phase 2): the email as it would go out, its style, the AI's HTML, Apply.

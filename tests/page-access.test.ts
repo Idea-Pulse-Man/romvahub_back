@@ -21,7 +21,7 @@ describe('page access', () => {
     await style().expect(403);
     // The HTML prompts of My profile → Prompts go with it (12-23).
     const prompts = async () => Object.keys((await user.agent.get('/api/upwork/me/prompts').expect(200)).body.prompts);
-    expect(await prompts()).toEqual(['1', '2', '3', '4', 'followup', 'reply']);
+    expect(await prompts()).toEqual(['1', '2', '3', '4', 'followup', 'reply', 'bidCv', 'shortMail']);
     await user.agent.put('/api/upwork/me/prompts').send({ html: 'Mine.' }).expect(403);
     // So do Brand styles and Compose.
     await user.agent.get('/api/upwork/me/brands').expect(403);
@@ -34,7 +34,7 @@ describe('page access', () => {
     const on = await admin.agent.patch(`/api/admin/users/${user.id}`).send({ pages: ['htmlStyle'] }).expect(200);
     expect(on.body.pages).toEqual(['htmlStyle']);
     expect((await style()).status).not.toBe(403);
-    expect(await prompts()).toEqual(['1', '2', '3', '4', 'html', 'website', 'followup', 'reply']);
+    expect(await prompts()).toEqual(['1', '2', '3', '4', 'html', 'website', 'followup', 'reply', 'bidCv', 'shortMail']);
     await user.agent.get('/api/upwork/me/brands').expect(200);
     await user.agent.get('/api/upwork/mail/drafts').expect(200);
     // Turned on: they write their own HTML prompts, and the default's text is not sent to them (an admin edits it).

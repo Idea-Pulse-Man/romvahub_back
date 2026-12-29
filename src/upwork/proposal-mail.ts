@@ -22,7 +22,7 @@ import { prisma } from '../prisma.js';
 import { savedContact } from './contact.service.js';
 import { peopleOf, samePerson } from './people.js';
 import { followUpQuestion, htmlQuestion } from './proposal-text.js';
-import { cvFile, type CvBuild } from './proposal-cv.js';
+import { isBidCv, mailCvFile, type MailCv } from './bid-cv.js';
 import { biddersOf, sameBidder } from './bidders.js';
 import {
   clientOf,
@@ -30,10 +30,12 @@ import {
   htmlPromptOf,
   HtmlPromptMissingError,
   htmlRowOf,
+  mailKindOf,
   ownLink,
   portfolioOf,
   proposalView,
   refuseCvInBrowser,
+  shortProblems,
   startHtmlRun,
   type ProposalLink,
   type ProposalStarted,
@@ -562,14 +564,33 @@ function styleDesigned(style: StyleView): boolean {
   return /<img\b|\{\{\s*(hero|heroBare|sections|sectionBoxes|portfolio|button|logo|logoLight)\s*\}\}/i.test(style.html) || tables >= 3;
 }
 
+/** How the short email goes out: romva's plain letter, whatever HTML the job's full proposal has. */
+const PLAIN_LETTER = { proposalStyle: DEFAULT_STYLE, proposalHtmlBy: null, proposalHtmlEdit: null, proposalHtmlEditHash: null } as const;
+
+/** The proposal with the short email as its letter (`finalStep` null: not made yet). */
+const shortLetter = (proposal: ProposalView): ProposalView => ({
+  ...proposal,
+  final: proposal.shortMail.text,
+  finalSubject: proposal.shortMail.subject,
+  finalStep: proposal.shortMail.text ? 4 : null,
+});
+
+/** The HTML Style tab's changes are the full proposal's. */
+function refuseShort(link: ProposalLink): void {
+  if (mailKindOf(link) === 'short') throw new BadRequestError('This job sends the short email with the CV, which has no HTML design. Pick “The full proposal” at “Apply sends” on the Proposal tab first.');
+}
+
 /**
  * `from`: the mailbox Apply sends from (its address goes in the unsubscribe link); none given: the profile's last
  * mailbox, else the ★ one (the preview).
  */
-async function emailView(link: ProposalLink, actorId: string, from: string | null = null, toGiven: string[] | null = null): Promise<EmailView> {
+async function emailView(given: ProposalLink, actorId: string, from: string | null = null, toGiven: string[] | null = null): Promise<EmailView> {
+  // Short email + CV (PLAN.md §18): the short email instead of the last card, as a plain letter by romva.
+  const short = mailKindOf(given) === 'short';
+  const link: ProposalLink = short ? { ...given, ...PLAIN_LETTER } : given;
   const mine = link.userId === actorId;
   await expireMailTasks(link.userId);
-  const [proposal, settings, row, sentRows, mailTask, queueRows] = await Promise.all([
+  const [full, settings, row, sentRows, mailTask, queueRows] = await Promise.all([
     proposalView(link, actorId),
     mailSettings(link.userId),
     htmlRowOf(link),
@@ -578,6 +599,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
     latestMailTask(link.id),
     prisma.upworkMailQueue.findMany({ where: { jobUserId: link.id, status: { not: 'sent' } }, orderBy: { sendAfter: 'asc' }, take: 10 }),
   ]);
+  const proposal = short ? shortLetter(full) : full;
   // Never emailed: "No more emails" and, PLAN.md §9, those who unsubscribed and the addresses that bounced.
   const { bounced, stopped } = await bannedAmong(link.userId, [...jobRecipients(link.job).list.map((one) => one.email), ...sentRows.map((one) => one.toAddress)]);
   const blocked = [...new Set([...stopped, ...bounced])];
@@ -635,6 +657,7 @@ async function emailView(link: ProposalLink, actorId: string, from: string | nul
   };
 
   const problems: string[] = [];
+  if (short) problems.push(...shortProblems(proposal));
   if (!parts) problems.push('Write the proposal first (step 2 or later).');
   else if (!parts.subject) problems.push('No title yet: generate the proposal, or type a title on its card (✎).');
   if (proposal.steps.some((step) => RUNNING.includes(step.status))) problems.push('A step is running: the text may still change.');
@@ -752,6 +775,7 @@ export async function generateHtml(
   given: StepInput & { mode?: Exclude<HtmlBy, 'romva'> | null; designs?: number | null },
 ): Promise<EmailView & Pick<ProposalStarted, 'task' | 'done'>> {
   const link = await ownLink(actor, id);
+  refuseShort(link);
   const started = await startHtml(link, given, false);
   return { ...(await emailView(await ownLink(actor, id), actor.id)), task: started.task, done: started.done };
 }
@@ -799,6 +823,7 @@ async function startHtml(link: ProposalLink, given: StepInput & { mode?: Exclude
  */
 export async function saveHtmlEdit(actor: UpworkActor, id: string, input: { html?: string | null; keep?: boolean }): Promise<EmailView> {
   const link = await ownLink(actor, id);
+  refuseShort(link);
   const [proposal, settings] = await Promise.all([proposalView(link, actor.id), mailSettings(link.userId)]);
   const parts = partsOf(link, proposal, settings);
   if (input.html === null) {
@@ -820,6 +845,7 @@ export async function saveHtmlEdit(actor: UpworkActor, id: string, input: { html
  */
 export async function saveEmailAsStyle(actor: UpworkActor, id: string): Promise<{ styles: StyleView[]; defaultStyle: string; name: string }> {
   const link = await ownLink(actor, id);
+  refuseShort(link);
   const view = await emailView(link, actor.id);
   if (!view.html || !view.text) throw new BadRequestError('Make the HTML first.');
   const [proposal, settings] = await Promise.all([proposalView(link, actor.id), mailSettings(link.userId)]);
@@ -842,6 +868,7 @@ export async function saveEmailAsStyle(actor: UpworkActor, id: string): Promise<
  */
 export async function recolorEmail(actor: UpworkActor, id: string, input: { map?: Record<string, string> | null; brand?: string | null }): Promise<EmailView> {
   const link = await ownLink(actor, id);
+  refuseShort(link);
   if (input.brand !== undefined) {
     await prisma.upworkJobUser.update({ where: { id: link.id }, data: { proposalBrand: input.brand ? (await brandOf(link.userId, input.brand)).key : null } });
   }
@@ -870,8 +897,8 @@ export async function sendTest(actor: UpworkActor, id: string, mailboxId: string
   const box = await ownMailbox(link.userId, mailboxId);
   const to = toGiven?.trim().toLowerCase() || box.address;
   await refuseBanned(link.userId, to);
-  const cv = await cvForEmail(link);
-  if (cv) await refuseCvInBrowser(link.userId, box.id);
+  const cv = await cvForEmail(link, box.address);
+  if (cv) await refuseCvInBrowser(link.userId, box.id, isBidCv(cv));
   const now = await emailView(link, link.userId, box.address, null);
   if (!now.subject || !now.html || !now.text) throw new BadRequestError(now.problems[0] ?? 'The email is not ready yet.');
   const subject = `[Test] ${now.subject}`;
@@ -881,7 +908,7 @@ export async function sendTest(actor: UpworkActor, id: string, mailboxId: string
     const testTask = await startMailTask({ userId: link.userId, jobUserId: null, mailbox: box, to, subject, html, text: now.text });
     return { ...now, testTask };
   }
-  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text: now.text, unsubscribe: true, ...(cv ? { attachments: [await cvFile(cv, 'pdf')] } : {}) });
+  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text: now.text, unsubscribe: true, ...(cv ? { attachments: [await mailCvFile(cv)] } : {}) });
   return now;
 }
 
@@ -910,8 +937,8 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
   if (blocking.length) throw new BadRequestError(blocking[0]!);
   if (!now.subject || !now.html || !now.text || !now.to.length) throw new BadRequestError('The email is not ready yet.');
   // The CV ticked on the Proposal tab (2026-12-23) goes with it, as a PDF.
-  const cv = await cvForEmail(link);
-  if (cv) await refuseCvInBrowser(link.userId, box.id);
+  const cv = await cvForEmail(link, box.address);
+  if (cv) await refuseCvInBrowser(link.userId, box.id, isBidCv(cv));
   await checkWarmup(box, (await mailSettings(link.userId)).dailyLimit);
   const to = now.to.join(', ');
   // Inbox first (PLAN.md §6): the plain letter; the designed email waits for the Follow up.
@@ -927,9 +954,9 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
   const subject = now.subject;
   const text = now.text;
   await sendOrQueue(link, box, 'proposal', { to, subject, html, text, fromName: link.proposalBidderName, heldDesign, cv }, async () => {
-    const attachments = cv ? [await cvFile(cv, 'pdf')] : undefined;
+    const attachments = cv ? [await mailCvFile(cv)] : undefined;
     const sent = await sendFrom(link.userId, mailboxId, { attachments, fromName: link.proposalBidderName, to, subject, html, text, unsubscribe: true });
-    await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject, messageId: sent.messageId, threadId: sent.threadId, heldDesign });
+    await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject, messageId: sent.messageId, threadId: sent.threadId, heldDesign, short: isBidCv(cv) });
   });
 }
 
@@ -941,7 +968,7 @@ async function sendOrQueue(
   link: ProposalLink,
   box: { id: string; sendGapMinutes: number; sendGapRandom: boolean },
   kind: SentKind,
-  mail: { to: string; subject: string; html: string; text: string; fromName: string | null; heldDesign?: boolean; cv?: CvBuild | null },
+  mail: { to: string; subject: string; html: string; text: string; fromName: string | null; heldDesign?: boolean; cv?: MailCv | null },
   sendNowWork: () => Promise<void>,
 ): Promise<void> {
   await inMailboxTurn(box.id, async () => {
@@ -1002,7 +1029,7 @@ export async function startFollowUpAi(link: ProposalLink, given: RouteInput = {}
   if (!bid) throw new BadRequestError('Send the proposal first: a follow-up comes after it.');
   const question = followUpQuestion({
     prompt: prompt.text,
-    first: { subject: bid.subject, letter: proposal.final, sentAt: bid.sentAt, to: bid.toAddress },
+    first: { subject: bid.subject, letter: bid.mailKind === 'short' ? (proposal.shortMail.text ?? proposal.final) : proposal.final, sentAt: bid.sentAt, to: bid.toAddress },
     followUps,
     bidder: bid.bidderName,
     bidderCountry: bid.bidderCountry,
@@ -1052,7 +1079,7 @@ export async function followUpSend(fresh: ProposalLink): Promise<void> {
     signature: signatureFor(settings, follow.bidderName),
   };
   await checkWarmup(box, settings.dailyLimit);
-  const jobStyle = await styleOf(fresh.userId, fresh.proposalStyle ?? settings.defaultStyle);
+  const jobStyle = await styleOf(fresh.userId, mailKindOf(fresh) === 'short' ? DEFAULT_STYLE : fresh.proposalStyle ?? settings.defaultStyle);
   const style = jobStyle.group === 'letter' ? jobStyle : await styleOf(fresh.userId, 'us-cold');
   let html = fillStyle(style.html, parts);
   let plain = emailText(parts);

@@ -17,7 +17,7 @@ import { plainHtml, quoteOf } from './mail-folders.js';
 import { replyOf, threadOf } from './mail-inbox.js';
 import { newPart, type InboxItem } from './mail-replies.js';
 import type { RouteInput } from './methods.js';
-import { cvTemplateOf } from './proposal-cv.js';
+import { cvFactsOf } from './proposal-cv.js';
 import { reSubject } from './proposal-mail.js';
 import { ANSWER_FORMAT } from './proposal-text.js';
 import { clientOf, htmlPromptOf, ownLink, proposalView, type ProposalLink } from './proposal.service.js';
@@ -269,14 +269,15 @@ async function ask(link: ProposalLink, text: string | null, given: RouteInput): 
   const [prompt, proposal, bid, facts, rows] = await Promise.all([
     htmlPromptOf(link.userId, 'reply'),
     proposalView(link, link.userId),
-    prisma.upworkMailSent.findFirst({ where: { jobUserId: link.id, kind: 'proposal' }, orderBy: { sentAt: 'desc' }, select: { bidderName: true, bidderCountry: true } }),
-    cvTemplateOf(link.userId, link.proposalBidderName),
+    prisma.upworkMailSent.findFirst({ where: { jobUserId: link.id, kind: 'proposal' }, orderBy: { sentAt: 'desc' }, select: { bidderName: true, bidderCountry: true, mailKind: true } }),
+    cvFactsOf(link.userId, link.proposalBidderName),
     rowsOf(link.id),
   ]);
   const question = replyQuestion({
     prompt: prompt.text,
     job: { title: link.job.title, description: link.job.description },
-    proposal: proposal.final,
+    // The short email with the CV went (PLAN.md §18): that is what the client read; the CV was made from the full one.
+    proposal: bid?.mailKind === 'short' && proposal.shortMail.text ? `${proposal.shortMail.text}\n\n(My CV was attached. It was made from this:)\n\n${proposal.final ?? ''}` : proposal.final,
     client: lastClient(rows)?.fromName ?? clientOf(link.job).name,
     me: { name: bid?.bidderName ?? link.proposalBidderName, country: bid?.bidderCountry ?? link.proposalBidderCountry, rate: link.proposalBidderRate, facts: facts?.facts ?? null },
     chat: rows.filter((row) => row.status === 'done' && row.text.trim()),

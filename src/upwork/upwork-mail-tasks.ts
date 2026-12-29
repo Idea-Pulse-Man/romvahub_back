@@ -190,7 +190,7 @@ export async function takeMailTask(userId: string, id: string, { peek = false } 
  */
 export async function recordSent(
   jobUserId: string,
-  sent: { mailboxId: string | null; from: string; to: string; subject: string; messageId: string | null; threadId?: string | null; heldDesign?: boolean; kind?: SentKind },
+  sent: { mailboxId: string | null; from: string; to: string; subject: string; messageId: string | null; threadId?: string | null; heldDesign?: boolean; kind?: SentKind; short?: boolean },
 ): Promise<void> {
   const link = await prisma.upworkJobUser.findUnique({
     where: { id: jobUserId },
@@ -214,6 +214,8 @@ export async function recordSent(
       threadId: sent.threadId ?? null,
       heldDesign: sent.heldDesign ?? false,
       kind,
+      // PLAN.md §18: the short email with the CV, for Tracking and the follow-up.
+      mailKind: sent.short ? 'short' : null,
       bidderName: first ? first.bidderName : link.proposalBidderName,
       bidderCountry: first ? first.bidderCountry : link.proposalBidderCountry,
     },

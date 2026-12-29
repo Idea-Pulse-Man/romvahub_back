@@ -280,7 +280,7 @@ function jobView(link: LinkRow, full: boolean) {
     reach: { ...reach, person: english(reach.person) },
     status: link.status.toLowerCase() as 'new' | 'saved' | 'applied' | 'reply' | 'warm' | 'flagged' | 'skipped',
     /** The Proposal tab's cards 2, 3 and 4 all have text (2026-12-21): shown as "Ready", never stored as a status. */
-    readyToBid: READY_STEPS.every((step) => link.proposalSteps.some((one) => one.step === step)),
+    readyToBid: readyStepsOf(link.proposalMailKind).every((step) => link.proposalSteps.some((one) => one.step === step)),
     /** Its email on the way out (2026-12-23): shown instead of "Ready", with when it goes. */
     outgoing: outgoingOf(link),
     /** Its last email went out then (null: none sent from romva): shown as "Sent". */
@@ -328,8 +328,11 @@ async function learnJobsEnglish(
 
 /** The Proposal tab's cards 2, 3 and 4: all three with text = "Ready" (shown only, not a status). */
 const READY_STEPS = [2, 3, 4];
+/** Short email + CV (PLAN.md §18): its CV (8) and email (9) too. */
+const SHORT_READY_STEPS = [...READY_STEPS, 8, 9];
+const readyStepsOf = (mailKind: string | null) => (mailKind === 'short' ? SHORT_READY_STEPS : READY_STEPS);
 /** Only which of cards 2–4 have text (not the texts): for `readyToBid`. Kept out of `as const` (Prisma's arrays are not read-only). */
-const readyWhere: Prisma.UpworkProposalStepWhereInput = { step: { in: READY_STEPS }, NOT: [{ text: null }, { text: '' }] };
+const readyWhere: Prisma.UpworkProposalStepWhereInput = { step: { in: SHORT_READY_STEPS }, NOT: [{ text: null }, { text: '' }] };
 const readySteps = { where: readyWhere, select: { step: true } } as const;
 
 /** The job's emails not sent yet: in the mailbox's queue (PLAN.md §7), or with the browser that sends them. */

@@ -30,7 +30,7 @@ import { htmlPromptOf, HtmlPromptMissingError, portfolioOf, type StepInput } fro
 import { splitTitle, proposalResult } from './proposal-text.js';
 import { isEmail, ownMailbox, sendFrom } from './upwork-mailboxes.js';
 import { findOwned, type UpworkActor } from './upwork.service.js';
-import { cvBuildOf, cvFile } from './proposal-cv.js';
+import { isBidCv, mailCvFile, mailCvOf } from './bid-cv.js';
 
 export interface DraftRecipient {
   email: string;
@@ -532,10 +532,10 @@ async function sendJobMail(item: QueueRow): Promise<void> {
   }
   const reply = kind === 'followup' ? await threadOf(item.jobUserId!, to.split(/[,;]\s*/)) : null;
   // The CV ticked when it was queued (2026-12-23).
-  const cv = cvBuildOf(item.cv);
-  const attachments = cv ? [await cvFile(cv, 'pdf')] : undefined;
+  const cv = mailCvOf(item.cv);
+  const attachments = cv ? [await mailCvFile(cv)] : undefined;
   const result = await sendFrom(item.userId, item.mailboxId, { attachments, fromName: item.fromName, to, subject: item.subject, html: item.html, text: item.text, unsubscribe: true, reply });
-  await recordSent(item.jobUserId!, { mailboxId: result.mailboxId, from: result.from, to, subject: item.subject, messageId: result.messageId, threadId: result.threadId, heldDesign: item.heldDesign, kind });
+  await recordSent(item.jobUserId!, { mailboxId: result.mailboxId, from: result.from, to, subject: item.subject, messageId: result.messageId, threadId: result.threadId, heldDesign: item.heldDesign, kind, short: isBidCv(cv) });
   await prisma.upworkMailQueue.delete({ where: { id: item.id } });
 }
 

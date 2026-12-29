@@ -5,6 +5,7 @@ import cors from 'cors';
 import * as helmetModule from 'helmet';
 import type { HelmetOptions } from 'helmet';
 import { pinoHttp } from 'pino-http';
+import { compressJson } from './http/compress-json.js';
 import swaggerUi from 'swagger-ui-express';
 
 import { env } from './env.js';
@@ -113,6 +114,7 @@ export function createApp(): Express {
   );
 
   const api = Router();
+  api.use(compressJson);
   api.use('/auth', authRouter);
   api.use('/bids', bidsRouter);
   api.use('/jobs', jobsRouter);

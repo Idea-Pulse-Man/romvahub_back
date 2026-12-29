@@ -32,7 +32,7 @@ import {
   parseFingerprint,
   type ProofFingerprint,
 } from '../proof/fingerprint.js';
-import { bidInclude, bidOmitHeavy, candidatePhotoKey, toApiBid, type BidRow } from './bids.mapper.js';
+import { bidInclude, bidOmitBrief, bidOmitHeavy, candidatePhotoKey, toApiBid, type BidRow } from './bids.mapper.js';
 import { HAS_RESUME, NO_RESUME } from '../resume/store/resume-store.js';
 import { dropCopiesQuietly, dropKept } from '../resume/store/folder.js';
 import { filesFollowStatus } from '../resume/store/file-rules.js';
@@ -59,8 +59,8 @@ import {
  * way, but the map is what keeps the same photo from being signed to six
  * different URLs on one page, which would defeat any caching the browser does.
  */
-/** A bid row as a list reads it: the big JSON columns may be left out (`bidOmitHeavy`). */
-type Heavy = keyof typeof bidOmitHeavy;
+/** A bid row as a list reads it: the big columns may be left out (`bidOmitHeavy`, `bidOmitBrief`). */
+type Heavy = keyof typeof bidOmitBrief;
 type AnyBidRow = Omit<BidRow, Heavy> & Partial<Pick<BidRow, Heavy>>;
 
 interface HeavyFacts {
@@ -69,6 +69,7 @@ interface HeavyFacts {
   document: string | null;
   letter: boolean;
   chat: number | null;
+  description: boolean;
 }
 
 /**
@@ -86,14 +87,15 @@ async function heavyFacts(ids: string[]): Promise<Map<string, HeavyFacts>> {
             ELSE md5("resumeAnswer"::text || '|' || coalesce("resumeBuild"::text, '')) END AS answer,
        CASE WHEN ${isNull('resumeDocument')} THEN NULL ELSE md5("resumeDocument"::text) END AS document,
        NOT ${isNull('coverLetterDocument')} AS letter,
-       CASE WHEN jsonb_typeof("applicationChat") = 'array' THEN jsonb_array_length("applicationChat") END AS chat
+       CASE WHEN jsonb_typeof("applicationChat") = 'array' THEN jsonb_array_length("applicationChat") END AS chat,
+       coalesce("jobDescription" ~ '\\S', false) AS description
      FROM "bids" WHERE id = ANY($1::uuid[])`,
     ids,
   );
   return new Map(rows.map((row) => [row.id, { ...row, chat: row.chat === null ? null : Number(row.chat) }]));
 }
 
-async function mapBids(input: AnyBidRow[]): Promise<Bid[]> {
+async function mapBids(input: AnyBidRow[], { brief = false }: { brief?: boolean } = {}): Promise<Bid[]> {
   // Small stand-ins for the big columns: what `toApiBid` reads from them is only
   // whether they are there, a fingerprint, and the chat's length.
   const facts = await heavyFacts(input.map((row) => row.id));
@@ -119,7 +121,8 @@ async function mapBids(input: AnyBidRow[]): Promise<Bid[]> {
 
   return rows.map((row, index) => {
     const key = candidatePhotoKey(row);
-    return toApiBid(row, key ? signed.get(key) : undefined, proofs[index]);
+    const bid = toApiBid(row, key ? signed.get(key) : undefined, proofs[index]);
+    return brief ? { ...bid, hasJobDescription: facts.get(row.id)?.description ?? false } : bid;
   });
 }
 
@@ -477,13 +480,34 @@ export async function listBids(actor: Actor, query: ListBidsQuery = {}): Promise
   const where = await listWhere(actor, query);
   const orderBy = listOrderBy(query.sort, query.dir);
   const halves = madeSplit(query) ?? [{}];
+  const omit = query.brief ? bidOmitBrief : bidOmitHeavy;
   const rows = (
     await Promise.all(
-      halves.map((half) => prisma.bid.findMany({ where: { AND: [where, half] }, include: bidInclude, omit: bidOmitHeavy, orderBy })),
+      halves.map((half) => prisma.bid.findMany({ where: { AND: [where, half] }, include: bidInclude, omit, orderBy })),
     )
   ).flat();
 
-  return mapBids(rows);
+  return mapBids(rows, { brief: query.brief });
+}
+
+/**
+ * `openOn`: the status group the table opens on, chosen here from one count of every status, so the page needs
+ * one request instead of a count per group and then the rows.
+ */
+async function openingQuery(actor: Actor, query: ListBidsQuery): Promise<{ query: ListBidsQuery; openedOn?: number | null }> {
+  if (!query.openOn) return { query };
+  const { openOn, ...rest } = query;
+  const counted = await prisma.bid.groupBy({
+    by: ['status'],
+    where: await listWhere(actor, { ...rest, status: undefined, statuses: undefined }),
+    _count: { _all: true },
+  });
+  const there = new Set<string>(counted.map((group) => group.status));
+  const index = openOn.findIndex((group) => group.some((status) => there.has(toDbStatus(status))));
+  return {
+    query: { ...rest, status: undefined, statuses: index >= 0 ? openOn[index] : undefined },
+    openedOn: index >= 0 ? index : null,
+  };
 }
 
 /**
@@ -493,7 +517,8 @@ export async function listBids(actor: Actor, query: ListBidsQuery = {}): Promise
  * moment: a row deleted between the two would otherwise leave the table
  * announcing 51 applications and showing 50.
  */
-export async function listBidsPage(actor: Actor, query: ListBidsQuery): Promise<BidPage> {
+export async function listBidsPage(actor: Actor, asked: ListBidsQuery): Promise<BidPage> {
+  const { query, openedOn } = await openingQuery(actor, asked);
   const page = query.page ?? 1;
   const pageSize = query.pageSize ?? DEFAULT_PAGE_SIZE;
   const where = await listWhere(actor, query);
@@ -506,8 +531,9 @@ export async function listBidsPage(actor: Actor, query: ListBidsQuery): Promise<
   const orderBy = listOrderBy(query.sort, query.dir);
   const skip = (page - 1) * pageSize;
   const halves = madeSplit(query);
+  const omit = query.brief ? bidOmitBrief : bidOmitHeavy;
   let total: number;
-  let rows: Awaited<ReturnType<typeof prisma.bid.findMany<{ include: typeof bidInclude; omit: typeof bidOmitHeavy }>>>;
+  let rows: AnyBidRow[];
   if (halves) {
     // Resume / Cover Letter: the first half's rows, then the second's, paged across both.
     const [first, second] = halves.map((half) => ({ AND: [where, half] }));
@@ -515,12 +541,12 @@ export async function listBidsPage(actor: Actor, query: ListBidsQuery): Promise<
     total = firstCount + secondCount;
     const fromFirst = Math.max(0, Math.min(pageSize, firstCount - skip));
     const [a, b] = await Promise.all([
-      fromFirst > 0 ? prisma.bid.findMany({ where: first, include: bidInclude, omit: bidOmitHeavy, orderBy, skip, take: fromFirst }) : [],
+      fromFirst > 0 ? prisma.bid.findMany({ where: first, include: bidInclude, omit, orderBy, skip, take: fromFirst }) : [],
       pageSize - fromFirst > 0
         ? prisma.bid.findMany({
             where: second,
             include: bidInclude,
-            omit: bidOmitHeavy,
+            omit,
             orderBy,
             skip: Math.max(0, skip - firstCount),
             take: pageSize - fromFirst,
@@ -531,12 +557,13 @@ export async function listBidsPage(actor: Actor, query: ListBidsQuery): Promise<
   } else {
     [total, rows] = await Promise.all([
       prisma.bid.count({ where }),
-      prisma.bid.findMany({ where, include: bidInclude, omit: bidOmitHeavy, orderBy, skip, take: pageSize }),
+      prisma.bid.findMany({ where, include: bidInclude, omit, orderBy, skip, take: pageSize }),
     ]);
   }
 
   return {
-    items: await mapBids(rows),
+    items: await mapBids(rows, { brief: query.brief }),
+    ...(openedOn !== undefined ? { openedOn } : {}),
     page,
     pageSize,
     total,

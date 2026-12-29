@@ -89,10 +89,13 @@ async function translateOne(text: string): Promise<void> {
  * Makes the English of these texts known (from the table, else from Google),
  * waiting at most a few seconds: a translation still running then is kept for
  * the next time the page is read.
+ *
+ * `wait: false` (the Jobs list, 2026-12-29): only the saved ones are read, and the new ones are translated while
+ * the page is already on its way. True: some are still being translated, so the page is worth reading again soon.
  */
-export async function learnEnglish(texts: Iterable<string | null | undefined>): Promise<void> {
+export async function learnEnglish(texts: Iterable<string | null | undefined>, { wait = true }: { wait?: boolean } = {}): Promise<boolean> {
   const wanted = [...new Set([...texts].filter(isForeign).map(clip))].filter((text) => !known.has(text));
-  if (wanted.length === 0) return;
+  if (wanted.length === 0) return false;
   try {
     const saved = await prisma.textTranslation.findMany({ where: { id: { in: wanted.map(keyOf) } }, select: { text: true, english: true } });
     for (const row of saved) remember(row.text, row.english);
@@ -101,7 +104,7 @@ export async function learnEnglish(texts: Iterable<string | null | undefined>): 
   }
   const now = Date.now();
   const missing = wanted.filter((text) => !known.has(text) && now - (failed.get(text) ?? 0) > RETRY_MS);
-  if (missing.length === 0) return;
+  if (missing.length === 0) return false;
   const work = (async () => {
     for (let i = 0; i < missing.length; i += AT_ONCE) {
       await Promise.all(
@@ -116,9 +119,11 @@ export async function learnEnglish(texts: Iterable<string | null | undefined>): 
       );
     }
   })();
+  if (!wait) return true;
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([work, new Promise<void>((resolve) => (timer = setTimeout(resolve, WAIT_MS)))]);
   clearTimeout(timer);
+  return missing.some((text) => running.has(text));
 }
 
 /** For the tests: forget what is known in memory. */

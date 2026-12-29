@@ -275,6 +275,26 @@ export const ListBidsQuerySchema = z.object({
     .enum(['asc', 'desc'])
     .optional()
     .describe('A header clicked once more: the other way round. Unset: the way each sort starts (dates newest first, names A–Z).'),
+  brief: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional()
+    .describe(
+      'Leaves each job description out (`true`): `hasJobDescription` says whether there is one, and ' +
+        '`GET /api/bids/{id}` has it. What the website asks for.',
+    ),
+  openOn: z
+    .string()
+    .trim()
+    .max(1000)
+    .transform((value) => value.split('|').map((group) => group.split(',').map((status) => status.trim()).filter(Boolean)))
+    .pipe(z.array(z.array(BidStatusSchema).min(1).max(BID_STATUSES.length)).min(1).max(5))
+    .optional()
+    .describe(
+      'With a page: status groups (comma-separated), divided by `|`. The page is of the first group that has any ' +
+        'application, else of every status; `openedOn` in the answer is that group\'s place (0, 1…) or null. ' +
+        'How the Applications table opens, in one request.',
+    ),
   page: pageNumber.optional().describe('1-based. Sending it, or `pageSize`, answers with a page rather than the whole list.'),
   pageSize: pageSize.optional().describe(`Rows per page, 1–${MAX_PAGE_SIZE}. Defaults to ${DEFAULT_PAGE_SIZE} when paging.`),
 });

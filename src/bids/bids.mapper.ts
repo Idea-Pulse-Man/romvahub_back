@@ -35,6 +35,9 @@ export const bidOmitHeavy = {
   applicationChat: true,
 } as const;
 
+/** A brief list (`brief=true`) leaves the job description out too: 100 of them are most of a page's size. */
+export const bidOmitBrief = { ...bidOmitHeavy, jobDescription: true } as const;
+
 export const bidInclude = {
   interviews: { orderBy: { dateTime: 'asc' } },
   // The steps travel with every bid — the Pipeline card draws them — but a
@@ -239,7 +242,8 @@ export function toApiBid(row: BidRow, photoUrl?: string, proofUrl?: string): Bid
   if (row.resumeMadeAt) bid.resumeMadeAt = formatInstant(row.resumeMadeAt);
 
   if (row.jobUrl !== null) bid.jobUrl = row.jobUrl;
-  if (row.jobDescription !== null) bid.jobDescription = row.jobDescription;
+  // Left out of a brief list (`brief=true`), where `hasJobDescription` stands for it.
+  if (row.jobDescription != null) bid.jobDescription = row.jobDescription;
   if (row.postedAt) bid.postedAt = formatInstant(row.postedAt);
   if (row.rateType !== null) bid.rateType = fromDbRateType(row.rateType);
 

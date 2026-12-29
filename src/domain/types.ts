@@ -173,6 +173,8 @@ export interface Bid {
   jobUrl?: string;
   location: string;
   jobDescription?: string;
+  /** Only in a brief list, which leaves `jobDescription` out: whether there is one. */
+  hasJobDescription?: boolean;
   /** When the job board says the posting went up (ISO instant), if known. */
   postedAt?: string;
   rateType?: RateType;
@@ -292,6 +294,8 @@ export type BidSort =
  */
 export interface BidPage {
   items: Bid[];
+  /** Asked with `openOn`: which of its groups this page shows (0 is the first), null for every status. */
+  openedOn?: number | null;
   page: number;
   pageSize: number;
   total: number;

@@ -1203,3 +1203,48 @@ describe('role permissions', () => {
     });
   });
 });
+
+describe('a light, quick list (2026-12-29)', () => {
+  it('leaves the job descriptions out of a brief list, says which have one, and gzips it', async () => {
+    const user = await createUser();
+    const long = `<p>${'Build reliable things. '.repeat(100)}</p>`;
+    const { id } = await createBid(user, { company: 'With', jobDescription: long });
+    await createBid(user, { company: 'Without', jobDescription: '' });
+
+    for (const [query, itemsOf] of [
+      ['page=1&pageSize=10', (body: { items: unknown[] }) => body.items],
+      ['sort=resume&page=1&pageSize=10', (body: { items: unknown[] }) => body.items],
+      ['', (body: unknown[]) => body],
+    ] as Array<[string, (body: never) => Array<{ company: string; jobDescription?: string; hasJobDescription?: boolean }>]>) {
+      const items = itemsOf((await user.agent.get(`/api/bids?brief=true&${query}`).expect(200)).body as never);
+      expect(items.map((bid) => [bid.company, bid.hasJobDescription, bid.jobDescription]).sort()).toEqual([
+        ['With', true, undefined],
+        ['Without', false, undefined],
+      ]);
+    }
+    // Everyone else (the Qt app, the extensions) still gets it, and so does the one application.
+    const full = await user.agent.get('/api/bids?page=1&pageSize=10').expect(200);
+    expect(full.headers['content-encoding']).toBe('gzip');
+    expect(full.body.items.find((bid: { company: string }) => bid.company === 'With').jobDescription).toBe(long);
+    const plain = await user.agent.get('/api/bids?page=1&pageSize=10').set('Accept-Encoding', 'identity').expect(200);
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(plain.body).toEqual(full.body);
+    // Unchanged: the browser is told so instead of being sent it again.
+    await user.agent.get(`/api/bids/${id}`).set('If-None-Match', (await user.agent.get(`/api/bids/${id}`)).headers['etag']!).expect(304);
+  });
+
+  it('opens on the first status group that has any application, in one request', async () => {
+    const user = await createUser();
+    const open = async () => {
+      const groups = encodeURIComponent('Screening (Round 1),Offer|Draft');
+      const { body } = await user.agent.get(`/api/bids?openOn=${groups}&page=1&pageSize=10`).expect(200);
+      return [body.openedOn, body.total, body.items.map((bid: { company: string }) => bid.company).sort()];
+    };
+    await createBid(user, { company: 'Sent', status: 'Applied' });
+    expect(await open()).toEqual([null, 1, ['Sent']]);
+    await createBid(user, { company: 'Later', status: 'Draft' });
+    expect(await open()).toEqual([1, 1, ['Later']]);
+    await createBid(user, { company: 'Good', status: 'Offer' });
+    expect(await open()).toEqual([0, 1, ['Good']]);
+  });
+});

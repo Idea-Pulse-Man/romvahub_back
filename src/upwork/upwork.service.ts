@@ -307,8 +307,9 @@ function jobView(link: LinkRow, full: boolean) {
  */
 async function learnJobsEnglish(
   rows: Array<{ job: Pick<JobRow, 'contact' | 'people' | 'clientName' | 'clientNames' | 'clientCompany'> }>,
-): Promise<void> {
-  await learnEnglish(
+  options?: { wait?: boolean },
+): Promise<boolean> {
+  return learnEnglish(
     rows.flatMap(({ job }) => {
       const info = savedContact(job.contact);
       return [
@@ -321,6 +322,7 @@ async function learnJobsEnglish(
         job.clientCompany,
       ];
     }),
+    options,
   );
 }
 
@@ -654,7 +656,8 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
       : prisma.upworkJobUser.findMany({ where, orderBy, include: listInclude, skip, take: query.pageSize }),
   ]);
   const seen = await asSeen(actor, rows);
-  await learnJobsEnglish(seen);
+  // The list never waits for Google: it shows the original, and the page reads again in a moment (`translating`).
+  const translating = await learnJobsEnglish(seen, { wait: false });
   const countOf = (status: string) => appliedByStatus.find((group) => group.status === status)?._count._all ?? 0;
   return {
     items: seen.map((row) => toJob(row, { full: false })),
@@ -664,6 +667,7 @@ export async function listJobs(actor: UpworkActor, query: ListUpworkJobsQuery) {
     appliedCount: countOf('APPLIED'),
     replyCount: countOf('REPLY'),
     warmCount: countOf('WARM'),
+    ...(translating ? { translating } : {}),
     trashDays: TRASH_DAYS,
     page: query.page,
     pageSize: query.pageSize,

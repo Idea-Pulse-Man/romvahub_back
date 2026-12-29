@@ -192,6 +192,17 @@ describe('Find LinkedIn', () => {
       // The original stays saved: the searches use it.
       const row = await prisma.upworkJob.findUniqueOrThrow({ where: { id: await jobOf(id) } });
       expect((row.people as Array<{ name: string }>)[0]!.name).toBe('王忻怡');
+      // The Jobs list does not wait for Google: the original first, the English the next time it is read.
+      forgetEnglish();
+      await prisma.textTranslation.deleteMany();
+      let answer = () => {};
+      const slow = new Promise<void>((resolve) => (answer = resolve));
+      translator.english = async (text) => (await slow, words[text] ?? null);
+      const early = (await user.agent.get('/api/upwork/jobs').expect(200)).body;
+      expect(early).toMatchObject({ translating: true, items: [{ reach: { person: '王忻怡' } }] });
+      answer();
+      await expect.poll(async () => (await user.agent.get('/api/upwork/jobs')).body.translating).toBeUndefined();
+      expect((await user.agent.get('/api/upwork/jobs')).body.items[0].reach.person).toBe('Wang Xinyi');
     } finally {
       translator.english = real;
     }

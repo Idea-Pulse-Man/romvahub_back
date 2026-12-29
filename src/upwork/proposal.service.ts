@@ -44,6 +44,7 @@ import {
   referenceItems,
   referenceLinks,
   referenceLinksText,
+  referenceText,
   withSignOff,
   splitProposal,
   splitTitle,
@@ -407,6 +408,8 @@ interface Ctx {
   reference: string | null;
   /** Card 1 was typed or edited by the user: all of it is the value. */
   referenceAll: boolean;
+  /** The same links as read until 2026-12-28 (with the "Why" lines' and "?utm_…"): a step 2 made with them stays up to date. */
+  referenceBefore: string | null;
   /** Step 2's "Client info" (2026-12-17). */
   client: { name: string | null; location: string | null };
   /** Step 2's "Bidder" (2026-12-18): the job's bidder, who signs the proposal; and (2026-12-21) their hourly rate. */
@@ -443,7 +446,8 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
   for (const [key, text] of Object.entries(stepTexts(own?.proposalPrompts))) prompts[Number(key) as ProposalStep] = { text, custom: false, source: 'job' };
   // Typed or edited by the user (2026-12-17): all of it goes to step 2, links or not.
   const referenceAll = first?.via === 'hand' && Boolean(first.text?.trim());
-  const value = !useLinks || !first?.text ? null : referenceAll ? first.text.trim() : referenceLinksText(referenceLinks(first.text, picksOf(first)));
+  const links = (text: string) => referenceLinksText(referenceLinks(text, picksOf(first)));
+  const value = !useLinks || !first?.text ? null : referenceAll ? first.text.trim() : links(referenceText(first.text));
   return {
     prompts,
     portfolio: portfolioOf(settings?.portfolio),
@@ -451,6 +455,7 @@ async function contextOf(link: { id: string; userId: string; job: LinkRow['job']
     useLinks,
     reference: value || null,
     referenceAll,
+    referenceBefore: useLinks && first?.text && !referenceAll ? links(first.text) : null,
     client: clientOf(link.job),
     bidder: {
       name: own?.proposalBidderName ?? null,
@@ -497,6 +502,7 @@ function whyOutOfDate(step: ProposalStep, row: StepRow | undefined, before: Step
     const now = currentInputs(step, ctx);
     // No prompt of their own yet (2026-12-22): a text made on the default before stays good until they fill one in.
     if (ctx.prompts[step].source === 'missing') delete now['prompt'];
+    if (step === 2 && ctx.referenceBefore && saved['reference'] === hashOf(ctx.referenceBefore)) delete now['reference'];
     for (const key of Object.keys(saved)) if (key in now && now[key] !== saved[key]) why.push(INPUT_WHY[key] ?? `${key} changed`);
   }
   return why;
@@ -636,7 +642,9 @@ async function expireStale(link: LinkRow, rows: StepRow[]): Promise<boolean> {
 }
 
 async function stepRows(jobUserId: string): Promise<StepRow[]> {
-  return prisma.upworkProposalStep.findMany({ where: { jobUserId }, orderBy: { step: 'asc' } });
+  const rows = await prisma.upworkProposalStep.findMany({ where: { jobUserId }, orderBy: { step: 'asc' } });
+  // Card 1's list, also one made before 2026-12-28: names and links only. The user's own text stays as typed.
+  return rows.map((row) => (row.step === 1 && row.text && row.via !== 'hand' ? { ...row, text: referenceText(row.text) } : row));
 }
 
 const byStep = (rows: StepRow[]) => new Map(rows.map((row) => [row.step, row]));

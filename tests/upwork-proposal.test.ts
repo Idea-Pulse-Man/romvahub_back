@@ -27,6 +27,7 @@ import {
   referenceItems,
   referenceLinks,
   referenceLinksText,
+  referenceText,
   splitProposal,
 } from '../src/upwork/proposal-text.js';
 
@@ -71,6 +72,30 @@ describe('step 1: live products from the web', () => {
     ]);
     expect(items[1]!.links.map((link) => link.label)).toEqual(['Website', 'Google Play']);
     expect(items[1]!.text).toContain('Why: the same swipe-and-match flow.');
+  });
+});
+
+describe('step 1: names and links only', () => {
+  it('takes out the Why lines and the utm parts; a Why line with the only link is the website', () => {
+    const text = [
+      '1. J4JAYS Skincare — handmade skincare store (United Kingdom)',
+      'Website: https://j4jayskincare.com/',
+      'Why: https://j4jayskincare.com/?utm_source=openai',
+      '2. Plumera — skincare store (United States)',
+      'Website: [plumeraessentials.com](https://plumeraessentials.com/shop?a=1&utm_source=openai&b=2)',
+      '- **Why it matches:** small batches ([site](https://plumeraessentials.com/locations/?utm_source=openai))',
+      '3. Root Science — skincare store (United States)',
+      'Why: botanical. https://shoprootscience.com/?utm_source=openai.',
+    ].join('\n');
+    const clean = referenceText(text);
+    expect(clean).not.toMatch(/why|utm_/i);
+    expect(referenceItems(clean).map((item) => item.links)).toEqual([
+      [{ label: 'Website', url: 'https://j4jayskincare.com/' }],
+      [{ label: 'Website', url: 'https://plumeraessentials.com/shop?a=1&b=2' }],
+      [{ label: 'Website', url: 'https://shoprootscience.com/' }],
+    ]);
+    expect(referenceText(clean)).toBe(clean);
+    expect(referenceText(FIVE_WORKS)).toBe(FIVE_WORKS);
   });
 });
 

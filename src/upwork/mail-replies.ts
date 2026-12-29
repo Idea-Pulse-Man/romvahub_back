@@ -12,6 +12,10 @@
  *   - **replied** (a real answer, not an out-of-office): the job turns Reply, its auto follow-up stops, and the AI
  *     writes an answer on the job's Reply tab (`reply-chat.ts`, 2026-12-28).
  *
+ * The client may answer from another address than the one romva wrote to, or a colleague may (user, 2026-12-29): such an
+ * email is known by the one it answers (In-Reply-To / References = the Message-ID romva sent). IMAP only: Gmail's feed
+ * has no such headers.
+ *
  * Each mark shows next to the email on the job page and the Person cards page. Only an answer rings the bell (user,
  * 2026-12-28: "I need real reply from client or admin send news, only this"), an automatic one as "Auto-reply from …":
  * the client has not answered, so it leaves the job and its follow-up alone.
@@ -39,6 +43,10 @@ export interface InboxItem {
   /** The start of its text (the new part of a reply; for a bounce, enough to hold the address). */
   snippet: string;
   at: Date | null;
+  /** The Message-IDs it answers (IMAP). */
+  refs?: string[];
+  /** Its headers say a machine wrote it (IMAP: Auto-Submitted and the like). */
+  auto?: boolean;
 }
 
 export interface MailMarkView {
@@ -119,7 +127,8 @@ const AUTO_REPLY =
   /automatic reply|auto(matic)?[- ]?(reply|response)|autoreply|out of (the )?office|\booo\b|away from (the )?office|on (vacation|holiday|leave)|abwesenheit|réponse automatique|respuesta automática|risposta automatica/i;
 
 /** An out-of-office or other automatic answer (not the client answering). */
-export function isAutoReply(item: Pick<InboxItem, 'subject' | 'snippet'>): boolean {
+export function isAutoReply(item: Pick<InboxItem, 'subject' | 'snippet' | 'auto'>): boolean {
+  if (item.auto) return true;
   // "This is an automated response": a ticket system, not the client.
   const machine = /\bthis is an auto(mated|matic) (e-?mail|message|reply|response)|\bdo not reply to this (e-?mail|message)/i;
   return AUTO_REPLY.test(item.subject) || machine.test(newPart(item.snippet)) || /^\s*(i am|i'm|i will be) (currently )?(out of|away|on (vacation|holiday|leave))/i.test(item.snippet);
@@ -155,6 +164,7 @@ interface Sent {
   from: string;
   subject: string;
   sentAt: Date;
+  messageId: string | null;
 }
 
 /** Every address romva emailed for this user lately, with what went to it (newest first). */
@@ -162,7 +172,7 @@ export async function emailedBy(userId: string, now = new Date()): Promise<Map<s
   const rows = await prisma.upworkMailSent.findMany({
     where: { sentAt: { gt: new Date(now.getTime() - SENT_DAYS * DAY) }, OR: [{ mailbox: { userId } }, { jobUser: { userId } }] },
     orderBy: { sentAt: 'desc' },
-    select: { jobUserId: true, fromAddress: true, toAddress: true, subject: true, sentAt: true },
+    select: { jobUserId: true, fromAddress: true, toAddress: true, subject: true, sentAt: true, messageId: true },
     take: 5000,
   });
   const map = new Map<string, Sent[]>();
@@ -171,12 +181,34 @@ export async function emailedBy(userId: string, now = new Date()): Promise<Map<s
       const email = one.trim().toLowerCase();
       if (!email) continue;
       const list = map.get(email) ?? [];
-      list.push({ jobUserId: row.jobUserId, from: row.fromAddress.toLowerCase(), subject: row.subject, sentAt: row.sentAt });
+      list.push({ jobUserId: row.jobUserId, from: row.fromAddress.toLowerCase(), subject: row.subject, sentAt: row.sentAt, messageId: row.messageId?.trim() || null });
       map.set(email, list);
     }
   }
   return map;
 }
+
+/** The Message-IDs of what romva sent. */
+export function sentIds(emailed: Map<string, Sent[]>): Set<string> {
+  return new Set([...emailed.values()].flat().flatMap((one) => (one.messageId ? [one.messageId] : [])));
+}
+
+/** An email from an address romva never wrote to: the emails of romva it answers, and who got them. */
+function answeredBy(item: InboxItem, emailed: Map<string, Sent[]>): { to: string[]; sent: Sent[] } {
+  const refs = new Set(item.refs ?? []);
+  const to: string[] = [];
+  const sent: Sent[] = [];
+  if (!refs.size || fromMailSystem(item.fromEmail, item.fromName) || BOUNCE_SUBJECT.test(item.subject)) return { to, sent };
+  for (const [email, list] of emailed) {
+    const hits = list.filter((one) => one.messageId && refs.has(one.messageId));
+    if (!hits.length) continue;
+    to.push(email);
+    sent.push(...hits);
+  }
+  return { to, sent: sent.sort((a, b) => b.sentAt.getTime() - a.sentAt.getTime()) };
+}
+
+const NO_REPLY = /^(no|do-?not|donot)[-._]?reply/i;
 
 /** betaM's list (PLAN.md §9): only emails from these addresses (and mail systems) are sent to romva. */
 export async function watchList(userId: string): Promise<string[]> {
@@ -361,11 +393,12 @@ export async function stopAutoFollow(jobUserId: string, why: string): Promise<vo
   await prisma.upworkJobUser.updateMany({ where: { id: jobUserId, autoFollowState: 'waiting' }, data: { autoFollowState: 'stopped', autoFollowNote: why.slice(0, 300) } });
 }
 
-/** The job a reply answers: the one whose subject it carries, else the newest sent to that address. */
+/** The job a reply answers: the one whose email it answers, else the one whose subject it carries, else the newest sent to that address. */
 function jobAnswered(item: InboxItem, sent: Sent[]): string | null {
   const subject = bare(item.subject);
   const withJob = sent.filter((one) => one.jobUserId);
-  return (withJob.find((one) => subject && bare(one.subject) === subject) ?? withJob[0])?.jobUserId ?? null;
+  const answered = withJob.find((one) => one.messageId && item.refs?.includes(one.messageId));
+  return (answered ?? withJob.find((one) => subject && bare(one.subject) === subject) ?? withJob[0])?.jobUserId ?? null;
 }
 
 /** Out of office and the like: the bell only. One per person in 3 days (it answers every email, and may be read twice). */
@@ -388,6 +421,7 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
   const out: InboxOutcome = { bounced: [], unsubscribed: [], replied: [] };
   if (!items.length) return out;
   const emailed = await emailedBy(userId);
+  const own = new Set((await prisma.upworkMailbox.findMany({ where: { userId }, select: { address: true } })).map((box) => box.address.toLowerCase()));
   for (const raw of items.slice(0, 200)) {
     const item: InboxItem = {
       ...raw,
@@ -408,26 +442,34 @@ export async function noteInbox(userId: string, items: InboxItem[], via: 'betam'
         }
         continue;
       }
-      const sent = emailed.get(item.fromEmail);
-      if (!sent?.length) continue;
-      if (isAutoReply(item)) {
+      // From another address than the one emailed: the email it answers says whose it is. `to`: whom romva wrote to.
+      const known = emailed.get(item.fromEmail);
+      const { to, sent } = known?.length ? { to: [item.fromEmail], sent: known } : own.has(item.fromEmail) ? { to: [], sent: [] } : answeredBy(item, emailed);
+      if (!sent.length) continue;
+      if (isAutoReply(item) || (!known?.length && NO_REPLY.test(item.fromEmail))) {
         await autoReplyBell(userId, item, sent);
         continue;
       }
       const jobIds = [...new Set(sent.map((one) => one.jobUserId).filter((id): id is string => Boolean(id)))];
       const jobs = await jobsOf(jobIds);
       if (isUnsubscribe(item)) {
-        const person = await unsubscribePerson(userId, item, via, item.fromEmail, sent);
-        if (!person) continue;
-        out.unsubscribed.push(...person.emails);
+        // Who of several asked is not known from another address: all of them, as with the one-click link.
+        const gone = new Set<string>();
+        for (const email of new Set([...to, item.fromEmail])) {
+          const person = await unsubscribePerson(userId, item, via, email, sent);
+          person?.emails.forEach((one) => gone.add(one));
+        }
+        out.unsubscribed.push(...gone);
         continue;
       }
       // A real reply: the job turns Reply, its auto follow-up stops.
       const jobUserId = jobAnswered(item, sent);
       const job = jobs.find((one) => one.id === jobUserId) ?? null;
-      const name = job ? personOn(job, item.fromEmail).name : null;
+      const name = known?.length ? (job ? personOn(job, item.fromEmail).name : null) : item.fromName || (job && to.length === 1 ? personOn(job, to[0]!).name : null);
       if (!(await addMark(userId, item, via, { email: item.fromEmail, kind: 'replied', name: name ?? item.fromName, jobUserId }))) continue;
       out.replied.push(item.fromEmail);
+      // The address romva wrote to shows the answer too (its card, Tracking).
+      if (to.length === 1 && to[0] !== item.fromEmail) await addMark(userId, item, via, { email: to[0]!, kind: 'replied', name, jobUserId: null });
       if (job) {
         await stopAutoFollow(job.id, `${name ?? item.fromEmail} replied.`);
         await (await import('./reply-chat.js')).noteClientReply(userId, job.id, item, name);

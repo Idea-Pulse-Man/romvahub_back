@@ -1,6 +1,7 @@
 /** The Reply tab's chat (2026-12-28). No real mail server or AI: `mailSenders` is faked, betaU's answers are handed in. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/prisma.js';
+import { imapCalls, isAutoSource, readInboxes } from '../src/upwork/mail-imap.js';
 import { noteInbox } from '../src/upwork/mail-replies.js';
 import { answerTask } from '../src/upwork/ai-tasks.js';
 import { mailTaskSent } from '../src/upwork/upwork-mail-tasks.js';
@@ -82,6 +83,39 @@ describe('Reply tab', () => {
     expect(view.messages.map((m: { role: string }) => m.role)).toEqual(['client', 'sent']);
     await user.agent.delete(`${url()}/messages/${view.messages[0].id}`).expect(200);
     expect((await chat()).messages.map((m: { role: string }) => m.role)).toEqual(['sent']);
+  });
+
+  it('an answer from another address is known by the email it answers; a machine’s is not, a missed one is read later', async () => {
+    const box = (await user.agent.post('/api/upwork/me/mailboxes').send({ provider: 'gmail', address: 'alex@gmail.com', password: 'abcd efgh ijkl mnop' }).expect(200)).body.mailboxes[0];
+    await prisma.upworkMailSent.create({ data: { jobUserId: id, mailboxId: box.id, fromAddress: 'alex@gmail.com', toAddress: 'chad@acme.com', subject: 'Your dashboard', messageId: '<bid@test>' } });
+    const mail = { fromName: 'Chad Brown', subject: 'Re: Your dashboard', at: null, text: 'share resume\n\nOn Mon, Alex wrote:\n> Hi' };
+    const inbox = [
+      { ...mail, uid: 1, messageId: '<a@gmail.com>', fromEmail: 'chad.home@gmail.com', refs: ['<bid@test>'] },
+      { ...mail, uid: 2, messageId: '<b@x.com>', fromEmail: 'stranger@x.com', refs: ['<other@x.com>'] },
+      { ...mail, uid: 3, messageId: '<c@acme.com>', fromEmail: 'desk@acme.com', refs: ['<bid@test>'], auto: true },
+    ];
+    const read = imapCalls.read;
+    // The reader is past them all already: only the second look finds them.
+    imapCalls.read = async (_login, _place, wanted, again) => ({ place: { uid: 3, validity: '7' }, mails: again ? inbox.map((one) => ({ ...one, text: wanted(one) ? one.text : null })) : [] });
+    try {
+      await readInboxes();
+    } finally {
+      imapCalls.read = read;
+    }
+    const view = await chat();
+    expect(view.messages.map((m: { role: string; text: string; fromEmail: string | null }) => [m.role, m.text, m.fromEmail])).toEqual([
+      ['client', 'share resume', 'chad.home@gmail.com'],
+      ['ai', '', null],
+    ]);
+    expect(view.target).toMatchObject({ from: 'alex@gmail.com', to: ['chad.home@gmail.com'], problem: null });
+    expect((await user.agent.get(`/api/upwork/jobs/${id}`).expect(200)).body.status).toBe('reply');
+    const marks = await prisma.upworkMailMark.findMany({ orderBy: { email: 'asc' } });
+    expect(marks.map((mark) => `${mark.kind}:${mark.email}`)).toEqual(['replied:chad.home@gmail.com', 'replied:chad@acme.com']);
+    // "Remove me" from there stops both addresses.
+    await noteInbox(user.id, [{ mailbox: 'alex@gmail.com', key: 'u', fromEmail: 'chad.home@gmail.com', fromName: null, subject: 'Re: Your dashboard', snippet: 'Please remove me', at: null, refs: ['<bid@test>'] }], 'imap');
+    expect((await user.agent.get('/api/upwork/me/mail').expect(200)).body.noMoreEmails.sort()).toEqual(['chad.home@gmail.com', 'chad@acme.com']);
+    expect(isAutoSource(Buffer.from('Subject: x\r\nAuto-Submitted: auto-replied\r\n\r\nHi'))).toBe(true);
+    expect(isAutoSource(Buffer.from('Auto-Submitted: no\r\n\r\nPrecedence: bulk'))).toBe(false);
   });
 
   it('what the prompt has from the buttons is not given twice, and an earlier prompt keeps only the user’s words', () => {

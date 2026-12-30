@@ -47,6 +47,7 @@ import {
   MailKindSchema,
   CvFactsSchema,
   BidCvSchema,
+  ResumeSchema,
   ShortMailSchema,
   JobPromptSchema,
   BidderSchema,
@@ -179,7 +180,7 @@ import { keyUsesView, methodsView, saveMethods, setMonthlyCap, type Method, type
 import * as bidders from './bidders.js';
 import * as proposal from './proposal.service.js';
 import * as proposalMail from './proposal-mail.js';
-import { BID_CV_STEP, SHORT_STEP } from './bid-cv.js';
+import { BID_CV_STEP, RESUME_STEP, SHORT_STEP } from './bid-cv.js';
 import { CV_FACTS_MAX, cvTemplateFile, exampleTemplate } from './proposal-cv.js';
 import * as mailboxes from './upwork-mailboxes.js';
 import * as mailTasks from './upwork-mail-tasks.js';
@@ -664,7 +665,7 @@ upworkRouter.get('/jobs/:id/proposal/cv/file', validate({ params: UpworkJobIdPar
   res.send(file.content);
 });
 
-// Short email + CV (PLAN.md §18, bid-cv.ts): what Apply sends, the bidder's facts, the two runs, their edits, the PDF.
+// Short email + CV (PLAN.md §18, bid-cv.ts): what Apply sends, the bidder's facts, the runs (resume, cover letter: `bid-cv`, email), their edits, the two PDFs.
 upworkRouter.put('/jobs/:id/proposal/mail-kind', validate({ params: UpworkJobIdParamsSchema, body: MailKindSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof MailKindSchema>, { id: string }>;
   res.json(await proposal.saveMailKind(actor(req), valid.params.id, valid.body.kind));
@@ -675,7 +676,7 @@ upworkRouter.put('/jobs/:id/proposal/cv/facts', validate({ params: UpworkJobIdPa
   res.json(await proposal.saveFacts(actor(req), valid.params.id, valid.body.facts));
 });
 
-for (const [path, step] of [['bid-cv', BID_CV_STEP], ['short-mail', SHORT_STEP]] as const) {
+for (const [path, step] of [['resume', RESUME_STEP], ['bid-cv', BID_CV_STEP], ['short-mail', SHORT_STEP]] as const) {
   upworkRouter.post(`/jobs/:id/proposal/${path}/generate`, validate({ params: UpworkJobIdParamsSchema, body: GenerateStepSchema }), async (req, res) => {
     const { valid } = req as ValidatedRequest<z.infer<typeof GenerateStepSchema>, { id: string }>;
     res.json(startedView(await proposal.generateShort(actor(req), valid.params.id, step, valid.body)));
@@ -687,13 +688,20 @@ upworkRouter.put('/jobs/:id/proposal/bid-cv', validate({ params: UpworkJobIdPara
   res.json(await proposal.saveBidCv(actor(req), valid.params.id, valid.body.cv));
 });
 
-upworkRouter.get('/jobs/:id/proposal/bid-cv/file', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
-  const { valid } = req as ValidatedRequest<unknown, { id: string }>;
-  const file = await proposal.downloadBidCv(actor(req), valid.params.id);
-  res.setHeader('Content-Type', file.contentType);
-  res.setHeader('Content-Disposition', contentDisposition('attachment', file.filename));
-  res.send(file.content);
+upworkRouter.put('/jobs/:id/proposal/resume', validate({ params: UpworkJobIdParamsSchema, body: ResumeSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ResumeSchema>, { id: string }>;
+  res.json(await proposal.saveResume(actor(req), valid.params.id, valid.body.cv));
 });
+
+for (const [path, which] of [['resume', 'resume'], ['bid-cv', 'letter']] as const) {
+  upworkRouter.get(`/jobs/:id/proposal/${path}/file`, validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
+    const { valid } = req as ValidatedRequest<unknown, { id: string }>;
+    const file = await proposal.downloadBidCv(actor(req), valid.params.id, which);
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Disposition', contentDisposition('attachment', file.filename));
+    res.send(file.content);
+  });
+}
 
 upworkRouter.put('/jobs/:id/proposal/short-mail', validate({ params: UpworkJobIdParamsSchema, body: ShortMailSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof ShortMailSchema>, { id: string }>;

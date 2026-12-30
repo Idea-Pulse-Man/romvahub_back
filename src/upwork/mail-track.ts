@@ -49,7 +49,7 @@ export interface TrackMail {
   followUpAt: string | null;
   /** Why it failed. */
   message: string | null;
-  /** A proposal that went as the short email with the CV (PLAN.md §18). */
+  /** A proposal that went as the short email with the resume and cover letter (PLAN.md §18). */
   short: boolean;
 }
 
@@ -209,7 +209,7 @@ const has = (mail: TrackMail, q: string) =>
 
 const isKind = (mail: TrackMail, kind: TrackAsk['kind']) => (kind === 'full' || kind === 'short' ? mail.kind === 'proposal' && mail.short === (kind === 'short') : kind === 'all' || mail.kind === kind);
 
-/** The full proposals against the short emails with the CV: how many went, and how many were answered. */
+/** The full proposals against the short emails (resume and cover letter): how many went, and how many were answered. */
 function waysOf(mails: TrackMail[]) {
   const of = (kind: 'full' | 'short') => {
     const went = mails.filter((mail) => isKind(mail, kind) && mail.status !== 'waiting' && mail.status !== 'failed');

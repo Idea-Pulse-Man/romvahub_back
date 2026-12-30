@@ -328,8 +328,8 @@ async function learnJobsEnglish(
 
 /** The Proposal tab's cards 2, 3 and 4: all three with text = "Ready" (shown only, not a status). */
 const READY_STEPS = [2, 3, 4];
-/** Short email + CV (PLAN.md §18): its CV (8) and email (9) too. */
-const SHORT_READY_STEPS = [...READY_STEPS, 8, 9];
+/** Short email + CV (PLAN.md §18): its cover letter (8), email (9) and resume (10) too. */
+const SHORT_READY_STEPS = [...READY_STEPS, 8, 9, 10];
 const readyStepsOf = (mailKind: string | null) => (mailKind === 'short' ? SHORT_READY_STEPS : READY_STEPS);
 /** Only which of cards 2–4 have text (not the texts): for `readyToBid`. Kept out of `as const` (Prisma's arrays are not read-only). */
 const readyWhere: Prisma.UpworkProposalStepWhereInput = { step: { in: SHORT_READY_STEPS }, NOT: [{ text: null }, { text: '' }] };

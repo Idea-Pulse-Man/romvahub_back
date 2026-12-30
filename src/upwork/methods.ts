@@ -30,7 +30,7 @@ import { keysToTry, usableKeys, withFallback, type ResolvedKey, type UsableKey }
 import { apiOf, obj, resolveModels, windowOf, type ApiEffort, type ApiPick, type WindowPick } from './ai-models.js';
 import { reportProblem } from './problems.js';
 
-export const METHODS = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv', 'proposalBidCv', 'proposalShort', 'replyChat'] as const;
+export const METHODS = ['quickFind', 'quickFindBackup', 'findPeople', 'contactAi', 'proposal1', 'proposal2', 'proposal3', 'proposal4', 'proposalHtml', 'proposalCv', 'proposalResume', 'proposalBidCv', 'proposalShort', 'replyChat'] as const;
 export type Method = (typeof METHODS)[number];
 
 export const PROPOSAL_STEPS = [1, 2, 3, 4] as const;
@@ -48,7 +48,8 @@ export const METHOD_NAMES: Record<Method, string> = {
   proposal4: 'Proposal 4 · Anti-spam',
   proposalHtml: 'Proposal · HTML email',
   proposalCv: 'Proposal · CV',
-  proposalBidCv: 'Short email · CV',
+  proposalResume: 'Short email · Resume',
+  proposalBidCv: 'Short email · Cover letter',
   proposalShort: 'Short email · Email',
   replyChat: 'Reply chat',
 };
@@ -67,7 +68,8 @@ export const METHOD_LEVEL: Record<Method, SearchLevel> = {
   proposalHtml: 'light',
   // The CV (2026-12-23): chooses and words the facts for the job.
   proposalCv: 'deep',
-  // Short email + CV (PLAN.md §18, 2026-12-29): both are made from the finished proposal.
+  // Short email + CV (PLAN.md §18, 2026-12-29): all are made from the finished proposal.
+  proposalResume: 'deep',
   proposalBidCv: 'deep',
   proposalShort: 'light',
   // A job's Reply tab (2026-12-28): answers a client who wrote back.

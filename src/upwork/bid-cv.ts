@@ -1,9 +1,11 @@
 /**
- * Short email + CV (PLAN.md §18, 2026-12-29): the client gets a short plain email, with a CV of one or two pages made
- * from the proposal. It is no resume: it says what the client needs, how the bidder will do it and why them.
+ * Short email + CV (PLAN.md §18, 2026-12-29): the client gets a short plain email with two PDFs, since 2026-12-30 (the
+ * user: "CV: split, resume and cover letter"): the resume, and the cover letter, which says what the client needs, how
+ * the bidder will do it and why them.
  *
- * Both are made from the last card's text (card 4), the bidder's facts and the job post, as two runs after the cards:
- * the CV (step 8, a JSON romva prints in its own design) and the email (step 9). `proposal.service.ts` runs them.
+ * All three are made from the last card's text (card 4), the bidder's facts and the job post, as runs after the cards:
+ * the resume (step 10) and the cover letter (step 8), each a JSON romva prints in its own design, and the email (step 9).
+ * `proposal.service.ts` runs them. In the code the cover letter keeps the name it had as the one CV: `bidCv`.
  *
  * The plan comes from the proposal; the past only from the bidder's facts. An employer, year or number the facts do
  * not have is refused: asked once more, then the run fails and says what it was.
@@ -12,17 +14,21 @@ import { createHash } from 'node:crypto';
 import { BadRequestError } from '../http/errors.js';
 import { parseJsonAnswer } from '../local/json-answer.js';
 import { draftMarks } from '../maker/texts.js';
+import { resumeFileName } from '../resume/resume-file-name.js';
 import { fontFaceCss } from '../resume/template/fonts.js';
 import { renderHtmlToPdf } from '../resume/template/pdf.js';
 import type { SavedBidder } from './bidders.js';
-import { cvBuildOf, cvFile, cvFileName, type CvBuild } from './proposal-cv.js';
+import { cvBuildOf, cvFile, type CvBuild } from './proposal-cv.js';
 import { ANSWER_FORMAT, proposalResult, splitProposal, splitTitle } from './proposal-text.js';
 
 /** Their rows beside the proposal's steps (no card number; 7 is a job's Reply tab). */
 export const BID_CV_STEP = 8;
 export const SHORT_STEP = 9;
-export type ShortStep = typeof BID_CV_STEP | typeof SHORT_STEP;
-export const SHORT_STEPS: readonly ShortStep[] = [BID_CV_STEP, SHORT_STEP];
+export const RESUME_STEP = 10;
+export type ShortStep = typeof BID_CV_STEP | typeof SHORT_STEP | typeof RESUME_STEP;
+/** In the order Run all makes them. */
+export const SHORT_STEPS: readonly ShortStep[] = [RESUME_STEP, BID_CV_STEP, SHORT_STEP];
+export const SHORT_NAMES: Record<ShortStep, string> = { [RESUME_STEP]: 'resume', [BID_CV_STEP]: 'cover letter', [SHORT_STEP]: 'short email' };
 
 const CV_WORDS_MAX = 620;
 const MAIL_WORDS_MAX = 120;
@@ -34,17 +40,30 @@ export interface BidCvJob {
   dates: string;
   points: string[];
 }
+/** The cover letter. */
 export interface BidCv {
   /** The bidder's role for this job. */
   role: string;
+  /** "Dear Justin," */
+  greeting: string;
   need: string;
   steps: string[];
   fit: Array<{ need: string; me: string }>;
-  experience: BidCvJob[];
   firstWeek: string;
+  closing: string;
+}
+export interface Resume {
+  role: string;
+  summary: string;
+  /** Jobs, and projects (the bidder's part, the project's name). */
+  experience: BidCvJob[];
+  skills: string[];
+  education: string[];
+  certificates: string[];
+  languages: string[];
 }
 
-/** What both are made from. */
+/** What all three are made from. */
 export interface ShortSource {
   letter: string;
   facts: string;
@@ -56,16 +75,22 @@ export interface ShortSource {
 // ------------------------------------------------------------------ the questions
 
 export const DEFAULT_BID_CV_PROMPT =
-  'Make my CV for this one client. It is not a normal resume: it shows that I understand their job, how I will do it, and why I am ' +
-  'the right person. Take the plan from my proposal and my experience from my facts. Simple words and short sentences, as I would ' +
-  'write it myself. No buzzwords, no praise of the client, no em dashes. About 300 to 450 words in all.';
+  'Write my cover letter for this one client. It shows that I understand their job, how I will do it, and why I am the right ' +
+  'person. Take the plan from my proposal and my experience from my facts. My resume goes with it, so do not list my jobs. ' +
+  'Simple words and short sentences, as I would write it myself. No buzzwords, no praise of the client, no em dashes. About ' +
+  '250 to 400 words in all.';
+
+export const DEFAULT_RESUME_PROMPT =
+  'Make my resume for this one job. Use only my facts, and put what fits the job first: the jobs, projects and skills the client ' +
+  'asks for. Leave out what does not help here. Each point says what I did and what came of it, in simple words. No buzzwords, no ' +
+  'em dashes, no "I". About 250 to 450 words in all.';
 
 export const DEFAULT_SHORT_PROMPT =
   'Write a very short email to this client, 60 to 100 words, plain text, as a real person types it. In this order:\n' +
   '1. "Hi" and the client\'s name. No name known: "Hi there,".\n' +
   '2. One sentence about their job, with one real detail from the job post.\n' +
   '3. One or two sentences of my experience that fits it best.\n' +
-  '4. Say that I saw the post on Upwork and that my CV is attached.\n' +
+  '4. Say that I saw the post on Upwork and that my resume and cover letter are attached.\n' +
   '5. One easy question they can answer in a line, then the sign-off and my name.\n' +
   'Simple words. No praise, no buzzwords, no lists, no em dashes.';
 
@@ -86,29 +111,49 @@ const blocksOf = (source: ShortSource) => [
   `### THE JOB\n${source.job.title}\n\n${cut(source.job.description, 12_000)}${source.job.skills.length ? `\n\nSkills: ${source.job.skills.join(', ')}` : ''}`,
 ];
 
-const CV_SHAPE = {
+const LETTER_SHAPE = {
   role: 'my role for this job, 2 to 6 words',
-  need: 'what the client needs, 2 or 3 sentences',
+  greeting: '"Dear" and the client\'s name, with a comma; name not known: "Hello,"',
+  need: 'what the client needs and that I can do it, 2 to 4 sentences',
   steps: ['3 to 5 steps of how I will do it, one or two sentences each'],
   fit: [{ need: 'something the job asks for, a few words', me: 'what in my facts shows I can do it, one sentence' }],
-  experience: [{ title: 'my job title', company: 'as my facts write it, or ""', dates: 'as my facts write them, or ""', points: ['1 to 3 sentences about what I did'] }],
-  firstWeek: 'what I will do in the first week and the next step, 2 or 3 sentences',
+  firstWeek: 'what I will do in the first week, 2 or 3 sentences',
+  closing: 'one or two sentences: the easy next step for the client',
 };
 
-export const bidCvQuestion = (prompt: string, source: ShortSource): string =>
+const RESUME_SHAPE = {
+  role: 'my role for this job, 2 to 6 words',
+  summary: 'who I am and what I have done that fits this job, 2 or 3 sentences',
+  experience: [{ title: 'my job title, or my part in a project', company: 'the company or project, as my facts write it, or ""', dates: 'as my facts write them, or ""', points: ['1 to 4 sentences about what I did'] }],
+  skills: ['a skill or tool, in the words of my facts'],
+  education: ['school, degree and dates in one line, as my facts write them'],
+  certificates: ['as my facts write it'],
+  languages: ['language and level, as my facts write them'],
+};
+
+/** A question whose answer is one JSON object, printed by romva. */
+const jsonQuestion = (prompt: string, rules: string[], shape: object, blocks: string[]): string =>
   [
     prompt.trim(),
-    [...FACTS_RULES, '- 3 to 5 entries in "fit", and at most 4 in "experience", the ones that fit this job best first.', '- My contact details are printed by the program: do not write them.', '- Never write my hourly rate or any price, also when my proposal or facts have one.', '- Plain text in the values: no bullet signs, no markdown.'].join('\n'),
-    `Answer with one JSON object in a \`\`\`json code block, between a line ===BEGIN=== and a line ===END===, nothing else. Exactly these keys (each value here says what to write):\n${JSON.stringify(CV_SHAPE, null, 1)}`,
-    ...blocksOf(source),
+    [...FACTS_RULES, ...rules, '- My contact details are printed by the program: do not write them.', '- Never write my hourly rate or any price, also when my proposal or facts have one.', '- Plain text in the values: no bullet signs, no markdown.'].join('\n'),
+    `Answer with one JSON object in a \`\`\`json code block, between a line ===BEGIN=== and a line ===END===, nothing else. Exactly these keys (each value here says what to write):\n${JSON.stringify(shape, null, 1)}`,
+    ...blocks,
   ].join('\n\n');
+
+const clientBlock = (source: ShortSource) => `### THE CLIENT\n${source.client ?? 'name not known'}`;
+
+export const bidCvQuestion = (prompt: string, source: ShortSource): string =>
+  jsonQuestion(prompt, ['- 3 to 5 entries in "fit", the ones that fit this job best first.', '- No sign-off and no name at the end: the program prints them.'], LETTER_SHAPE, [clientBlock(source), ...blocksOf(source)]);
+
+export const resumeQuestion = (prompt: string, source: ShortSource): string =>
+  jsonQuestion(prompt, ['- At most 6 entries in "experience" and 15 in "skills". A list my facts have nothing for is [].', '- A skill the job asks for and my facts do not have is left out.'], RESUME_SHAPE, blocksOf(source));
 
 export const shortMailQuestion = (prompt: string, source: ShortSource): string =>
   [
     prompt.trim(),
-    [...FACTS_RULES, `- ${MAIL_WORDS_MAX} words at most, and it must say that my CV is attached.`, '- No title line, no email address, phone number or link: the program adds them.'].join('\n'),
+    [...FACTS_RULES, `- ${MAIL_WORDS_MAX} words at most, and it must say that my resume and cover letter are attached.`, '- No title line, no email address, phone number or link: the program adds them.'].join('\n'),
     ANSWER_FORMAT,
-    `### THE CLIENT\n${source.client ?? 'name not known'}`,
+    clientBlock(source),
     ...blocksOf(source),
   ].join('\n\n');
 
@@ -142,70 +187,117 @@ const wordsIn = (text: string) => text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/g
 const plain = (text: string) => ` ${wordsIn(text).join(' ')} `;
 export const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
-/** What the CV says about the past and the facts do not. */
-function notInFacts(cv: BidCv, facts: string): string[] {
+/** The jobs whose company, title or years the facts do not have. */
+function jobsNotInFacts(jobs: BidCvJob[], facts: string): string[] {
+  const known = allNumbers(facts);
+  const factWords = plain(facts);
+  const out: string[] = [];
+  for (const job of jobs) {
+    if (job.company && !factWords.includes(plain(job.company))) out.push(job.company);
+    const words = wordsIn(job.title).filter((word) => word.length > 3);
+    if (words.length && !words.some((word) => factWords.includes(` ${word} `))) out.push(job.title);
+    for (const year of job.dates.match(/\d{4}/g) ?? []) if (!known.has(valueOf(year))) out.push(year);
+  }
+  return out;
+}
+
+/** The numbers and lengths of time in what is said about the past, that the facts do not have. */
+function numbersNotInFacts(texts: string[], facts: string): string[] {
   const known = allNumbers(facts);
   const timeKnown = timeKnower(facts);
-  const factWords = plain(facts);
-  const out = new Set<string>();
-  for (const job of cv.experience) {
-    if (job.company && !factWords.includes(plain(job.company))) out.add(job.company);
-    const words = wordsIn(job.title).filter((word) => word.length > 3);
-    if (words.length && !words.some((word) => factWords.includes(` ${word} `))) out.add(job.title);
-    for (const year of job.dates.match(/\d{4}/g) ?? []) if (!known.has(valueOf(year))) out.add(year);
-  }
-  for (const text of [...cv.experience.flatMap((job) => job.points), ...cv.fit.map((one) => one.me)]) {
+  const out: string[] = [];
+  for (const text of texts) {
     const times = timesIn(text);
-    for (const time of times) if (!timeKnown(time)) out.add(time.said);
-    for (const number of numbersIn(text)) if (!known.has(number) && !times.some((time) => String(time.value) === number)) out.add(number);
+    for (const time of times) if (!timeKnown(time)) out.push(time.said);
+    for (const number of numbersIn(text)) if (!known.has(number) && !times.some((time) => String(time.value) === number)) out.push(number);
   }
-  return [...out];
+  return out;
 }
+
+/** Schools, certificates and languages: a line with a name (a word with a capital) the facts do not have. */
+const linesNotInFacts = (lines: string[], facts: string): string[] => {
+  const factWords = plain(facts);
+  return lines.filter((text) => (text.match(/\p{Lu}[\p{L}\p{M}]*/gu) ?? []).some((word) => !factWords.includes(` ${word.toLowerCase()} `)));
+};
+
+/** A skill the facts have, word for word ("C#" and "C++" with their signs too). */
+const skillInFacts = (facts: string) => {
+  const factWords = plain(facts);
+  const lower = facts.toLowerCase();
+  return (skill: string) => (/[#+]/.test(skill) ? lower.includes(skill.toLowerCase()) : wordsIn(skill).every((word) => factWords.includes(` ${word} `)));
+};
 
 const line = (value: unknown, max = 600) => (typeof value === 'string' ? value : '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().replace(/^[-•·]\s+/, '').slice(0, max);
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const rowOf = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
 const lines = (value: unknown, most: number) => listOf(value).map((one) => line(one)).filter(Boolean).slice(0, most);
 
-/** The CV in the JSON of an answer, of the step's row or of the page's edit; nothing usable: empty parts. */
+const jobsOf = (value: unknown): BidCvJob[] =>
+  listOf(value)
+    .map(rowOf)
+    .map((one) => ({ title: line(one['title'], 120), company: line(one['company'], 120), dates: line(one['dates'], 60), points: lines(one['points'], 6) }))
+    .filter((one) => one.title || one.company)
+    .slice(0, 8);
+
+/** The cover letter in the JSON of an answer, of the step's row or of the page's edit; nothing usable: empty parts. */
 export function bidCvOf(value: unknown): BidCv {
   const row = rowOf(value);
   return {
     role: line(row['role'], 120),
+    greeting: line(row['greeting'], 120),
     need: line(row['need'], 1200),
     steps: lines(row['steps'], 8),
     fit: listOf(row['fit']).map(rowOf).map((one) => ({ need: line(one['need'], 200), me: line(one['me']) })).filter((one) => one.me).slice(0, 8),
-    experience: listOf(row['experience'])
-      .map(rowOf)
-      .map((one) => ({ title: line(one['title'], 120), company: line(one['company'], 120), dates: line(one['dates'], 60), points: lines(one['points'], 6) }))
-      .filter((one) => one.title || one.company)
-      .slice(0, 8),
     firstWeek: line(row['firstWeek'], 1200),
+    closing: line(row['closing'], 800),
   };
 }
 
-export function parseBidCv(json: string | null | undefined): BidCv | null {
+/** The resume, the same way. */
+export function resumeOf(value: unknown): Resume {
+  const row = rowOf(value);
+  return {
+    role: line(row['role'], 120),
+    summary: line(row['summary'], 1200),
+    experience: jobsOf(row['experience']),
+    skills: lines(row['skills'], 30),
+    education: lines(row['education'], 8),
+    certificates: lines(row['certificates'], 12),
+    languages: lines(row['languages'], 12),
+  };
+}
+
+const parsed = <T>(json: string | null | undefined, of: (value: unknown) => T): T | null => {
   if (!json) return null;
   try {
-    return bidCvOf(JSON.parse(json));
+    return of(JSON.parse(json));
   } catch {
     return null;
   }
-}
+};
+export const parseBidCv = (json: string | null | undefined): BidCv | null => parsed(json, bidCvOf);
+export const parseResume = (json: string | null | undefined): Resume | null => parsed(json, resumeOf);
 
-const textsOf = (cv: BidCv) => [cv.role, cv.need, ...cv.steps, ...cv.fit.flatMap((one) => [one.need, one.me]), ...cv.experience.flatMap((one) => [one.title, one.company, one.dates, ...one.points]), cv.firstWeek];
+const letterTexts = (cv: BidCv) => [cv.role, cv.greeting, cv.need, ...cv.steps, ...cv.fit.flatMap((one) => [one.need, one.me]), cv.firstWeek, cv.closing];
+const resumeTexts = (cv: Resume) => [cv.role, cv.summary, ...cv.experience.flatMap((one) => [one.title, one.company, one.dates, ...one.points]), ...cv.skills, ...cv.education, ...cv.certificates, ...cv.languages];
 
-/** Why it is not ready to print (none: it is). */
-export function bidCvProblems(cv: BidCv): string[] {
+function printProblems(cv: BidCv | Resume, texts: string[], empty: string[]): string[] {
   const out: string[] = [];
-  const empty = [!cv.role && 'role', !cv.need && 'need', cv.steps.length < 2 && 'steps', !cv.fit.length && 'fit', !cv.firstWeek && 'firstWeek'].filter(Boolean);
   if (empty.length) out.push(`empty: ${empty.join(', ')}`);
   const marks = draftMarks(JSON.stringify(cv));
   if (marks.length) out.push(`it still has places to fill in: ${marks.join(', ')}`);
-  const words = wordCount(textsOf(cv).join(' '));
+  const words = wordCount(texts.join(' '));
   if (words > CV_WORDS_MAX) out.push(`it is too long: ${words} words, ${CV_WORDS_MAX} at most`);
   return out;
 }
+const named = (parts: Record<string, boolean>) => Object.keys(parts).filter((key) => parts[key]);
+
+/** Why the cover letter is not ready to print (none: it is). */
+export const bidCvProblems = (cv: BidCv): string[] =>
+  printProblems(cv, letterTexts(cv), named({ role: !cv.role, need: !cv.need, steps: cv.steps.length < 2, fit: !cv.fit.length, firstWeek: !cv.firstWeek }));
+
+/** The same for the resume. */
+export const resumeProblems = (cv: Resume): string[] => printProblems(cv, resumeTexts(cv), named({ role: !cv.role, summary: !cv.summary, experience: !cv.experience.length }));
 
 export interface ShortRead {
   text: string;
@@ -215,23 +307,48 @@ export interface ShortRead {
 /** "$12/hr", "12 USD per hour", "my rate"; not a payroll job’s "hourly rates": never on the CV (the user, 2026-12-29). */
 const HOURLY_RATE = /(?:[$€£]\s?\d[\d.,]*|\d[\d.,]*\s?(?:[$€£]|usd|eur|gbp|dollars?|euros?))\s*(?:\/|per|an?)\s*h(?:ou)?r\b|\bmy\s+(?:hourly\s+)?rate\b|\bhourly\s+rate\s*(?:is|of|:)?\s*[$€£]?\s?\d/i;
 
-export function readBidCv(answer: string, source: ShortSource): ShortRead {
+/** The JSON between ===BEGIN=== and ===END===; null: there was none. */
+function jsonIn(answer: string): unknown {
   let body = String(answer ?? '');
   const begin = /={2,}\s*BEGIN\s*={2,}/i.exec(body);
   if (begin) body = body.slice(begin.index + begin[0].length);
   const end = /={2,}\s*END\s*={2,}/i.exec(body);
   if (end) body = body.slice(0, end.index);
-  let cv: BidCv;
   try {
-    cv = bidCvOf(parseJsonAnswer(body));
+    return parseJsonAnswer(body);
   } catch {
-    return { text: '', problems: ['the answer was not the JSON asked for'] };
+    return null;
   }
-  const problems = bidCvProblems(cv);
-  if (HOURLY_RATE.test(textsOf(cv).join('\n'))) problems.push('it has an hourly rate, which never goes on the CV');
-  const invented = notInFacts(cv, source.facts);
-  if (invented.length) problems.push(`not in the facts: ${invented.slice(0, 6).join(', ')}`);
-  return { text: problems.length ? '' : JSON.stringify(cv), problems };
+}
+const NO_JSON: ShortRead = { text: '', problems: ['the answer was not the JSON asked for'] };
+
+function readPrinted(cv: BidCv | Resume, texts: string[], problems: string[], invented: string[]): ShortRead {
+  const all = [...problems];
+  if (HOURLY_RATE.test(texts.join('\n'))) all.push('it has an hourly rate, which never goes on it');
+  if (invented.length) all.push(`not in the facts: ${[...new Set(invented)].slice(0, 6).join(', ')}`);
+  return { text: all.length ? '' : JSON.stringify(cv), problems: all };
+}
+
+export function readBidCv(answer: string, source: ShortSource): ShortRead {
+  const json = jsonIn(answer);
+  if (!json) return NO_JSON;
+  const cv = bidCvOf(json);
+  return readPrinted(cv, letterTexts(cv), bidCvProblems(cv), numbersNotInFacts(cv.fit.map((one) => one.me), source.facts));
+}
+
+export function readResume(answer: string, source: ShortSource): ShortRead {
+  const json = jsonIn(answer);
+  if (!json) return NO_JSON;
+  const all = resumeOf(json);
+  // A skill in other words than the facts' (often the job's) is only left out: no reason to ask again.
+  const cv = { ...all, skills: all.skills.filter(skillInFacts(source.facts)) };
+  const lists = [...cv.education, ...cv.certificates, ...cv.languages];
+  const invented = [
+    ...jobsNotInFacts(cv.experience, source.facts),
+    ...linesNotInFacts(lists, source.facts),
+    ...numbersNotInFacts([cv.summary, ...cv.experience.flatMap((job) => job.points), ...lists], source.facts),
+  ];
+  return readPrinted(cv, resumeTexts(cv), resumeProblems(cv), invented);
 }
 
 export function readShortMail(answer: string, source: ShortSource): ShortRead {
@@ -240,7 +357,7 @@ export function readShortMail(answer: string, source: ShortSource): ShortRead {
   const problems: string[] = [];
   const words = wordCount(text);
   if (words > MAIL_WORDS_MAX) problems.push(`it is too long: ${words} words, ${MAIL_WORDS_MAX} at most`);
-  if (!/\b(?:cv|resume|résumé)\b/i.test(text)) problems.push('it does not say that the CV is attached');
+  if (!/\b(?:cv|resume|résumé)\b/i.test(text)) problems.push('it does not say that the resume and cover letter are attached');
   const marks = draftMarks(JSON.stringify({ text }));
   if (marks.length) problems.push(`it still has places to fill in: ${marks.join(', ')}`);
   // "5 years" must be the bidder's own; another number may be the job's ("your 3 stores").
@@ -267,11 +384,17 @@ export const shortAgain = (step: ShortStep, problems: string[]) =>
   [
     'Your answer before could not be used:',
     ...problems.map((problem) => `- ${problem}`),
-    `Write the whole ${step === BID_CV_STEP ? 'JSON' : 'email'} again. My past only from MY FACTS: leave out what is not there.`,
+    `Write the whole ${step === SHORT_STEP ? 'email' : 'JSON'} again. My past only from MY FACTS: leave out what is not there.`,
   ].join('\n');
 
-export const shortFailed = (step: ShortStep, problems: string[]) =>
-  `The ${step === BID_CV_STEP ? 'CV' : 'short email'} could not be used: ${problems.join('; ')}. ${problems.some((one) => one.startsWith('not in the facts')) ? 'True? Add it to the facts, then generate again.' : 'Generate it again.'}`.slice(0, 600);
+export const shortFailed = (step: ShortStep, problems: string[]) => {
+  const next = problems.some((one) => one.startsWith('not in the facts'))
+    ? 'True? Add it to the facts, then generate again.'
+    : step === RESUME_STEP && problems.some((one) => one.startsWith('empty:') && one.includes('experience'))
+      ? 'Add the bidder’s jobs or projects to the facts, then generate again.'
+      : 'Generate it again.';
+  return `The ${SHORT_NAMES[step]} could not be used: ${problems.join('; ')}. ${next}`.slice(0, 600);
+};
 
 // ------------------------------------------------------------------ the title
 
@@ -294,18 +417,22 @@ export function applicationTitle(jobTitle: string): string {
   return title ? `Application for ${title}` : 'Application for your job on Upwork';
 }
 
-// ------------------------------------------------------------------ the PDF
+// ------------------------------------------------------------------ the PDFs
 
-/** All the PDF is made from: kept with a queued email, so what was queued is what goes. */
+/** All the two PDFs are made from: kept with a queued email, so what was queued is what goes. */
 export interface BidCvBuild {
   kind: 'bid';
+  /** The cover letter's JSON. */
   json: string;
+  /** The resume's (null: an email queued before the two were split, whose CV had no jobs on it). */
+  resume: string | null;
   name: string;
   country: string | null;
   contact: Array<{ label: string; value: string }>;
 }
+export type BidFile = 'resume' | 'letter';
 
-/** The contact details on the CV: all the profile has, never the birth date and the postal address. */
+/** The contact details on both: all the profile has, never the birth date and the postal address. */
 export function bidCvContact(bidder: SavedBidder | null, whatsapp: string | null, mailbox: string | null): BidCvBuild['contact'] {
   const profile = bidder?.profile ?? null;
   const phone = profile?.phone ?? null;
@@ -324,19 +451,45 @@ export function bidCvContact(bidder: SavedBidder | null, whatsapp: string | null
 
 const esc = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-export function bidCvHtml(build: BidCvBuild, scale = 1): string {
-  const cv = parseBidCv(build.json);
-  if (!cv) throw new BadRequestError('The CV could not be read: generate it again.');
-  const section = (title: string, body: string) => (body ? `<section><h2>${title}</h2>${body}</section>` : '');
-  const contact = [...build.contact.map((one) => `<b>${esc(one.label)}</b> ${esc(one.value)}`), ...(build.country ? [esc(build.country)] : [])].map((one) => `<span>${one}</span>`).join('');
-  const experience = cv.experience
+const section = (title: string, body: string) => (body ? `<section><h2>${title}</h2>${body}</section>` : '');
+const para = (text: string) => (text ? `<p>${esc(text)}</p>` : '');
+const bullets = (all: string[]) => (all.length ? `<ul>${all.map((one) => `<li>${esc(one)}</li>`).join('')}</ul>` : '');
+
+function resumeBody(cv: Resume): string {
+  const jobs = cv.experience
     .map(
       (job) =>
         `<div class="job"><p class="head"><span><b>${esc(job.title || job.company)}</b>${job.title && job.company ? `, ${esc(job.company)}` : ''}</span><span>${esc(job.dates)}</span></p>` +
-        `${job.points.length ? `<ul>${job.points.map((one) => `<li>${esc(one)}</li>`).join('')}</ul>` : ''}</div>`,
+        `${bullets(job.points)}</div>`,
     )
     .join('');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(build.name)} – CV</title><style>
+  return [
+    section('Summary', para(cv.summary)),
+    section('Experience', jobs),
+    section('Skills', para(cv.skills.join(' · '))),
+    section('Education', cv.education.map(para).join('')),
+    section('Certificates', cv.certificates.map(para).join('')),
+    section('Languages', para(cv.languages.join(' · '))),
+  ].join('\n');
+}
+
+function letterBody(cv: BidCv, name: string): string {
+  return [
+    `<section class="open">${para(cv.greeting)}${para(cv.need)}</section>`,
+    section('How I will do it', cv.steps.length ? `<ol>${cv.steps.map((one) => `<li>${esc(one)}</li>`).join('')}</ol>` : ''),
+    section('Why me', cv.fit.length ? `<table class="fit">${cv.fit.map((one) => `<tr><td>${esc(one.need)}</td><td>${esc(one.me)}</td></tr>`).join('')}</table>` : ''),
+    section('My first week', para(cv.firstWeek)),
+    `<section class="end">${para(cv.closing)}<p>Best regards,<br><b>${esc(name)}</b></p></section>`,
+  ].join('\n');
+}
+
+export function bidCvHtml(build: BidCvBuild, which: BidFile, scale = 1): string {
+  const letter = which === 'letter' ? parseBidCv(build.json) : null;
+  const resume = which === 'resume' ? parseResume(build.resume) : null;
+  const cv = letter ?? resume;
+  if (!cv) throw new BadRequestError(`The ${which === 'letter' ? 'cover letter' : 'resume'} could not be read: generate it again.`);
+  const contact = [...build.contact.map((one) => `<b>${esc(one.label)}</b> ${esc(one.value)}`), ...(build.country ? [esc(build.country)] : [])].map((one) => `<span>${one}</span>`).join('');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(build.name)} – ${which === 'letter' ? 'Cover letter' : 'Resume'}</title><style>
 ${fontFaceCss()}
 @page { size: 8.5in 11in; margin: 0.6in 0.7in; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -348,6 +501,8 @@ h1 { font-size: 2.1rem; line-height: 1.15; }
 .contact span { display: inline-block; margin-right: 1.1rem; }
 .contact b { font-weight: 600; color: #1b1f24; }
 section { padding-top: 0.85rem; }
+.open p + p, .end p + p { padding-top: 0.6rem; }
+.end { break-inside: avoid; }
 h2 { font-size: 1.08rem; color: #1f4e79; padding-bottom: 0.2rem; break-after: avoid; }
 ol, ul { padding-left: 1.25rem; }
 li { padding-bottom: 0.18rem; break-inside: avoid; }
@@ -362,11 +517,7 @@ li { padding-bottom: 0.18rem; break-inside: avoid; }
 <h1>${esc(build.name)}</h1>
 <p class="role">${esc(cv.role)}</p>
 <div class="contact">${contact}</div>
-${section('What you need', cv.need && `<p>${esc(cv.need)}</p>`)}
-${section('How I will do it', cv.steps.length ? `<ol>${cv.steps.map((one) => `<li>${esc(one)}</li>`).join('')}</ol>` : '')}
-${section('Why me', cv.fit.length ? `<table class="fit">${cv.fit.map((one) => `<tr><td>${esc(one.need)}</td><td>${esc(one.me)}</td></tr>`).join('')}</table>` : '')}
-${section('Experience', experience)}
-${section('My first week', cv.firstWeek && `<p>${esc(cv.firstWeek)}</p>`)}
+${letter ? letterBody(letter, build.name) : resumeBody(resume!)}
 </body></html>`;
 }
 
@@ -375,23 +526,31 @@ export const pdfPages = (pdf: Buffer): number => pdf.toString('latin1').match(/\
 /** The last files made: opened, then sent, the PDF is printed once. */
 const made = new Map<string, Buffer>();
 
-export async function bidCvFile(build: BidCvBuild): Promise<{ filename: string; content: Buffer; contentType: string }> {
-  const key = createHash('sha1').update(JSON.stringify(build)).digest('hex');
+export interface MailFile {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+}
+
+/** One of the two as a PDF: "Alex-Kim-Resume.pdf", "Alex-Kim-Cover-Letter.pdf". */
+export async function bidCvFile(build: BidCvBuild, which: BidFile): Promise<MailFile> {
+  const key = createHash('sha1').update(JSON.stringify([which, build])).digest('hex');
   let content = made.get(key);
   if (!content) {
     // A little over two pages: smaller letters first.
     for (const scale of [1, 0.93, 0.86]) {
-      content = await renderHtmlToPdf(bidCvHtml(build, scale));
+      content = await renderHtmlToPdf(bidCvHtml(build, which, scale));
       if (pdfPages(content) <= PAGES_MAX) break;
     }
-    if (pdfPages(content!) > PAGES_MAX) throw new BadRequestError(`The CV is longer than ${PAGES_MAX} pages: make it shorter (Edit on its card), or generate it again.`);
+    if (pdfPages(content!) > PAGES_MAX) throw new BadRequestError(`The ${which === 'letter' ? 'cover letter' : 'resume'} is longer than ${PAGES_MAX} pages: make it shorter on its card, or generate it again.`);
     made.set(key, content!);
-    if (made.size > 10) made.delete(made.keys().next().value!);
+    if (made.size > 20) made.delete(made.keys().next().value!);
   }
-  return { filename: cvFileName(build.name, 'pdf').replace(/\s+/g, '-'), content: content!, contentType: 'application/pdf' };
+  const filename = resumeFileName({ firstName: build.name, lastName: which === 'letter' ? 'Cover Letter' : 'Resume', extension: 'pdf' }).replace(/\s+/g, '-');
+  return { filename, content: content!, contentType: 'application/pdf' };
 }
 
-// ------------------------------------------------------------------ the CV an email carries: this one, or the Word one
+// ------------------------------------------------------------------ what an email carries: these two, or the Word CV
 
 export type MailCv = CvBuild | BidCvBuild;
 export const isBidCv = (cv: MailCv | null | undefined): cv is BidCvBuild => Boolean(cv && 'kind' in cv);
@@ -402,13 +561,20 @@ export function mailCvOf(value: unknown): MailCv | null {
   if (row['kind'] !== 'bid') return cvBuildOf(value);
   if (typeof row['json'] !== 'string' || typeof row['name'] !== 'string') return null;
   const text = (key: string) => (typeof row[key] === 'string' ? (row[key] as string) : null);
+  // Queued before the two were split (2026-12-30): its jobs were on the one CV, so they go as the resume.
+  const old = rowOf(parsed(row['json'], (value) => value));
   return {
     kind: 'bid',
     json: row['json'],
+    resume: text('resume') ?? (jobsOf(old['experience']).length ? JSON.stringify(resumeOf(old)) : null),
     name: row['name'],
     country: text('country'),
     contact: listOf(row['contact']).map(rowOf).flatMap((one) => (typeof one['label'] === 'string' && typeof one['value'] === 'string' ? [{ label: one['label'], value: one['value'] }] : [])),
   };
 }
 
-export const mailCvFile = (cv: MailCv) => (isBidCv(cv) ? bidCvFile(cv) : cvFile(cv, 'pdf'));
+/** The PDFs an email carries: the resume and the cover letter, or the Word CV. */
+export async function mailCvFiles(cv: MailCv): Promise<MailFile[]> {
+  if (!isBidCv(cv)) return [await cvFile(cv, 'pdf')];
+  return [...(cv.resume ? [await bidCvFile(cv, 'resume')] : []), await bidCvFile(cv, 'letter')];
+}

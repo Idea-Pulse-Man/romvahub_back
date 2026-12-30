@@ -22,7 +22,7 @@ import { prisma } from '../prisma.js';
 import { savedContact } from './contact.service.js';
 import { peopleOf, samePerson } from './people.js';
 import { followUpQuestion, htmlQuestion } from './proposal-text.js';
-import { isBidCv, mailCvFile, type MailCv } from './bid-cv.js';
+import { isBidCv, mailCvFiles, type MailCv } from './bid-cv.js';
 import { biddersOf, sameBidder } from './bidders.js';
 import {
   clientOf,
@@ -577,7 +577,7 @@ const shortLetter = (proposal: ProposalView): ProposalView => ({
 
 /** The HTML Style tab's changes are the full proposal's. */
 function refuseShort(link: ProposalLink): void {
-  if (mailKindOf(link) === 'short') throw new BadRequestError('This job sends the short email with the CV, which has no HTML design. Pick “The full proposal” at “Apply sends” on the Proposal tab first.');
+  if (mailKindOf(link) === 'short') throw new BadRequestError('This job sends the short email with the resume and cover letter, which has no HTML design. Pick “The full proposal” at “Apply sends” on the Proposal tab first.');
 }
 
 /**
@@ -908,7 +908,7 @@ export async function sendTest(actor: UpworkActor, id: string, mailboxId: string
     const testTask = await startMailTask({ userId: link.userId, jobUserId: null, mailbox: box, to, subject, html, text: now.text });
     return { ...now, testTask };
   }
-  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text: now.text, unsubscribe: true, ...(cv ? { attachments: [await mailCvFile(cv)] } : {}) });
+  await sendFrom(link.userId, mailboxId, { fromName: link.proposalBidderName, to, subject, html, text: now.text, unsubscribe: true, ...(cv ? { attachments: await mailCvFiles(cv) } : {}) });
   return now;
 }
 
@@ -954,7 +954,7 @@ async function sendNow(link: ProposalLink, mailboxId: string, toGiven: string[] 
   const subject = now.subject;
   const text = now.text;
   await sendOrQueue(link, box, 'proposal', { to, subject, html, text, fromName: link.proposalBidderName, heldDesign, cv }, async () => {
-    const attachments = cv ? [await mailCvFile(cv)] : undefined;
+    const attachments = cv ? await mailCvFiles(cv) : undefined;
     const sent = await sendFrom(link.userId, mailboxId, { attachments, fromName: link.proposalBidderName, to, subject, html, text, unsubscribe: true });
     await recordSent(link.id, { mailboxId: sent.mailboxId, from: sent.from, to, subject, messageId: sent.messageId, threadId: sent.threadId, heldDesign, short: isBidCv(cv) });
   });

@@ -337,8 +337,8 @@ async function ask(link: ProposalLink, text: string | null, given: RouteInput, s
   const question = replyQuestion({
     prompt: prompt.text,
     job: { title: link.job.title, description: link.job.description },
-    // The short email with the CV went (PLAN.md §18): that is what the client read; the CV was made from the full one.
-    proposal: bid?.mailKind === 'short' && proposal.shortMail.text ? `${proposal.shortMail.text}\n\n(My CV was attached. It was made from this:)\n\n${proposal.final ?? ''}` : proposal.final,
+    // The short email went (PLAN.md §18): that is what the client read; its cover letter was made from the full proposal.
+    proposal: bid?.mailKind === 'short' && proposal.shortMail.text ? `${proposal.shortMail.text}\n\n(My resume and cover letter were attached. The cover letter was made from this:)\n\n${proposal.final ?? ''}` : proposal.final,
     client: lastClient(rows)?.fromName ?? clientOf(link.job).name,
     me: { name: bid?.bidderName ?? link.proposalBidderName, country: bid?.bidderCountry ?? link.proposalBidderCountry, rate: link.proposalBidderRate, facts: facts?.facts ?? null },
     chat: rows.filter(told),

@@ -885,11 +885,13 @@ model UpworkJobUser {
 }
 
 /// The Reply tab's chat of a job (2026-12-28): the client's emails (read from the inbox, or pasted), the user's
-/// prompts, the AI's answers, and the replies sent.
+/// prompts, the AI's answers, and the replies sent. Its Ask sessions (2026-12-29) too: `me` and `ai` only.
 model UpworkReplyMessage {
   id        String        @id @default(uuid()) @db.Uuid
   jobUserId String        @db.Uuid
   jobUser   UpworkJobUser @relation(fields: [jobUserId], references: [id], onDelete: Cascade)
+  /// null: the email chat. Set: the Ask session it is in.
+  sessionId String?       @db.Uuid
   /// client | me | ai | sent
   role      String
   text      String        @default("")

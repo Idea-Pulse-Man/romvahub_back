@@ -63,9 +63,9 @@ describe('Reply tab', () => {
     const second = await prisma.upworkAiTask.findUniqueOrThrow({ where: { id: view.task.id } });
     expect(second.question).toContain('Happy to share a price.');
     expect(second.question).toMatch(/### What I ask now\nSay \$500$/);
-    await answer(second.id, 'NOTE TO ME: is $500 for the whole job?');
+    await answer(second.id, 'Hi Chad,\n\nIt is $500.');
     view = await chat();
-    expect(view.messages.at(-1)).toMatchObject({ role: 'ai', status: 'done', aside: true, text: 'is $500 for the whole job?' });
+    expect(view.messages.at(-1)).toMatchObject({ role: 'ai', status: 'done', aside: false, text: 'Hi Chad,\n\nIt is $500.' });
     expect(view.target).toMatchObject({ from: 'alex@gmail.com', to: ['chad@acme.com'], subject: 'Re: Your dashboard', problem: null });
 
     view = (await user.agent.post(`${url()}/send`).send({ text: 'Hi Chad,\n\nIt is $500.' }).expect(200)).body;
@@ -83,6 +83,39 @@ describe('Reply tab', () => {
     expect(view.messages.map((m: { role: string }) => m.role)).toEqual(['client', 'sent']);
     await user.agent.delete(`${url()}/messages/${view.messages[0].id}`).expect(200);
     expect((await chat()).messages.map((m: { role: string }) => m.role)).toEqual(['sent']);
+  });
+
+  it('Ask sessions keep their own history, know the emails, and stay out of the email chat', async () => {
+    await replied();
+    await answer((await chat()).task.id, 'Hi Chad, my draft.');
+    const question = async (view: { asks: Array<{ task: { id: string } }> }) => prisma.upworkAiTask.findUniqueOrThrow({ where: { id: view.asks[0]!.task.id } });
+
+    let view = (await user.agent.post(`${url()}/ask`).send({ text: 'jd is `A React dashboard.`\n\nWhat does Chad want?' }).expect(200)).body;
+    const first = view.session;
+    let asked = await question(view);
+    expect(asked.question).toContain('What is your price?');
+    expect(asked.question).toContain('Hi Chad, my draft.');
+    await user.agent.post(`${url()}/ask`).send({ text: 'And?', sessionId: first }).expect(409); // one at a time in a session
+    await answer(asked.id, 'He wants a price.');
+    view = (await user.agent.post(`${url()}/ask`).send({ text: 'What is fair?', sessionId: first }).expect(200)).body;
+    asked = await question(view);
+    expect(asked.question).toContain('He wants a price.');
+    await answer(asked.id, 'About $500.');
+
+    // A new session knows nothing of the first one, which stays; the email chat knows neither.
+    view = (await user.agent.post(`${url()}/ask`).send({ text: 'Translate it' }).expect(200)).body;
+    expect((await question(view)).question).not.toContain('He wants a price.');
+    expect(view.asks.map((one: { title: string; messages: unknown[] }) => [one.title, one.messages.length])).toEqual([['Translate it', 2], ['What does Chad want?', 4]]);
+    expect(view.asks[1].messages.at(-1)).toMatchObject({ role: 'ai', aside: true, text: 'About $500.' });
+    expect(view.messages.map((m: { role: string }) => m.role)).toEqual(['client', 'ai']);
+    view = (await user.agent.post(url()).send({ text: 'shorter' }).expect(200)).body; // while Ask still answers
+    expect((await prisma.upworkAiTask.findUniqueOrThrow({ where: { id: view.task.id } })).question).not.toContain('He wants a price.');
+
+    view = (await user.agent.delete(url()).expect(200)).body; // Start over: only the email chat
+    expect(view.asks).toHaveLength(2);
+    view = (await user.agent.delete(`${url()}/ask/${first}`).expect(200)).body;
+    expect(view.asks.map((one: { title: string }) => one.title)).toEqual(['Translate it']);
+    await user.agent.post(`${url()}/ask`).send({ text: 'x', sessionId: first }).expect(404);
   });
 
   it('an answer from another address is known by the email it answers; a machine’s is not, a missed one is read later', async () => {

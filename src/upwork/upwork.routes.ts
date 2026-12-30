@@ -91,6 +91,8 @@ import {
   ReplyAskSchema,
   ReplyTextSchema,
   ReplyMessageParamsSchema,
+  ReplyQuestionSchema,
+  ReplySessionParamsSchema,
   DraftSchema,
   DraftParamsSchema,
   DraftAiSchema,
@@ -263,6 +265,8 @@ import { requirePage } from '../auth/pages.js';
  *   PUT    /jobs/:id/proposal/auto-follow { on }  the job's auto follow-up off or on (also before the proposal goes)
  *   GET    /jobs/:id/reply        the Reply tab's chat (2026-12-28)   POST { text?, site?, via?, keyId? } asks the AI
  *                                 (no text: a normal reply)   DELETE: new chat
+ *   POST   /jobs/:id/reply/ask    { text, sessionId?, site?, via?, keyId? } a question (no session: a new one; 2026-12-29)
+ *   DELETE /jobs/:id/reply/ask/:sessionId  that Ask session
  *   POST   /jobs/:id/reply/client { text } the client's email, pasted
  *   PUT    /jobs/:id/reply/messages/:messageId { text }   DELETE: that message
  *   POST   /jobs/:id/reply/send   { text } sends it to the client
@@ -770,6 +774,16 @@ upworkRouter.post('/jobs/:id/reply', validate({ params: UpworkJobIdParamsSchema,
 upworkRouter.delete('/jobs/:id/reply', validate({ params: UpworkJobIdParamsSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<unknown, { id: string }>;
   res.json(await replyChat.clearReplyChat(actor(req), valid.params.id));
+});
+
+upworkRouter.post('/jobs/:id/reply/ask', validate({ params: UpworkJobIdParamsSchema, body: ReplyQuestionSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ReplyQuestionSchema>, { id: string }>;
+  res.json(await replyChat.askQuestion(actor(req), valid.params.id, valid.body));
+});
+
+upworkRouter.delete('/jobs/:id/reply/ask/:sessionId', validate({ params: ReplySessionParamsSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<unknown, z.infer<typeof ReplySessionParamsSchema>>;
+  res.json(await replyChat.removeAskSession(actor(req), valid.params.id, valid.params.sessionId));
 });
 
 upworkRouter.post('/jobs/:id/reply/client', validate({ params: UpworkJobIdParamsSchema, body: ReplyTextSchema }), async (req, res) => {

@@ -501,6 +501,8 @@ export const StepTextSchema = z.object({ text: z.string().max(20_000), subject: 
 export const RunAllSchema = z.object({ reference: z.boolean().optional(), applyFrom: z.uuid().nullish(), short: z.boolean().optional() });
 /** What Apply sends for the job: the full proposal, or the short email with the resume and the cover letter (PLAN.md §18). */
 export const MailKindSchema = z.object({ kind: z.enum(['full', 'short']) });
+/** Which of the two files the short email sends (2026-12-30): at least one. */
+export const ShortFilesSchema = z.object({ resume: z.boolean(), letter: z.boolean() }).refine((v) => v.resume || v.letter, 'Pick at least one.');
 export const CvFactsSchema = z.object({ facts: z.string().max(40_000) });
 const Lines = z.array(z.string().max(2000)).max(40);
 /** The short email's cover letter, edited by hand (cleaned in `bid-cv.ts`). */

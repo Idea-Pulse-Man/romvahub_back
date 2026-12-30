@@ -824,6 +824,10 @@ model UpworkJobUser {
   proposalCv            Boolean              @default(false)
   /// What Apply sends (PLAN.md §18, 2026-12-29): null the full proposal, `short` the short email with the CV made from it.
   proposalMailKind      String?
+  /// Short email + CV, which files go out with it (2026-12-30): at least one is always true. Each still edits and
+  /// previews on the tab whatever these say; they only gate what Run all must make and what Apply attaches.
+  proposalSendResume    Boolean              @default(true)
+  proposalSendLetter    Boolean              @default(true)
   /// The bidder this proposal goes out as (2026-12-17, PLAN.md §1): the name and country on the Proposal tab.
   proposalBidderName    String?
   proposalBidderCountry String?

@@ -60,7 +60,7 @@ describe('short email + CV', () => {
         const question = turns[0]!.text;
         asked.push(turns.at(-1)!.text);
         if (question.includes('Exactly these keys')) return cvAnswer(question.includes('"certificates"') ? (resumes.shift() ?? RESUME) : LETTER);
-        if (question.includes('cover letter are attached')) return `===BEGIN===\n${MAIL}\n===END===`;
+        if (question.includes('I saw the post on Upwork')) return `===BEGIN===\n${MAIL}\n===END===`;
         return '===BEGIN===\nTitle: Admin support\n\nHi Justin,\n\nThe final proposal text.\n\nBest Regards\n===END===';
       },
       check: async () => ({}),
@@ -127,6 +127,26 @@ describe('short email + CV', () => {
     expect(sent[2]!.attachments ?? []).toHaveLength(0);
   }, 90_000);
 
+  it('sends only the ticked files: at least one must stay ticked', async () => {
+    await user.agent.put(url('/cv/facts')).send({ facts: FACTS }).expect(200);
+    expect((await user.agent.put(url('/short-files')).send({ resume: false, letter: false })).status).toBe(400);
+    const off = await user.agent.put(url('/short-files')).send({ resume: false, letter: true }).expect(200);
+    expect(off.body.shortFiles).toEqual({ resume: false, letter: true });
+
+    await runAll({ applyFrom: boxId }).expect(200);
+    const view = await ended();
+    expect(view.resume).toMatchObject({ made: false, status: 'idle' });
+    expect(view.bidCv).toMatchObject({ made: true, outOfDate: false });
+    expect(asked.some((text) => text.includes('"certificates"'))).toBe(false);
+
+    await user.agent.post(url('/apply')).send({ mailboxId: boxId }).expect(200);
+    expect(sent[0]!.attachments!.map((one) => one.filename)).toEqual(['Alex-Kim-Cover-Letter.pdf']);
+
+    // Both ticked again: the resume is missing now, so Run all makes it before the email can go again.
+    await user.agent.put(url('/short-files')).send({ resume: true, letter: true }).expect(200);
+    expect((await user.agent.post(url('/apply')).send({ mailboxId: boxId }).expect(400)).body.error.message).toContain('resume is not made');
+  }, 60_000);
+
   it('refuses a past the facts do not have, twice: nothing is sent', async () => {
     await user.agent.put(url('/cv/facts')).send({ facts: FACTS }).expect(200);
     const invented = { ...RESUME, experience: [{ title: 'Support lead', company: 'Acme Ltd', dates: '2019 – 2022', points: ['Led support for 5 years.'] }] };
@@ -142,7 +162,7 @@ describe('short email + CV', () => {
 });
 
 it('looks at the short email, writes its title, and never lets an hourly rate on the PDFs', () => {
-  const source: ShortSource = { letter: 'Plan.', facts: FACTS, bidder: 'Alex Kim', client: 'Justin', job: { title: 'Admin', description: 'For 3 stores. 5+ years required.', skills: [] } };
+  const source: ShortSource = { letter: 'Plan.', facts: FACTS, bidder: 'Alex Kim', client: 'Justin', job: { title: 'Admin', description: 'For 3 stores. 5+ years required.', skills: [] }, send: { resume: true, letter: true } };
   expect(readShortMail(MAIL, source).problems).toEqual([]);
   expect(readShortMail(MAIL.replace('nine months', '5 years'), source).problems.join()).toContain('5 years');
   expect(readShortMail(MAIL.replace('my resume and cover letter are attached', 'thanks'), source).problems.join()).toContain('are attached');
@@ -152,13 +172,13 @@ it('looks at the short email, writes its title, and never lets an hourly rate on
   expect(readBidCv(cvAnswer(LETTER), source).problems).toEqual([]);
   for (const said of ['I start at $12/hr.', 'It costs 12 USD per hour.', 'My rate is 12.']) expect(readBidCv(cvAnswer({ ...LETTER, firstWeek: said }), source).problems.join()).toContain('hourly rate');
   expect(readBidCv(cvAnswer({ ...LETTER, need: 'Payroll with hourly rates per store.' }), source).problems).toEqual([]);
-  const html = bidCvHtml({ kind: 'bid', json: JSON.stringify({ ...LETTER, need: '<b>x</b>' }), resume: null, name: 'Alex Kim', country: null, contact: [] }, 'letter');
+  const html = bidCvHtml({ kind: 'bid', json: JSON.stringify({ ...LETTER, need: '<b>x</b>' }), resume: null, name: 'Alex Kim', country: null, contact: [], send: { resume: true, letter: true } }, 'letter');
   expect(html).toContain('&lt;b&gt;x&lt;/b&gt;');
   expect(html).toContain('Dear Justin,');
 });
 
 it('keeps a resume to the facts: other skills are left out, another school is refused', () => {
-  const source: ShortSource = { letter: 'Plan.', facts: FACTS, bidder: 'Alex Kim', client: null, job: { title: 'Admin', description: 'Salesforce.', skills: [] } };
+  const source: ShortSource = { letter: 'Plan.', facts: FACTS, bidder: 'Alex Kim', client: null, job: { title: 'Admin', description: 'Salesforce.', skills: [] }, send: { resume: true, letter: true } };
   expect(JSON.parse(readResume(cvAnswer(RESUME), source).text).skills).toEqual(['Zendesk', 'Google Sheets']);
   expect(readResume(cvAnswer({ ...RESUME, education: ['BSc Fisheries, Stanford University'] }), source).problems.join()).toContain('Stanford');
   expect(readResume(cvAnswer({ ...RESUME, languages: ['Spanish (native)'] }), source).problems.join()).toContain('Spanish');

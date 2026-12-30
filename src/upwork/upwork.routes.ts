@@ -49,6 +49,7 @@ import {
   BidCvSchema,
   ResumeSchema,
   ShortMailSchema,
+  ShortFilesSchema,
   JobPromptSchema,
   BidderSchema,
   BidderQuerySchema,
@@ -669,6 +670,11 @@ upworkRouter.get('/jobs/:id/proposal/cv/file', validate({ params: UpworkJobIdPar
 upworkRouter.put('/jobs/:id/proposal/mail-kind', validate({ params: UpworkJobIdParamsSchema, body: MailKindSchema }), async (req, res) => {
   const { valid } = req as ValidatedRequest<z.infer<typeof MailKindSchema>, { id: string }>;
   res.json(await proposal.saveMailKind(actor(req), valid.params.id, valid.body.kind));
+});
+
+upworkRouter.put('/jobs/:id/proposal/short-files', validate({ params: UpworkJobIdParamsSchema, body: ShortFilesSchema }), async (req, res) => {
+  const { valid } = req as ValidatedRequest<z.infer<typeof ShortFilesSchema>, { id: string }>;
+  res.json(await proposal.saveShortFiles(actor(req), valid.params.id, valid.body));
 });
 
 upworkRouter.put('/jobs/:id/proposal/cv/facts', validate({ params: UpworkJobIdParamsSchema, body: CvFactsSchema }), async (req, res) => {

@@ -113,7 +113,7 @@ function proposalModels(method: Method, site: AiSite): { window: WindowPick; api
   const light = METHOD_LEVEL[method] === 'light';
   const window: Record<AiSite, WindowPick> = {
     chatgpt: { model: 'GPT-6.2 Sol', effort: light ? 'low' : 'medium' },
-    claude: { thinking: method === 'proposal2' },
+    claude: { thinking: method === 'proposal2' || method === 'proposalResume' },
     deepseek: { deepThink: false, search: false },
     gemini: {},
     grok: {},
@@ -160,6 +160,9 @@ function siteOf(method: Method, row: SettingsRow | null, stored: Record<string, 
       return isAi(row?.preferredAi) ? row.preferredAi : (saved ?? FIRST_AI);
     case 'contactAi':
       return isAi(row?.defaultService) ? row.defaultService : (saved ?? (isAi(row?.preferredAi) ? row.preferredAi : FIRST_AI));
+    // The resume (2026-12-30, user's choice): Claude by default, chosen with none saved.
+    case 'proposalResume':
+      return saved ?? 'claude';
     default:
       return saved ?? FIRST_AI;
   }

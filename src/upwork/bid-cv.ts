@@ -70,7 +70,12 @@ export interface ShortSource {
   bidder: string;
   client: string | null;
   job: { title: string; description: string; skills: string[] };
+  /** Which files Apply sends with the email (2026-12-30): at least one true. */
+  send: { resume: boolean; letter: boolean };
 }
+
+/** "resume", "cover letter", or "resume and cover letter": for the email's wording and its check. */
+export const sendLabel = (send: ShortSource['send']): string => (send.resume && send.letter ? 'resume and cover letter' : send.resume ? 'resume' : 'cover letter');
 
 // ------------------------------------------------------------------ the questions
 
@@ -82,15 +87,16 @@ export const DEFAULT_BID_CV_PROMPT =
 
 export const DEFAULT_RESUME_PROMPT =
   'Make my resume for this one job. Use only my facts, and put what fits the job first: the jobs, projects and skills the client ' +
-  'asks for. Leave out what does not help here. Each point says what I did and what came of it, in simple words. No buzzwords, no ' +
-  'em dashes, no "I". About 250 to 450 words in all.';
+  'asks for. Leave out what does not help here. Before you write the summary, privately think of 3 real companies in the client’s ' +
+  'own line of work, only to find natural words for it: never name them, and never put them under experience. Each point under ' +
+  'experience says what I did and what came of it, in simple words. No buzzwords, no em dashes, no "I". About 250 to 450 words in all.';
 
 export const DEFAULT_SHORT_PROMPT =
   'Write a very short email to this client, 60 to 100 words, plain text, as a real person types it. In this order:\n' +
   '1. "Hi" and the client\'s name. No name known: "Hi there,".\n' +
   '2. One sentence about their job, with one real detail from the job post.\n' +
   '3. One or two sentences of my experience that fits it best.\n' +
-  '4. Say that I saw the post on Upwork and that my resume and cover letter are attached.\n' +
+  '4. Say that I saw the post on Upwork and that it is attached.\n' +
   '5. One easy question they can answer in a line, then the sign-off and my name.\n' +
   'Simple words. No praise, no buzzwords, no lists, no em dashes.';
 
@@ -146,12 +152,21 @@ export const bidCvQuestion = (prompt: string, source: ShortSource): string =>
   jsonQuestion(prompt, ['- 3 to 5 entries in "fit", the ones that fit this job best first.', '- No sign-off and no name at the end: the program prints them.'], LETTER_SHAPE, [clientBlock(source), ...blocksOf(source)]);
 
 export const resumeQuestion = (prompt: string, source: ShortSource): string =>
-  jsonQuestion(prompt, ['- At most 6 entries in "experience" and 15 in "skills". A list my facts have nothing for is [].', '- A skill the job asks for and my facts do not have is left out.'], RESUME_SHAPE, blocksOf(source));
+  jsonQuestion(
+    prompt,
+    [
+      '- At most 6 entries in "experience" and 15 in "skills". A list my facts have nothing for is [].',
+      '- A skill the job asks for and my facts do not have is left out.',
+      '- "experience" is only my own real jobs and projects, from my facts: never a company you only thought of to sound similar.',
+    ],
+    RESUME_SHAPE,
+    blocksOf(source),
+  );
 
 export const shortMailQuestion = (prompt: string, source: ShortSource): string =>
   [
     prompt.trim(),
-    [...FACTS_RULES, `- ${MAIL_WORDS_MAX} words at most, and it must say that my resume and cover letter are attached.`, '- No title line, no email address, phone number or link: the program adds them.'].join('\n'),
+    [...FACTS_RULES, `- ${MAIL_WORDS_MAX} words at most, and it must say that my ${sendLabel(source.send)} ${source.send.resume && source.send.letter ? 'are' : 'is'} attached.`, '- No title line, no email address, phone number or link: the program adds them.'].join('\n'),
     ANSWER_FORMAT,
     clientBlock(source),
     ...blocksOf(source),
@@ -357,7 +372,10 @@ export function readShortMail(answer: string, source: ShortSource): ShortRead {
   const problems: string[] = [];
   const words = wordCount(text);
   if (words > MAIL_WORDS_MAX) problems.push(`it is too long: ${words} words, ${MAIL_WORDS_MAX} at most`);
-  if (!/\b(?:cv|resume|résumé)\b/i.test(text)) problems.push('it does not say that the resume and cover letter are attached');
+  const RESUME_WORD = /\b(?:cv|resume|résumé)\b/i;
+  const LETTER_WORD = /cover letter/i;
+  const sent = source.send;
+  if ((sent.resume && !RESUME_WORD.test(text)) || (sent.letter && !LETTER_WORD.test(text))) problems.push(`it does not say that the ${sendLabel(sent)} ${sent.resume && sent.letter ? 'are' : 'is'} attached`);
   const marks = draftMarks(JSON.stringify({ text }));
   if (marks.length) problems.push(`it still has places to fill in: ${marks.join(', ')}`);
   // "5 years" must be the bidder's own; another number may be the job's ("your 3 stores").
@@ -429,6 +447,8 @@ export interface BidCvBuild {
   name: string;
   country: string | null;
   contact: Array<{ label: string; value: string }>;
+  /** Which of the two go out with the email (2026-12-30; a row queued before this: both). */
+  send: { resume: boolean; letter: boolean };
 }
 export type BidFile = 'resume' | 'letter';
 
@@ -570,11 +590,12 @@ export function mailCvOf(value: unknown): MailCv | null {
     name: row['name'],
     country: text('country'),
     contact: listOf(row['contact']).map(rowOf).flatMap((one) => (typeof one['label'] === 'string' && typeof one['value'] === 'string' ? [{ label: one['label'], value: one['value'] }] : [])),
+    send: { resume: typeof row['send'] !== 'object' || (row['send'] as Record<string, unknown> | null)?.['resume'] !== false, letter: typeof row['send'] !== 'object' || (row['send'] as Record<string, unknown> | null)?.['letter'] !== false },
   };
 }
 
 /** The PDFs an email carries: the resume and the cover letter, or the Word CV. */
 export async function mailCvFiles(cv: MailCv): Promise<MailFile[]> {
   if (!isBidCv(cv)) return [await cvFile(cv, 'pdf')];
-  return [...(cv.resume ? [await bidCvFile(cv, 'resume')] : []), await bidCvFile(cv, 'letter')];
+  return [...(cv.send.resume && cv.resume ? [await bidCvFile(cv, 'resume')] : []), ...(cv.send.letter ? [await bidCvFile(cv, 'letter')] : [])];
 }
